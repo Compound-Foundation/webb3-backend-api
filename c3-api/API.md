@@ -1033,9 +1033,9 @@ fault, whose `lastError` is `an unexpected error interrupted the import`.
 ### description:
 
 Whether the registry is healthy, in one answer: the active version, who
-switched it on (`active.activatedBy`) and who approved that
-(`active.approvedBy`, `null` for a rollback, and for a move made before
-approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
+switched it on (`active.activatedBy`, by the move the database recorded last
+onto it) and who approved that (`active.approvedBy`, `null` for a rollback,
+and for a move made before approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
 cache could be read at all (`cache.readable`), when the source was last
 checked, the last import run, the candidates still open, the registry
 settings the environment sets to something they do not take
@@ -1299,7 +1299,8 @@ $ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Autho
 A version with its validation summary, activation history and approvals.
 
 `activations` lists every move that switched the version on or off, newest
-first, and names both versions of each: `targetVersionId` is the one the move
+first in the order the database recorded them, which their `createdAt`
+instants need not follow, and names both versions of each: `targetVersionId` is the one the move
 switched on, and `previousVersionId` the one it switched off — `null` when
 nothing was on before. A record whose `previousVersionId` is this version is
 the move that switched it off. `approvalId` is the approval an activation
@@ -1374,21 +1375,29 @@ each with its reason, are the approval and the activation.
 ### description:
 
 Approves a validated version, so that an admin of another name may switch it
-on. Requires a `reason`, stored with the approval, and
-`expectedActiveVersionId`: the version on that the approver read the changes
-against (`GET …/versions/{version_id}/changes`), or `null` when nothing is
-on. An approval is of the version — whose bytes no longer change once it is
-validated, so it covers exactly what goes live — against that version, and
-is given only while it is on: one decided against a version somebody has
-replaced since is refused, rather than given for a change nobody read. It
-lets an activation through only while that version is on.
+on. Requires a `reason`, stored with the approval, and what the approver read
+in the version's changes (`GET …/versions/{version_id}/changes`):
+`expectedActiveVersionId`, the version on they were read against —
+`comparedWith` there, `null` when nothing is on — and
+`expectedSnapshotChecksum`, the snapshot they were of — `snapshotChecksum`
+there. An approval is of that snapshot, whose bytes no longer change once the
+version is validated, so it covers exactly what goes live, against that
+version, and is given only while both hold: one of changes read while the
+version still imported, which name no snapshot, or decided against a version
+somebody has replaced since, is refused, rather than given for a change
+nobody read. It lets an activation through only while that version is on.
 
 ```json
-{ "reason": "read the changes: one market added", "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414" }
+{
+  "reason": "read the changes: one market added",
+  "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "expectedSnapshotChecksum": "1bd74ebe5f0d8a2c7c3e6b9f4a1d2e8c0b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e"
+}
 ```
 
 It answers `200` with the approval, as `GET …/versions/{version_id}` lists
-it under `approvals`:
+it under `approvals`, `usable` included, which is read as the approval is
+written:
 
 ```json
 {
@@ -1410,21 +1419,29 @@ it under `approvals`:
 An approval is in force for `COMET_REGISTRY_APPROVAL_TTL_S` after it is given
 — a day unless the environment sets otherwise, and a week at most — an expiry
 stored with it, so changing the setting changes no approval already given.
-It lets one activation through. It no longer counts once it has expired,
-once an activation has used it, or once a move recorded after it has
-switched its version on, in the order the database recorded them, whatever
-instants the moves carry: switching a version on again after a rollback
-needs a new approval. It cannot be withdrawn: one given by mistake, or by a token
-that turns out to have leaked, stays usable by any other admin until it
-expires, is used, or another version goes on.
+Whether it is still in force is judged by the database's clock as well,
+wherever it is read: by an activation, by the status and by a version's
+detail (`usable`). It lets one activation through. It no longer counts once
+it has expired, once an activation has used it, or once a move recorded
+after it has switched its version on, in the order the database recorded
+them, whatever instants the moves carry: switching a version on again after
+a rollback needs a new approval. It is usable only while the version it was
+given against is on: another version going on suspends it, and a move back
+to that version, a rollback among them, makes it usable again. It cannot be
+withdrawn: one given by mistake, or by a token that turns out to have
+leaked, stays usable by any other admin until it expires, is used, or a move
+switches its version on.
 
 Every request records an approval of its own, and each is announced to the
 environment's webhook, as [Registry v1](#registry-v1) describes. A version
 that does not exist is `404`; a version that is not validated, the version
-that is on — which is no change to approve — and an `expectedActiveVersionId`
-that is no longer what is on are `409` with `details.code`
-`CANDIDATE_STATE_CONFLICT`; a body without a `reason` or without
-`expectedActiveVersionId`, or with another property, is `400`.
+that is on — which is no change to approve — an `expectedSnapshotChecksum`
+that is not the version's and an `expectedActiveVersionId` that is no longer
+what is on are `409` with `details.code` `CANDIDATE_STATE_CONFLICT`; a body
+without a `reason`, `expectedActiveVersionId` or `expectedSnapshotChecksum`,
+with an `expectedSnapshotChecksum` that is not 64 lowercase hex characters —
+`null`, which the changes of a version not yet validated carry, among them —
+or with another property, is `400`.
 
 ## `POST /registry/v1/admin/versions/{version_id}/activate`
 ### description:
@@ -1437,25 +1454,27 @@ and needs no approval.
 The activation uses the newest approval of the version that is in force, was
 given by another name than the activating token's, was given while the
 version now on was on, and has not been used, or overtaken by a move
-recorded after it that switched the version on. Without one it is refused with
-`409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The first
-activation of an environment needs an approval too, given while nothing was
-on.
+recorded after it that switched the version on. Without one it is refused
+with `409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The
+database checks the approval again as it records the activation, its expiry
+by its own clock, so one that expires between the worker's check and the
+write refuses the activation the same way. The first activation of an
+environment needs an approval too, given while nothing was on.
 
 `expectedActiveVersionId` — [optional] — the version the move is decided
 against, or `null` when nothing is on yet. When it is no longer the version
 that is on, the move is refused with `409` naming the one that is, instead of
 silently undoing a move somebody else made in the meantime. A move whose
 target is already on changes nothing, whatever it expected. A move is
-written only while the version it was decided against is on: one made by
-somebody else between the activation's reading of what is on and its write,
-after which another version is on, refuses it the same way, `409` with
-`details.code` `CANDIDATE_STATE_CONFLICT`, and nothing is recorded; read the
-status and decide again. When moves meanwhile bring that same version back,
-the activation is written, but only while its approval still holds at the
-write, which the database checks again, and is refused with
-`APPROVAL_REQUIRED` otherwise. It is recorded with the instant it was
-decided at.
+decided against the version on and the moves recorded so far, and is
+written only while no other move has been recorded since: one made by
+somebody else between the activation's reading of what is on and its write
+refuses it the same way, `409` with `details.code`
+`CANDIDATE_STATE_CONFLICT`, and nothing is recorded, even when the moves in
+between bring the same version back; read the status and decide again. When
+they leave the activation's own target on, it changes nothing instead, as
+one sent a moment later would: `changed: false`. A move is recorded with the
+instant it was decided at.
 
 ```json
 { "reason": "switch on the new commit", "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414" }
@@ -1484,10 +1503,10 @@ does not wait for it. One that changed nothing is not.
 From an environment's first approval on, the database refuses an activation
 without an approval it may use, a rollback the rule below does not allow,
 and a move of the active version no activation records, whoever writes it
-(migrations `0011` and `0012`). Before that first approval only the worker holds the
-rule, and the release before approvals keeps working: it is what is live
-while the migration is applied. Someone who can write to the database
-directly can still go around the rule, as around every other.
+(migrations `0011` and `0012`). Before that first approval only the worker
+holds the rule, and the release before approvals keeps working: it is what
+is live while the migrations are applied. Someone who can write to the
+database directly can still go around the rule, as around every other.
 
 ## `POST /registry/v1/admin/versions/{version_id}/rollback`
 ### description:
@@ -1510,12 +1529,9 @@ never on, one newer than the version on, any rollback while nothing is on,
 and any from a version an activation switched on in place of a newer one.
 Such a version is switched on with an activation, once another admin has
 approved it. A rollback to the version on changes nothing, as an activation
-of it does. Its answer's `approvalId` is `null`.
-
-When moves between its reading and its write bring the version on back, it
-is written only while its one step back still holds at the write, which the
-database checks again, and is refused with `ROLLBACK_TARGET_INVALID`
-otherwise.
+of it does. Its answer's `approvalId` is `null`. Moves recorded between its
+reading and its write refuse it as they refuse an activation, even when they
+bring the version on back.
 
 ## `PUT /registry/v1/admin/versions/{version_id}/networks/{chain_id}/overlay`
 ### description:
@@ -1777,7 +1793,14 @@ It answers for a candidate that is still importing as well, because that is
 when a market the source has added is described: such a market is listed
 under `markets.added` whole, with everything its import read from the source
 and the chain, and `reviewed: false` until someone describes it. With no
-version on, `comparedWith` is `null` and everything is added.
+version on, `comparedWith` is `null` and everything is added. A network the
+version adds is listed under `networks.added` whole but for its markets,
+which `markets.added` lists, as `{ "chainId": …, "network": { … } }`: its
+name, presentation and price exceptions are as much what an approval covers
+as its markets are.
+`snapshotChecksum` is the checksum of the snapshot these changes are of,
+which a version has once it is validated and `null` before: what an approval
+of them names (`expectedSnapshotChecksum`).
 
 `markets.removed` lists the keys the version no longer has; `markets.unserved`
 says what users of the version on lose. It names every Comet the version on
@@ -1800,6 +1823,7 @@ source adds reads as a longer list and one more entry.
 {
   "versionId": "0b7c2e7a-1d5e-4f39-8c55-6f7b1c4f2a10",
   "status": "importing",
+  "snapshotChecksum": null,
   "comparedWith": "d9698ddd-ab86-46bc-a412-c71df7d20414",
   "networks": { "added": [], "removed": [], "changed": [] },
   "markets": {

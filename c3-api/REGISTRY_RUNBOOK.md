@@ -14,8 +14,10 @@ The registry is the list of markets the API serves under `/registry/v1` —
 their addresses, tokens, prices, names, and which features each one has. A
 new list is never edited in place. It is built as a **draft** (a "candidate
 version"), checked, **approved** by one person, and only then **switched on**
-("activated") by another. Until the switch, users see no change at all, and
-after it, one command switches back.
+("activated") by another. Until the switch, users see no change at all.
+After it, one command switches back to the version it replaced, when that
+one is older; any other way back is another switch, approved like the
+first.
 
 ## Before you start
 
@@ -127,11 +129,19 @@ commands after it.
   [The admin tokens](#the-admin-tokens) if the environment has none yet, or
   none for you.
 - A second person with an `admin` token of their own approves what you switch
-  on (step 5 of the bring-up): a version is switched on by two people, and
-  two tokens of one name are one person. So the environment's list names two
-  admins at least before the release with approvals reaches it
-  ([The admin tokens](#the-admin-tokens)); with one, nobody there can switch a
-  version on.
+  on (step 5 of the bring-up). Each of their requests runs the routing check
+  too, so they also need a checkout and a `CLOUDFLARE_API_TOKEN` with which
+  it passes. Give them one that may only read — Zone Read, Workers Routes
+  Read, Workers Scripts Read and Workers KV Storage Read: a login, or a token
+  that may edit Workers scripts, could put the environment's secrets, its
+  list of admin tokens among them, and so give one person two names. As
+  [The admin tokens](#the-admin-tokens) says, whoever can put that secret
+  can make a token of any name, so the rule holds only against those who
+  cannot put it. A version is switched on by two people, and two tokens of
+  one name are one person. So the environment's list names two admins at
+  least before the release with approvals reaches it
+  ([The admin tokens](#the-admin-tokens)); with one, nobody there can switch
+  a version on.
 - The release with approvals is deployed to all of the environment's traffic
   at once, never beside the release before it in a gradual deployment, and
   every Worker bound to the environment's database runs it before anyone
@@ -995,52 +1005,98 @@ the seed as steps 2 and 3 say.
 
 This step is another admin's, not yours: someone with an `admin` token of
 their own, under another name, who reads what the version would change and
-approves it. They run it from the root of their own checkout, with their own
-token in `TOKEN` and `API` read as [Before you start](#before-you-start)
-says, each request behind its own routing check:
+approves exactly that. They run it from the root of their own checkout, with
+their own token in `TOKEN`, the id of the version to approve in `V`
+(`export V=<the versionId you give them>`), a `CLOUDFLARE_API_TOKEN` that
+may only read in place of a Cloudflare login, as the bullet on the second
+person in [Before you start](#before-you-start) says, and `API` read as that
+section says, each request behind its own routing check.
+
+First they read the changes, which the command keeps in a file in their home
+directory and prints in full:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" \
-  | jq '{comparedWith, added: [.markets.added[].scope], networks: .networks.added}'
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/approve" \
+rm -f "$HOME/changes.${V:?export it first}.json" && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > "$HOME/changes.$V.json" && jq . "$HOME/changes.$V.json"
+```
+
+They read all of it: the networks and markets it adds, removes and changes,
+against `comparedWith`, the version on — `null` here, since nothing is on
+yet. A network it adds is listed whole, with its price exceptions, which
+replace a market's price feed: check each against the decision that made
+it. That is what the approval covers, by `snapshotChecksum`, the checksum of
+the version's snapshot, which a version has once it is validated. A refusal
+or a `curl: (N) …` line is no reading of the changes: they read them again
+before going on. A `snapshotChecksum` of `null` is a version not validated
+yet, as its `status` says: step 4 first.
+
+Then they approve what they read, from that file:
+
+```sh
+SUM="$(jq -r '.snapshotChecksum // empty' "$HOME/changes.$V.json")" && : "${SUM:?the changes were not read: read them again}" \
+  && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/approve" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"reason":"read the first registry version", "expectedActiveVersionId":null}' | jq '.error // .approval'
+  -d "$(jq -c '{reason: "read the changes of \(.versionId) against \(.comparedWith // "no version on")", expectedActiveVersionId: .comparedWith, expectedSnapshotChecksum: .snapshotChecksum}' "$HOME/changes.$V.json")" | jq '.error // .approval'
 ```
 
 Postman, for a worker on your own machine, with the approver's token as
-`TOKEN`:
+`TOKEN`: first the changes, then the approval, with the `snapshotChecksum`
+of those changes.
+
+```http
+GET {{API}}/registry/v1/admin/versions/{{V}}/changes
+Authorization: Bearer {{TOKEN}}
+```
 
 ```http
 POST {{API}}/registry/v1/admin/versions/{{V}}/approve
 Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
-{"reason": "read the first registry version", "expectedActiveVersionId": null}
+{"reason": "read the changes of <V> against no version on", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}
 ```
 
-`expectedActiveVersionId` is the version the approver read the changes
-against, which every approval names: `null` here, because nothing is on yet,
-and later the version that is on — `comparedWith` in the answer of
-`…/versions/$V/changes`. In the answer, look at `usable` and `expiresAt`.
+Every approval names what its giver read: the version the changes were read
+against, `expectedActiveVersionId` — `comparedWith` in their answer, `null`
+here, and later the version that is on — and the snapshot they were of,
+`expectedSnapshotChecksum`. The command takes both from the changes it kept,
+so the approval covers those changes and no others. In its answer, look at
+`usable` and `expiresAt`.
 
 **Why.** A version is switched on by two people: one who approves it, and
-another who switches it on. The approval covers exactly this version, which
-can no longer change, against what is on now, and lets one switch through.
-It is announced in the team's channel
+another who switches it on. The approval covers exactly the snapshot read,
+which can no longer change, against what is on now, and lets one switch
+through. It is announced in the team's channel
 ([Announcing changes](#announcing-changes)). It cannot be taken back: one
 given by mistake, or with a token that may have leaked, stays usable by any
-other admin until it expires, is used, or another version goes on. Say so in
-the channel, where it was announced.
+other admin until it expires, is used, or a move switches its version on.
+Another version going on only suspends it: a move back to the version it was
+given against, a rollback among them, makes it usable again. Say so in the
+channel, where it was announced, so that nobody uses it before its
+`expiresAt`.
 
 **You should see** `"usable": true`, and an `expiresAt` a day ahead
 (`COMET_REGISTRY_APPROVAL_TTL_S`): step 6 has until then. Once it has
 expired unused, step 5 is done again.
 
-**If not.** `400`, "expectedActiveVersionId is required": the body does not
-say what the changes were read against; send it as above. `409`, "only a
-validated version can be approved": step 4 first. `409`, "… as this approval
-expected": a version is on that was not when you looked; read the changes
-again against it and approve with its id.
+**If not.**
+- "SUM: the changes were not read": the file holds no changes of a validated
+  version. Read them again; with a `snapshotChecksum` of `null`, step 4
+  first.
+- `jq: error: Could not open file …changes…`: the first command did not read
+  the changes for this `V`, in this shell or at all; run it.
+- `jq: parse error`: the answer was not the API's, such as an error page;
+  read the changes again.
+- `400`, "expectedActiveVersionId is required", "expectedSnapshotChecksum is
+  required" or "expectedSnapshotChecksum must be the 64 lowercase hex
+  characters …": the body does not say what was read, or not in that form;
+  send it as above.
+- `409`, "only a validated version can be approved": step 4 first.
+- `409`, "… has the snapshot …, not … as this approval expected": the
+  checksum sent is not this version's, from another version's changes or
+  copied wrong; read this version's changes and approve from them.
+- `409`, "the active version is …, not … as this approval expected": a
+  version is on that was not when you read the changes; read them again,
+  against it, and approve from them.
 
 ### 6. Switch it on
 
@@ -1073,8 +1129,11 @@ undoing theirs.
 **Why.** The registry moves to the new list in one step, and `/registry/v1`
 serves it from then on. It is recorded with your reason and the approval it
 used, announced in the team's channel
-([Announcing changes](#announcing-changes)), and can be undone — see
-[Switching back](#switching-back).
+([Announcing changes](#announcing-changes)). A rollback undoes a switch when
+the version it replaced is older ([Switching back](#switching-back)). This
+first switch replaced nothing, and a switch to an older version replaces a
+newer one, so neither is undone that way: what follows either is another
+switch, approved as in step 5.
 
 **You should see** `"changed": true` and an `approvalId`.
 
@@ -1243,9 +1302,9 @@ lose, and every field that differs on the others.
 ### 3. Switch it on
 
 Steps 5, 6 and 7 above for the version — validated first, if it was a held
-draft — with `"expectedActiveVersionId"` in the bodies of steps 5 and 6
-naming the version that is on: `comparedWith` in the answer of step 2, which
-the approver reads before approving.
+draft. Step 5 takes the version that is on from the changes it reads, its
+`comparedWith`; step 6's body names it as `"expectedActiveVersionId"`:
+`comparedWith` in the answer of step 2.
 
 ## Describing a new market
 
@@ -1578,20 +1637,29 @@ too, under the newest `activate` onto it:
 
 ```sh
 export ON=<the version that is on>
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$ON" -H "Authorization: Bearer $TOKEN" \
-  | jq -r '.version.id as $on | first(.activations[] | select(.targetVersionId == $on and .action == "activate")) | .previousVersionId'
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/${ON:?export it first}" -H "Authorization: Bearer $TOKEN" \
+  | jq -rn '(try input catch error("no answer from the API: run it again")) | if .error then error(if .error.code == "NOT_FOUND" then "not a version" else "refused: \(.error.code), \(.error.message)" end) elif .version == null then error("no answer from the API: run it again") else .version.id as $on | first(.activations[] | select(.targetVersionId == $on and .action == "activate")) | .previousVersionId end'
 ```
 
-If it prints `null`, or nothing with no refusal of the routing check before
-it, a rollback has nothing to go back to: stop there. Otherwise check that
-the version it printed is older than the version on, which prints `true`;
-an id that names no version stops the check with `not a version`, and a
-request the routing check stopped, with `a request did not go out`:
+If it prints `null`, or nothing, with neither a refusal of the routing check
+nor an error line before it, a rollback has nothing to go back to: stop
+there. `not a version` is an `ON` that names no version. A `curl: (N) …`
+line is a request that did not reach the API, and `no answer from the API`,
+or a `jq: parse error`, one answered with nothing or with something else
+than the API's answer, such as an error page: run it again. A
+`refused: <code>, <message>` line is a request the API refused, as it
+refuses an expired token or a spent budget: look it up by its code and its
+message in [When something goes wrong](#when-something-goes-wrong).
+Otherwise check that the version it printed is older than the version on,
+which prints `true`; an id that names no version stops the check with
+`not a version`, a refused request with `refused: …`, and a request the
+routing check stopped, or one that did not reach the API, with
+`a request did not go out`:
 
 ```sh
 export BACK=<the id it printed>
-for id in "$BACK" "$ON"; do (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$id" -H "Authorization: Bearer $TOKEN"; done \
-  | jq -s 'if length != 2 then error("a request did not go out: run it again") else map(.version // error("not a version") | [ .createdAt, .attempt, .id ]) | .[0] < .[1] end'
+for id in "$BACK" "$ON"; do (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$id" -H "Authorization: Bearer $TOKEN"; done \
+  | jq -s 'if length != 2 then error("a request did not go out: run it again") else map(.version // error(if .error.code == "NOT_FOUND" or .error == null then "not a version" else "refused: \(.error.code), \(.error.message)" end) | [ .createdAt, .attempt, .id ]) | .[0] < .[1] end'
 ```
 
 Postman, for a worker on your own machine:
@@ -1602,14 +1670,16 @@ Authorization: Bearer {{TOKEN}}
 ```
 
 `activations` lists the moves that switched the version on or off, newest
-first. The first `activate` whose `targetVersionId` is the version that is on
+first, as the database recorded them. The first `activate` whose
+`targetVersionId` is the version that is on
 is the activation that last switched it on, and its `previousVersionId` is
 the version to go back to. Not a `rollback` onto it: that one names the
 newer version it was rolled back from. `null` there — nothing was on before
 it — or no such `activate` means a rollback has nothing to go back to. To
 check the version to go back to, open it as well: it is older when its
-`version.createdAt` is earlier, or the same with a lower `version.attempt` —
-the order `GET /registry/v1/admin/versions` lists them in, newest first. One
+`version.createdAt` is earlier, or the same with a lower `version.attempt`,
+or both the same with a lower `version.id` — the order
+`GET /registry/v1/admin/versions` lists them in, newest first. One
 that is newer — `false` above — means the version on was switched on in
 place of a newer one: a rollback restores nothing from it, and only an
 activation, approved by another admin, switches another version on. To go
@@ -1728,10 +1798,12 @@ whose reasons are in the draft it names.
 | `409` on validate, "the candidate changed while it was being validated" | An overlay was written to the draft while it was being checked, so the checks no longer described it and none was kept | Validate it again |
 | `409` writing an overlay, "is no longer the one this was decided against" or "changed while this overlay was being written" | Somebody changed the draft between your read and your write | Read the overlay again — `GET …/markets/<chainId>/<deploymentKey>/overlay` or `GET …/networks/<chainId>/overlay`, whose answer has its `digest` — redo your change on it, and send it with that digest as `expectedDigest`, or under the document's key in `expectedDigests` of a `PUT …/overlays` |
 | `409` writing an overlay, "already has that slug", "is already the default" or "cannot carry a reward price feed" | The document conflicts with the rest of the draft: another market of the network keeps that slug, another market is the default, or the market's rewards contract names no reward token. The draft is open, and nothing was written | Change the document, not the draft. Choose another slug, or move it with both markets in one `PUT …/overlays`; move the default the same way, both markets in one request. Read both first, and send each one's `digest` under its key in `expectedDigests` (`{"1/usdc": "<digest>", "1/weth": "<digest>"}`), so a change made to either since is not undone. A market without a reward token takes `"rewardPriceFeed": null` and both rewards capabilities `false` |
-| `409` on activate, rollback or approve, "the active version is …" or "the active version changed to … while this … was decided" | Somebody switched another version on after you looked, or while your request was deciding. Nothing of yours was recorded | Read the status again and decide again |
-| `409` on activate, `details.code` `APPROVAL_REQUIRED` | No approval of the version you may switch it on with: none was given, or it was given by you or another token of your name, has expired, was used, or was given while another version was on — the message names the version an approval is needed against. "Was used up while it was decided" is an approval another switch used in the meantime | Have another admin approve it again, against the version on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)), then switch it on |
-| `409` on rollback, `details.code` `ROLLBACK_TARGET_INVALID` | A rollback goes back one step only, to the version the one on replaced when it was last activated, if that is older. This one is another — two steps back or more, never on, or newer — or nothing is on, or the version on was switched on in place of a newer one. The message names the version a rollback may restore now, or says that none may; "was switched on again while this rollback was decided" is the version on activated again meanwhile, in place of another | Roll back to the version the message names, one step at a time, as [Switching back](#switching-back) says. To switch on any other version, approve it and activate it (steps 5 to 7 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
+| `409` on activate, rollback or approve, "the active version is …", "the active version changed to … while this … was decided" or "other moves were written while this … was decided" | Somebody switched another version on after you looked, or while your request was deciding, or switched one on and back. Nothing of yours was recorded | Read the status again and decide again |
+| `409` on activate, `details.code` `APPROVAL_REQUIRED` | No approval of the version you may switch it on with: none was given, or it was given by you or another token of your name, has expired, was used, or was given while another version was on — the message names the version an approval is needed against. "Was no longer in force when it was written" is an approval that expired between the check of your request and its write | Have another admin approve it again, against the version on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)), then switch it on |
+| `409` on rollback, `details.code` `ROLLBACK_TARGET_INVALID` | A rollback goes back one step only, to the version the one on replaced when it was last activated, if that is older. This one is another — two steps back or more, never on, or newer — or nothing is on, or the version on was switched on in place of a newer one. The message names the version a rollback may restore now, or says that none may | Roll back to the version the message names, one step at a time, as [Switching back](#switching-back) says. To switch on any other version, approve it and activate it (steps 5 to 7 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `400` on approve, "expectedActiveVersionId is required" | The approval does not say which version on its changes were read against | Read the changes, and send the version on as `expectedActiveVersionId` — `comparedWith` in their answer, or `null` when nothing is on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
+| `400` on approve, "expectedSnapshotChecksum is required" or "must be the 64 lowercase hex characters" | The approval does not name the snapshot whose changes were read, or names it in another form | Read the changes, and approve from them as step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) does, which sends their `snapshotChecksum` as `expectedSnapshotChecksum` |
+| `409` on approve, "… has the snapshot …, not … as this approval expected" | The checksum sent is not this version's: it came from another version's changes, or was copied wrong | Read this version's changes and approve from them (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `409` on approve, "is on already" | The version is the one on: there is no change to approve | Nothing |
 | A version is `invalid` with the failed check `served-network-reviewed` | It serves a market of a network nobody has described — a chain no version had before | An `invalid` version can no longer be changed. Hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)), which keeps what was reviewed in this one; describe the network there (step 5), then validate it and switch it on (steps 4 to 7 of the first bring-up) |
 | A root failed with `OVERLAY_INVALID`, "is the default market by the decisions it inherits, but … already is the default" | The draft holds another default than the one its import inherits: the draft's default was moved to a market it holds before the import reached the market that opened by default, or a version that names another default was switched on while the import was running | If the draft's default was moved, the draft is still importing, and the root has attempts left (`attempts` below five in `GET /registry/v1/admin/sync-runs/<id>`): move the default back, import the rest, then move the default with both markets in one `PUT …/overlays`, with their digests under `expectedDigests` as in the row on a slug above. Otherwise continue the import until it ends — each request spends one of the root's five attempts — and hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)): it inherits the default the draft moved, or the one switched on, and imports both markets |

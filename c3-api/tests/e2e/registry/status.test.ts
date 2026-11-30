@@ -10,7 +10,8 @@ import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import { activeSnapshot, cacheDepsOf } from '../../../src/registry/cache.js';
 import { CHECK_KEY, checkChain } from '../../../src/registry/drift.js';
 import { FAILURE_KEY } from '../../../src/registry/notifications.js';
-import { activateVersion, markInvalid, recordValidationResults } from '../../../src/registry/repository.js';
+import { activateVersion, activationStatements, markInvalid, recordValidationResults } from '../../../src/registry/repository.js';
+import { registryStatus } from '../../../src/registry/status.js';
 
 import { applyMigrations } from '../../util/d1.js';
 import { FakeChain, fakeChain } from '../../util/fake-chain.js';
@@ -52,7 +53,7 @@ const auth     = { 'Authorization': `Bearer ${ADMIN_TOKEN}` };
 type Status = {
   environment: string,
   configuration: { invalid: string[] },
-  active: { versionId: string, checksum: string, activatedBy: string | null, approvedBy: string | null } | null,
+  active: { versionId: string, checksum: string, activatedAt: string | null, activatedBy: string | null, approvedBy: string | null } | null,
   cache: { snapshotCached: boolean, pointerAgeSeconds: number | null },
   sync: {
     lastRun: { id: string, status: string, failedCount: number, lastError: string | null } | null,
@@ -301,6 +302,11 @@ t.test('a version waiting to be switched on is raised until somebody approves it
      VALUES (?1, ?2, ?3, ?4, 'bob', 'read it', ?5, ?6)`
   ).bind(randomUUID(), newer, checksum, active, new Date(yesterday).toISOString(), new Date(yesterday + 3_600_000).toISOString()).run();
   t.same((await status()).alerts, [ 'candidate-awaiting-activation', 'candidate-awaiting-approval' ], 'an approval past its expiry is none');
+  // a status that took its instant inside that hour, as one whose reads reached the database after the expiry
+  const env  = await server.getWorker<Env>().getEnv();
+  const late = await registryStatus(env, { ...cacheDepsOf(env), now: () => new Date(yesterday + 1_800_000) });
+  t.same([ late.alerts.includes('candidate-awaiting-approval'), late.candidates.validated[0]?.approval ], [ true, null ],
+    'nor to a status whose instant was before the expiry: the database\'s clock judges it as well');
 
   const approval = await approveSeeded(db, newer, 'bob');
   const approved = await status();
@@ -323,6 +329,85 @@ t.test('a version waiting to be switched on is raised until somebody approves it
     'and the status names who approved the move');
   await activateVersion(db, { versionId: hotfix, action: 'rollback', actor: 'test-admin', reason: 'go back' });
   t.equal((await status()).active?.approvedBy, null, 'while a rollback, which nobody approves, names nobody');
+});
+
+/*
+ * The status names the move that switched the version on: the last one the
+ * database wrote onto it. Workers' clocks need not agree, so that move can
+ * carry an earlier instant than one written before it, as the second
+ * activation of the second version does here.
+ */
+t.test('the version on is named with the move written last onto it, whatever instants the moves carry', async t => {
+  const db = await freshDatabase();
+  const versions: string[] = [];
+  for (const attempt of [ 1, 2, 3 ]) {
+    const { versionId } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt });
+    await validateSeeded(db, versionId);
+    versions.push(versionId);
+  }
+  const [ first, second, third ] = versions as [ string, string, string ];
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const written = async (versionId: string, at: string, approver: string, actor: string) => {
+    const approval = await approveSeeded(db, versionId, approver);
+    await db.batch(activationStatements(db, { activationId: randomUUID(), versionId, action: 'activate', actor, reason: 'test', at, approvalId: approval.id }));
+  };
+  await written(first, ago(30), 'bob', 'alice');
+  await written(second, ago(10), 'bob', 'alice');
+  await written(third, ago(5), 'bob', 'alice');
+  const last = ago(20);
+  await written(second, last, 'carol', 'dave');
+
+  const { active } = await status();
+  t.same(
+    [ active?.versionId, active?.activatedAt, active?.activatedBy, active?.approvedBy ],
+    [ second, last, 'dave', 'carol' ],
+    'the move named is the one written last, with who made and approved it',
+  );
+});
+
+/*
+ * Before any version has been switched on, every validated version waits to
+ * be switched on: the first bring-up's version is listed, and raised until
+ * somebody approves it.
+ */
+t.test('before any activation, a validated version waits to be switched on', async t => {
+  const db = await freshDatabase();
+  const { versionId: first } = await seedCandidate(db, snapshot, { versionId: randomUUID() });
+  await validateSeeded(db, first);
+
+  const waiting = await status();
+  t.same(waiting.candidates.validated.map(({ versionId }) => versionId), [ first ], 'it is listed');
+  t.ok(waiting.alerts.includes('candidate-awaiting-activation'), 'as waiting to be switched on');
+  t.ok(waiting.alerts.includes('candidate-awaiting-approval'), 'and to be approved, nobody having approved it');
+
+  const approval = await approveSeeded(db, first, 'bob');
+  const approved = await status();
+  t.same(approved.candidates.validated[0]?.approval, { id: approval.id, actor: 'bob', expiresAt: approval.expiresAt },
+    'until somebody approves it, whose approval is named');
+  t.same([ approved.alerts.includes('candidate-awaiting-activation'), approved.alerts.includes('candidate-awaiting-approval') ], [ true, false ],
+    'and it still waits to be switched on, no longer for an approval');
+});
+
+/*
+ * A version waits to be switched on when it is newer than every version ever
+ * switched on, in the order the version listing uses: by creation, then
+ * attempt, then id. A later attempt created at the same instant as the one
+ * on is newer, so it is listed and raised like any other.
+ */
+t.test('a later attempt created at the instant of the one on waits to be switched on', async t => {
+  const db = await freshDatabase();
+  const at = new Date().toISOString();
+  const { versionId: active } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 1, createdAt: at });
+  await activateSeeded(db, active);
+  await db.prepare(`UPDATE registry_state SET last_upstream_checked_at = ?1 WHERE singleton_id = 1`)
+    .bind(new Date().toISOString()).run();
+  t.equal((await server.fetch('/registry/v1/active')).status, 200);
+
+  const { versionId: later } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 2, createdAt: at });
+  await validateSeeded(db, later);
+  const waiting = await status();
+  t.same(waiting.candidates.validated.map(({ versionId }) => versionId), [ later ], 'it is listed');
+  t.same(waiting.alerts, [ 'candidate-awaiting-activation', 'candidate-awaiting-approval' ], 'and raised, nobody having approved it');
 });
 
 t.test('a version skipped for a newer one is not raised again when the version before both is switched on again', async t => {

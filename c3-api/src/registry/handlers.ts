@@ -378,9 +378,9 @@ async function getVersionDetail(context: RegistryContext, versionId: string): Pr
     throw new ApiError('NOT_FOUND', `no registry version with that id`);
   }
   /*
-   * reads that do not depend on each other, so one round trip of waiting
-   * rather than three; the moves and the approvals, which name each other,
-   * come from one batch, so an approval's activation is among the moves
+   * reads that do not depend on each other, waited for together rather than
+   * in turn; the moves and the approvals, which name each other, come from
+   * one batch, so an approval's activation is among the moves
    */
   const [ validation, { activations, approvals }, unreviewed ] = await Promise.all([
     readValidationSummary(context.db, versionId),
@@ -524,8 +524,10 @@ async function getChanges(context: RegistryContext, versionId: string): Promise<
 
   return jsonResponse({
     versionId,
-    status:       version.status,
-    comparedWith: activeId,
+    status:           version.status,
+    // the snapshot these changes are of, which an approval of them names; null until the version is validated
+    snapshotChecksum: version.snapshot_checksum,
+    comparedWith:     activeId,
     ...await readChanges(context.db, versionId, activeId),
   });
 }
@@ -645,23 +647,24 @@ async function postActivation(
 
 /*
  * Approves a validated version for an activation by somebody else, against
- * the version its giver read the changes against, which must still be on
- * (approveVersion). Every request records an approval of its own, and each
- * one is announced at once, as a move is: the channel hears that a change is
- * on its way while it can still be stopped.
+ * the version its giver read the changes against, which must still be on,
+ * and of the snapshot those changes were of (approveVersion). Every request
+ * records an approval of its own, and each one is announced at once, as a
+ * move is: the channel hears that a change is on its way while it can still
+ * be stopped.
  */
 async function postApproval(
   context: AdminContext,
   versionId: string,
   reason: string,
   ttlSeconds: number,
-  expectedActiveVersionId: string | null,
+  expected: { expectedActiveVersionId: string | null, expectedSnapshotChecksum: string },
 ): Promise<Response> {
   // a version that does not exist is not a state conflict, and answers as every other route does
   if (await readVersion(context.db, versionId) === null) {
     throw new ApiError('NOT_FOUND', `no registry version with that id`);
   }
-  const approval = await approveVersion(context.db, { versionId, actor: context.actor, reason, ttlSeconds, expectedActiveVersionId });
+  const approval = await approveVersion(context.db, { versionId, actor: context.actor, reason, ttlSeconds, ...expected });
   context.notify({ approvalId: approval.id });
   return jsonResponse({ approval });
 }
