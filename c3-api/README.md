@@ -327,7 +327,7 @@ added, removed or changed, and last, why ([API.md](./API.md#registry-v1)).
 So is every approval, once it is given. The message is best
 effort, sent once and given up after 5 seconds, and fails no command; the
 audit is the record, and the status raises `notification-failing` when a
-message was given up
+message was given up, until a later one is sent or an admin acknowledges it
 ([Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes)).
 
 ## Bringing a registry up from nothing

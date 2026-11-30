@@ -35,7 +35,8 @@ import { webhookUrlOf } from './config.js';
  * and is sent once read, so an approval read with its changes while the
  * activation that used it is read and sent can be announced after it;
  * a message that could not be sent is logged, and recorded for the status,
- * which raises `notification-failing` until a later one is sent.
+ * which raises `notification-failing` until a later one is sent, or an admin
+ * acknowledges it by its id (ACKNOWLEDGED_KEY).
  */
 
 type RegistryEventKind = ActivationAction | 'approve';
@@ -336,6 +337,17 @@ async function deliver(url: string, body: WebhookBody, send: WebhookFetch, timeo
 const FAILURE_KEY = 'notification-failure:v1';
 
 /*
+ * The id of the move or the approval whose message an admin has acknowledged
+ * — the channel told, or nothing to tell — so that the record naming it
+ * raises nothing (REGISTRY_RUNBOOK.md, "Keeping an eye on it"). An admin
+ * writes it; the worker only reads it, and deletes nothing for it: KV deletes
+ * on no condition, so a delete of the record could take with it the record of
+ * a message given up meanwhile, where a record that names another id simply
+ * raises the alert again.
+ */
+const ACKNOWLEDGED_KEY = 'notification-ack:v1';
+
+/*
  * KV takes one write a second to a key and refuses another within it, and
  * this record is written by every message given up and deleted by every one
  * sent: an approval's message and that of the activation which uses it can
@@ -363,6 +375,12 @@ type NotificationFailure = {
   status:       number | null,
   reason:       string,
 };
+
+// the id an admin has acknowledged, or null for none: the value written, but for any space or line break around it
+async function readAcknowledged(kv: KVNamespace): Promise<string | null> {
+  const acknowledged = await kv.get(ACKNOWLEDGED_KEY, 'text');
+  return acknowledged === null ? null : acknowledged.trim();
+}
 
 /*
  * The message given up last, or null for none — or for an entry of some other
@@ -530,4 +548,13 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
 }
 
 export type { NotificationFacts, NotificationFailure, RegistryEvent, RegistryEventKind, RegistryEventV1, WebhookBody };
-export { FAILURE_KEY, NOTIFICATION_TIMEOUT_MS, RECORD_RETRY_MS, notificationOf, notifyRegistryEvent, readNotificationFailure };
+export {
+  ACKNOWLEDGED_KEY,
+  FAILURE_KEY,
+  NOTIFICATION_TIMEOUT_MS,
+  RECORD_RETRY_MS,
+  notificationOf,
+  notifyRegistryEvent,
+  readAcknowledged,
+  readNotificationFailure,
+};

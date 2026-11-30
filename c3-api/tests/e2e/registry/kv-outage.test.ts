@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import C3Api, { Env } from '../../../entrypoint.js';
 import { sha256 } from '../../../lib/hash.js';
 import { POINTER_KEY } from '../../../src/registry/cache.js';
-import { FAILURE_KEY } from '../../../src/registry/notifications.js';
+import { ACKNOWLEDGED_KEY, FAILURE_KEY } from '../../../src/registry/notifications.js';
 import { maintainRegistryCache } from '../../../src/registry/scheduled.js';
 import type { RegistryStatus } from '../../../src/registry/status.js';
 
@@ -190,7 +190,7 @@ t.test('a failure record the namespace does not give back is raised as unreadabl
   const status = async () => await (await get(env, '/registry/v1/admin/status', { 'Authorization': `Bearer ${ADMIN_TOKEN}` })).json() as RegistryStatus;
 
   const unread = await status();
-  t.same(unread.notifications, { webhook: 'on', failure: null, readable: false }, 'a record that could not be read is reported unreadable');
+  t.same(unread.notifications, { webhook: 'on', failure: null, acknowledged: false, readable: false }, 'a record that could not be read is reported unreadable');
   t.ok(unread.alerts.includes('cache-unreadable'), 'and raises cache-unreadable, though the rest of the namespace answered');
   t.notOk(unread.alerts.includes('notification-failing'), 'not a failure it could not see');
   t.ok(logs.includes('warn: registry notification failure unreadable'), 'which the log says');
@@ -200,6 +200,41 @@ t.test('a failure record the namespace does not give back is raised as unreadabl
   t.ok(read.alerts.includes('notification-failing'), 'the next poll that reads it raises it');
   t.notOk(read.alerts.includes('cache-unreadable'), 'and nothing unreadable');
   t.match(read.notifications, { failure: { kind: 'activate', status: 410 }, readable: true }, 'as it was recorded');
+});
+
+/*
+ * An acknowledgement the namespace does not give back acknowledges nothing:
+ * the failure it would have quieted stays raised, rather than go quiet
+ * unseen, and the log says why.
+ */
+t.test('an acknowledgement the namespace does not give back leaves the failure raised', async t => {
+  const registry = await activeRegistryDatabase();
+  t.teardown(() => registry.dispose());
+  const logs = captureLogs(t);
+  const kv   = MemoryKv({});
+  const activationId = randomUUID();
+  await kv.put(FAILURE_KEY, JSON.stringify({
+    at: new Date().toISOString(), activationId, approvalId: null, kind: 'activate',
+    versionId: registry.versionId, status: 410, reason: 'the webhook answered 410',
+  }));
+  await kv.put(ACKNOWLEDGED_KEY, activationId);
+  let refusing = true;
+  const env = await envWith({
+    APP_DB:                     registry.db,
+    COMET_REGISTRY_WEBHOOK_URL: 'https://hooks.example.test/services/T0/B0/outage-secret',
+    kv_registry:                refusingKv(kv, (method, [ name ]) => refusing && method === 'get' && name === ACKNOWLEDGED_KEY),
+  });
+  const status = async () => await (await get(env, '/registry/v1/admin/status', { 'Authorization': `Bearer ${ADMIN_TOKEN}` })).json() as RegistryStatus;
+
+  const unread = await status();
+  t.ok(unread.alerts.includes('notification-failing'), 'the failure stays raised');
+  t.match(unread.notifications, { failure: { activationId }, acknowledged: false, readable: true }, 'reported as read, and not acknowledged');
+  t.ok(logs.includes('warn: registry notification acknowledgement unreadable'), 'which the log says');
+
+  refusing = false;
+  const read = await status();
+  t.notOk(read.alerts.includes('notification-failing'), 'the next poll that reads the acknowledgement raises nothing');
+  t.equal(read.notifications.acknowledged, true, 'and reports it acknowledged');
 });
 
 /*

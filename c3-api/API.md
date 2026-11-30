@@ -834,11 +834,15 @@ move or the approval has committed, the worker posts:
   the one given, as `id`, `actor`, `createdAt` and `expiresAt`; `null` for a
   rollback), and `changes`: the chain ids of the networks and the
   `chainId/deploymentKey` of the markets the move added, removed or changed —
-  or that switching the approved version on would — as
-  `GET …/versions/{version_id}/changes` compares the same two versions and
-  tells how each changed, and under `markets.unserved` the markets the
-  version replaced served and the one switched on does not. `changes` is
-  `null` when it could not be read.
+  or that switching the approved version on would — between
+  `previousVersion` and `version`, as recorded with the move or the
+  approval, and under `markets.unserved` the markets the version replaced
+  served and the one switched on does not.
+  `GET …/versions/{version_id}/changes` tells how each changed, but compares
+  the version with the one on when it is read: the same two versions while
+  `previousVersion` is still on, as for an approval not yet used, and no
+  longer once the move has switched `version` on. `changes` is `null` when
+  it could not be read.
 
 It is best effort. The message is sent once, and the command does not wait
 for it: nothing about it fails or delays the command. Each is sent as soon
@@ -852,10 +856,10 @@ message goes to the webhook's URL alone, and one answered with a `3xx` is
 given up as one refused is. The record of what was approved and
 switched on is the audit (`GET …/versions/{version_id}`); a message given up
 is logged as `registry notification failed`, never with the webhook's URL,
-and `GET …/status` raises `notification-failing` until a later one is sent.
-A `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or that carries a
-username or a password, is sent nothing, and the status names it under
-`configuration-invalid`.
+and `GET …/status` raises `notification-failing` until a later one is sent,
+or an admin acknowledges it by its id. A `COMET_REGISTRY_WEBHOOK_URL` that
+is not an `https` URL, or that carries a username or a password, is sent
+nothing, and the status names it under `configuration-invalid`.
 
 ## `/registry/v1/active`
 ### description:
@@ -1130,7 +1134,12 @@ none: the worker's log has each message given up as
 then as `registry notification failure not recorded`. `readable` is `false`
 when the record could not be read: a failure it holds is then unknown, so
 `failure` is `null` without saying there is none, and `cache-unreadable` is
-raised until a status reads it again.
+raised until a status reads it again. `acknowledged` is `true` when an admin
+has acknowledged that failure by its id
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#keeping-an-eye-on-it)): it is
+still reported, and raises nothing. A message given up later names another
+id, and raises the alert again; an acknowledgement that cannot be read
+acknowledges nothing.
 
 `alerts` is that state reduced to the conditions worth acting on, so a monitor
 can check that it is empty without knowing the registry's rules:
@@ -1151,7 +1160,7 @@ can check that it is empty without knowing the registry's rules:
 | `sync-overdue` | the source has not been checked for more than twice the configured interval, or never: a fresh environment raises it beside `no-active-version` until its first import records a check, from the hourly job or `POST /registry/v1/admin/sync` |
 | `snapshot-not-cached` | the active version's bytes are not in the cache, so every cold isolate hydrates it from D1 again |
 | `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next. Or the record of the message given up last could not be read (`notifications.readable` is `false`): a failure it holds would go unsaid |
-| `notification-failing` | a move went live, or an approval was given, and its message was given up — the webhook refused it, most often because it was revoked, answered with a redirect, which is never followed, or did not answer within 5 seconds — so the channel may not have been told: one the webhook did not answer, or whose request failed, may have arrived all the same; `notifications.failure` names the move or the approval. One whose `reason` is `the move could not be read` or `the approval could not be read` may not have been made: the database failed its write — answered `503` or `500` naming it in `details`, or not answered — and then the read of it as well; `GET …/versions/{version_id}` of its `versionId` lists it if it was. It holds, while `notifications.webhook` is `on`, until a later message is sent |
+| `notification-failing` | a move went live, or an approval was given, and its message was given up — the webhook refused it, most often because it was revoked, answered with a redirect, which is never followed, or did not answer within 5 seconds — so the channel may not have been told: one the webhook did not answer, or whose request failed, may have arrived all the same; `notifications.failure` names the move or the approval. One whose `reason` is `the move could not be read` or `the approval could not be read` may not have been made: the database failed its write — answered `503` or `500` naming it in `details`, or not answered — and then the read of it as well; `GET …/versions/{version_id}` of its `versionId` lists it if it was. It holds, while `notifications.webhook` is `on`, until a later message is sent, or an admin acknowledges it by its id (`notifications.acknowledged`) |
 
 ```sh
 $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
@@ -1192,7 +1201,7 @@ $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $T
     "drifts": [],
     "unreadable": []
   },
-  "notifications": { "webhook": "on", "failure": null, "readable": true },
+  "notifications": { "webhook": "on", "failure": null, "acknowledged": false, "readable": true },
   "alerts": []
 }
 ```

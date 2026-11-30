@@ -8,7 +8,7 @@ import { registryConfig } from './config.js';
 import type { RegistryConfig } from './config.js';
 import { readChainCheck } from './drift.js';
 import type { ChainCheck, ChainDrift, UnreadNetwork } from './drift.js';
-import { readNotificationFailure } from './notifications.js';
+import { readAcknowledged, readNotificationFailure } from './notifications.js';
 import type { NotificationFailure } from './notifications.js';
 import { approvalUsable } from './repository.js';
 import { ALL_ROOTS_CHECK } from './validation.js';
@@ -130,12 +130,15 @@ type RegistryStatus = {
    * reported only while the webhook is on: with none, or one set to no URL,
    * nothing is meant to be announced. `readable` is false when the record
    * could not be read, so a failure it holds is unknown: that is no answer of
-   * `null`, and the status raises `cache-unreadable` for it.
+   * `null`, and the status raises `cache-unreadable` for it. `acknowledged`
+   * is true when an admin has acknowledged the failure reported, by its id,
+   * and it then raises nothing.
    */
   notifications: {
-    webhook:  RegistryConfig['webhook'],
-    failure:  NotificationFailure | null,
-    readable: boolean,
+    webhook:      RegistryConfig['webhook'],
+    failure:      NotificationFailure | null,
+    acknowledged: boolean,
+    readable:     boolean,
   },
   alerts: Alert[],
 };
@@ -306,19 +309,33 @@ async function chainCheckOf(deps: CacheDeps, now: Date): Promise<RegistryStatus[
  * to no URL, nothing is sent, and a record left from before is not news. A
  * record that cannot be read, while the rest of the namespace may answer, is
  * no answer of none: it is reported unreadable, and raises `cache-unreadable`.
+ * A record whose id an admin has acknowledged is reported, and raises
+ * nothing; an acknowledgement that cannot be read acknowledges nothing, so
+ * the alert stays rather than go quiet unseen.
  */
 async function notificationFailureOf(
   deps: CacheDeps,
   webhook: RegistryConfig['webhook'],
-): Promise<{ failure: NotificationFailure | null, readable: boolean }> {
+): Promise<{ failure: NotificationFailure | null, acknowledged: boolean, readable: boolean }> {
   if (webhook !== 'on') {
-    return { failure: null, readable: true };
+    return { failure: null, acknowledged: false, readable: true };
   }
+  let failure: NotificationFailure | null;
   try {
-    return { failure: await readNotificationFailure(deps.kv), readable: true };
+    failure = await readNotificationFailure(deps.kv);
   } catch (error) {
     deps.debug?.warn(`registry notification failure unreadable`, { error });
-    return { failure: null, readable: false };
+    return { failure: null, acknowledged: false, readable: false };
+  }
+  if (failure === null) {
+    return { failure, acknowledged: false, readable: true };
+  }
+  try {
+    const acknowledged = await readAcknowledged(deps.kv);
+    return { failure, acknowledged: acknowledged !== null && acknowledged === (failure.activationId ?? failure.approvalId), readable: true };
+  } catch (error) {
+    deps.debug?.warn(`registry notification acknowledgement unreadable`, { error });
+    return { failure, acknowledged: false, readable: true };
   }
 }
 
@@ -592,13 +609,13 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   if (upstreamAge === null || upstreamAge > interval * 2) {
     alerts.push('sync-overdue');
   }
-  if (notified.failure !== null) {
+  if (notified.failure !== null && !notified.acknowledged) {
     /*
-     * A move went live, or an approval was given, and the channel was not
-     * told: the webhook refused the message or did not answer — a webhook
-     * revoked, most often — and a channel that has stopped hearing says
-     * nothing by itself. It holds until a later message is sent, a move's
-     * or an approval's.
+     * A move went live, or an approval was given, and the channel may not
+     * have been told: the webhook refused the message or did not answer — a
+     * webhook revoked, most often — and a channel that has stopped hearing
+     * says nothing by itself. It holds until a later message is sent, a
+     * move's or an approval's, or an admin acknowledges this one by its id.
      */
     alerts.push('notification-failing');
   }
@@ -643,7 +660,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     },
     candidates: { importing: unreviewed, validated: awaiting, invalid: invalidCount },
     chainCheck,
-    notifications: { webhook: config.webhook, failure: notified.failure, readable: notified.readable },
+    notifications: { webhook: config.webhook, failure: notified.failure, acknowledged: notified.acknowledged, readable: notified.readable },
     alerts,
   };
 }
