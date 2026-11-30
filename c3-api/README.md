@@ -324,7 +324,7 @@ once it has committed, to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
 Slack incoming webhook for the team's channel: who switched which version
 on, in place of which, who approved it, which networks and markets that
 added, removed or changed, and last, why ([API.md](./API.md#registry-v1)).
-So is every approval, as it is given. The message is best
+So is every approval, once it is given. The message is best
 effort, sent once and given up after 5 seconds, and fails no command; the
 audit is the record, and the status raises `notification-failing` when a
 message was given up

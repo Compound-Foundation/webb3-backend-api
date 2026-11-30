@@ -29,7 +29,7 @@ import {
   readVersions,
 } from './repository.js';
 import { readChanges } from './changes.js';
-import { isRegistryError } from './errors.js';
+import { UnconfirmedWrite, isRegistryError } from './errors.js';
 import { isServed, servedNetworks } from './catalog.js';
 import type { RegistryEvent } from './notifications.js';
 import { overlayDigest, overlayOfMarket, parseMarketOverlay } from './overlay.js';
@@ -635,20 +635,24 @@ async function postActivation(
    * warm-up: a client that hangs up meanwhile ends the request, and must not
    * take the announcement of a move already made with it. A write that failed
    * otherwise, as when the database loses its answer, may have committed all
-   * the same: it is announced if its row is there. A command that failed
-   * before it sent its write, or after the write had answered, knows what it
-   * wrote, and hands nothing over for the failure.
+   * the same: it is announced if its row is there, and its answer names it
+   * (UnconfirmedWrite), to be looked up before it is sent again. A command
+   * that failed before it sent its write, or after the write had answered,
+   * knows what it wrote, and hands nothing over for the failure.
    */
   const activationId = crypto.randomUUID();
   let sent = false;
   const move = activateVersion(context.db, {
     versionId, action, actor: context.actor, reason, ...expectation, activationId, onWrite: inFlight => { sent = inFlight; },
   });
+  const unconfirmed = (error: unknown): boolean => !isRegistryError(error) && sent;
   context.notify(move.then(
     result => result.changed ? { activationId, versionId } : null,
-    error => isRegistryError(error) || !sent ? null : { activationId, versionId, ifRecorded: true },
+    error => unconfirmed(error) ? { activationId, versionId, ifRecorded: true } : null,
   ));
-  const result = await move;
+  const result = await move.catch(error => {
+    throw unconfirmed(error) ? new UnconfirmedWrite({ activationId }, error) : error;
+  });
   /*
    * A rollback names a version that was validated long ago, and whose bytes
    * the hourly prune may have removed from KV: it keeps only the active
@@ -665,9 +669,10 @@ async function postActivation(
  * Approves a validated version for an activation by somebody else, against
  * the version its giver read the changes against, which must still be on,
  * and of the snapshot those changes were of (approveVersion). Every request
- * records an approval of its own, and each one is announced at once, as a
- * move is: the channel hears that a change is on its way while it can still
- * be stopped.
+ * records an approval of its own, and each one is announced once it is
+ * given, as a move is: the channel most often hears that a change is on its
+ * way before it goes live, though nothing holds the activation back until it
+ * has (notifications.ts).
  */
 async function postApproval(
   context: AdminContext,
@@ -680,17 +685,21 @@ async function postApproval(
   if (await readVersion(context.db, versionId) === null) {
     throw new ApiError('NOT_FOUND', `no registry version with that id`);
   }
-  // handed over before the write is awaited, as a move is (postActivation)
+  // handed over before the write is awaited, and named in the answer when the database did not confirm it, as a move is (postActivation)
   const approvalId = crypto.randomUUID();
   let sent = false;
   const given = approveVersion(context.db, {
     versionId, actor: context.actor, reason, ttlSeconds, ...expected, id: approvalId, onWrite: inFlight => { sent = inFlight; },
   });
+  const unconfirmed = (error: unknown): boolean => !isRegistryError(error) && sent;
   context.notify(given.then(
     () => ({ approvalId, versionId }),
-    error => isRegistryError(error) || !sent ? null : { approvalId, versionId, ifRecorded: true },
+    error => unconfirmed(error) ? { approvalId, versionId, ifRecorded: true } : null,
   ));
-  return jsonResponse({ approval: await given });
+  const approval = await given.catch(error => {
+    throw unconfirmed(error) ? new UnconfirmedWrite({ approvalId }, error) : error;
+  });
+  return jsonResponse({ approval });
 }
 
 export type { AdminContext, RegistryContext };

@@ -555,20 +555,23 @@ put the token back (step 3).
 Every move that changes what the registry serves — switching a version on,
 or rolling back to one — is posted to the team's channel once it is made, so
 the people who answer for the markets hear of it, whoever made it. So is
-every approval, as it is given: the channel hears of a version about to go
-on while it can still be stopped. Nothing else is posted: not an import, a
+every approval, once it is given, so the channel most often hears of a
+version about to go on before it does; nothing holds the switch back until
+it has. Messages go in no promised order, an approval's after that of the
+switch that used it among them, so each says when its move was made, or its
+approval given. Nothing else is posted: not an import, a
 validation or a review, nor a move that changed nothing, nor a move or an
 approval that was refused. The channel reads:
 
 > [production] bob approved registry version c0d77dad-… (commit a34d9b5)
-> until 2026-11-05T11:00:00.000Z, against d9698ddd-…. Markets: 1 added,
-> 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed,
-> 0 changed. Reason: "read the changes"
+> at 2026-11-04T11:00:00.000Z until 2026-11-05T11:00:00.000Z, against
+> d9698ddd-…. Markets: 1 added, 0 removed, 2 changed, 0 no longer served;
+> networks: 1 added, 0 removed, 0 changed. Reason: "read the changes"
 >
-> [production] alice activated registry version c0d77dad-… (commit a34d9b5),
-> replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed,
-> 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed.
-> Reason: "switch on the new commit"
+> [production] alice activated registry version c0d77dad-… (commit a34d9b5)
+> at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob.
+> Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks:
+> 1 added, 0 removed, 0 changed. Reason: "switch on the new commit"
 
 The message carries the same facts for a program to read as well
 (`registryEvent`, [API.md](./API.md#registry-v1)).
@@ -1131,6 +1134,23 @@ expired unused, step 5 is done again.
 - `409`, "the active version is …, not … as this approval expected": a
   version is on that was not when you read the changes; read them again,
   against it, and approve from them.
+- `503`, `500`, or no answer: the approval may have been given, and is then
+  announced all the same; if the database failed the read of it as well,
+  the status raises `notification-failing` with `the approval could not be
+  read`, and its row in [Keeping an eye on it](#keeping-an-eye-on-it) says
+  what to tell the channel. Do not ask again before you know: an approval
+  asked again is another one, announced as well. An answer whose `details`
+  name an `approvalId` is one the database did not confirm:
+  `GET /registry/v1/admin/versions/$V` lists it under `approvals` if it was
+  given. An answer without one gave nothing. With no answer, an approval
+  there by your name (`actor`), with a `createdAt` since you sent the
+  request, is most likely it, or another you asked for since; give it a
+  minute before you take none there for none given. Approve again only once
+  none was, and while `$V` has not been switched on since you asked: its
+  `activations` there list no move with a `createdAt` since then. One that
+  has been, even one rolled back since, is somebody's decision, made after
+  yours, which an approval asked again would let through once more: read
+  its changes again and decide again.
 
 ### 6. Switch it on
 
@@ -1175,17 +1195,30 @@ switch, approved as in step 5.
 approval you may use. The message says against which version one is needed.
 Step 5 was not done, was done with your own token or another of your name,
 has expired, was used, or was given while another version was on: have it
-done again. `503`, or no answer: send it again. `"changed": false` then says
-only that the version is on: the first request may have switched it on, or
-another admin in between. `GET /registry/v1/admin/versions/$V` tells which.
-An `activate` under `activations` by your name (`actor`), with a `createdAt`
-since you sent the first request, is that request's switch, which the
-database made, and which is announced all the same, unless the database
-failed the read of it as well: the status then raises `notification-failing`
-with `the move could not be read`, and its row in
-[Keeping an eye on it](#keeping-an-eye-on-it) says what to tell the channel.
-With none, your request switched nothing: the newest move there whose
-`targetVersionId` is `$V` switched it on, and is announced as theirs.
+done again.
+
+`503`, `500`, or no answer: the switch may have been made, and is then
+announced all the same. Do not send it again before you know: sent once
+somebody has switched `$V` off, it would switch it on again, as a move of
+its own. An answer whose `details` name an `activationId` is a switch the
+database did not confirm: `GET /registry/v1/admin/versions/$V` lists that id
+under `activations` if it was made. If the database failed the read of it
+as well, the status raises `notification-failing` with `the move could not
+be read`, and its row in [Keeping an eye on it](#keeping-an-eye-on-it) says
+what to tell the channel. An answer without one made nothing. With no
+answer, the version's `activations` are all there is to go by: an
+`activate` there by your name (`actor`), with a `createdAt` since you sent
+the request, is most likely its switch, or another you sent since; give it
+a minute before you take none there for nothing made. Send it again only
+once nothing was made, and while nothing has moved since you sent it: the
+version you decided against is still the one on (`activeVersionId` in
+`GET /registry/v1/admin/versions`, `null` while nothing is), and, if there
+was one, its own `activations` list no move with a `createdAt` since you
+sent the request. A move since is somebody's decision, made after yours,
+even one that brought that version back: decide again from what is on now,
+with an approval against it (step 5). Sent again while `$V` is on, it
+answers `"changed": false`: somebody switched it on in between, and the
+newest move under its `activations` names who.
 
 ### 7. Check that it is on
 
@@ -1647,6 +1680,25 @@ refused with `409` naming it, rather than undoing their switch: read the
 status again and decide again. A rollback is announced in the team's channel
 as one, with the version it went back to and the one it left.
 
+A rollback answered `503` or `500`, or not answered, may have been made, and
+is then announced all the same; if the database failed the read of it as
+well, the status raises `notification-failing` with `the move could not be
+read`, and its row in [Keeping an eye on it](#keeping-an-eye-on-it) says
+what to tell the channel. Do not send it again before you know. Look
+at the version you are undoing, the one the body named as
+`expectedActiveVersionId`: `GET /registry/v1/admin/versions/<that id>` lists
+the rollback under `activations` if it was made. An answer whose `details`
+name an `activationId` is a rollback the database did not confirm, listed by
+that id if it was made; an answer without one made nothing. With no answer,
+a `rollback` there by your name (`actor`), with a `createdAt` since you sent
+it, is most likely it, or another you sent since; give it a minute before
+you take none there for nothing made. Send it again only once nothing was
+made, and while nothing has moved since you sent it: that version is still
+on, and its `activations` list no move with a `createdAt` since you sent
+the request. A move since is somebody's decision, made after yours, even
+one that switched that version off and on again, which a rollback sent
+again would undo: read the status and decide again.
+
 A rollback needs nobody's approval: undoing a bad version takes one person,
 with any `admin` token. It goes back one step: to the version the one on
 replaced when it was last activated, if that is older. To go further back,
@@ -1771,7 +1823,7 @@ When `alerts` is not empty, each name says what to do:
 | `sync-overdue` | The source has not been checked for more than two days, or never: a fresh environment raises it beside `no-active-version` until its first import records a check | On a fresh environment, nothing: the first import clears it, whether the hourly job starts it or you do ([the first bring-up](#bringing-an-environment-up-for-the-first-time)). Otherwise the hourly trigger is not firing, or every invocation fails before it records a check: a failed one is a failed Cron in the dashboard's Cron events, and the worker's log line `registry sync failed` says why |
 | `snapshot-not-cached` | The active version is not in the cache | Harmless by itself — the next request refills it. If it persists, the KV namespace is misconfigured for this environment |
 | `cache-unreadable` | The KV namespace itself did not answer, or the record of the message given up last could not be read (`notifications.readable` is `false`), so a failure it holds would go unsaid | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails. A record unread while the rest answers is read again by the next status; if that raises `notification-failing`, act on it as its row says |
-| `notification-failing` | A move went live, or an approval was given, and its message was given up, so the channel may not have been told: the webhook refused the message, answered with a redirect, which is never followed, or did not answer within 5 seconds. One it did not answer, or whose request failed, may have arrived all the same. `notifications.failure` names it — the version it named (`versionId`), and the move (`activationId`) or the approval (`approvalId`) — with what the webhook answered (`status`, `null` when it did not answer) and why. A `kind` of `null` is a message that failed before the move or the approval was read — the database did not answer right after it, which can be a move or an approval whose write it did not confirm, and may not have made (the detail of its `versionId` lists it if it was made; `active` cannot tell an approval, which switches nothing on), none had that id, or the worker met a fault — and `reason` says which. KV takes one write a second to this record, and one it refuses is written once more a second later: only a burst of messages within a second or two can leave it naming an earlier one, or none | Look in the channel first: a message given up with no `status` beside a `kind` may be there all the same, and then there is nothing to tell. Otherwise tell the channel what happened: `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations` and the approval under `approvals`, or `active` in the status names the version on; with a `kind` of `null`, one listed in neither was not made: there is nothing to tell, and its record can be deleted at once. Messages given up close together are each in the worker's log as `registry notification failed`, by their ids, and a record KV did not take as `registry notification failure not recorded`. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). A `3xx` is a URL that is not the webhook's own: put the URL Slack gives it (step 3 there). A `429` is Slack refusing a burst of messages, a `5xx` Slack failing, and no `status` beside a `kind` Slack, or the way to it, not answering: nothing to fix if it happened once. A `400` is a body Slack did not take: report it with the log line. A `kind` of `null` is not Slack's: `the move could not be read` or `the approval could not be read` is the database failing, nothing to fix if it happened once, and `no move has that id`, `no approval has that id` or `an unexpected error` a fault: report it with its log line. The alert clears once a later message is sent, an approval's or a move's; to clear it sooner, once the channel has been told, or there was nothing to tell, delete its record as the paragraph under this table says |
+| `notification-failing` | A move went live, or an approval was given, and its message was given up, so the channel may not have been told: the webhook refused the message, answered with a redirect, which is never followed, or did not answer within 5 seconds. One it did not answer, or whose request failed, may have arrived all the same. `notifications.failure` names it — the version it named (`versionId`), and the move (`activationId`) or the approval (`approvalId`) — with what the webhook answered (`status`, `null` when it did not answer) and why. A `kind` of `null` is a message that failed before the move or the approval was read — the database did not answer right after it, which can be a move or an approval whose write it did not confirm, and may not have made (only the detail of its `versionId` tells, by its id), none had that id, or the worker met a fault — and `reason` says which. KV takes one write a second to this record, and one it refuses is written once more a second later: only a burst of messages within a second or two can leave it naming an earlier one, or none | Look in the channel first: a message given up with no `status` beside a `kind` may be there all the same, and then there is nothing to tell. Otherwise tell the channel what happened: `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations` and the approval under `approvals`, by the id the record names; with a `kind` of `null`, one listed in neither was not made: there is nothing to tell, and its record can be deleted at once. Messages given up close together are each in the worker's log as `registry notification failed`, by their ids, and a record KV did not take as `registry notification failure not recorded`. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). A `3xx` is a URL that is not the webhook's own: put the URL Slack gives it (step 3 there). A `429` is Slack refusing a burst of messages, a `5xx` Slack failing, and no `status` beside a `kind` Slack, or the way to it, not answering: nothing to fix if it happened once. A `400` is a body Slack did not take: report it with the log line. A `kind` of `null` is not Slack's: `the move could not be read` or `the approval could not be read` is the database failing, nothing to fix if it happened once, and `no move has that id`, `no approval has that id` or `an unexpected error` a fault: report it with its log line. The alert clears once a later message is sent, an approval's or a move's; to clear it sooner, once the channel has been told, or there was nothing to tell, delete its record as the paragraph under this table says |
 
 **To clear `notification-failing`** once the channel has been told, or there
 was nothing to tell, first put a webhook that works, where `status` is `403`,
@@ -1901,7 +1953,7 @@ whose reasons are in the draft it names.
 | `/admin/status` keeps listing a draft of an older commit | The source moved to a newer commit while that draft was open; drafts are only replaced by attempts of their own commit, because reviews do not carry across commits | Finish it (validate it — that also closes it), or, if the newer commit's version has taken its place, validate it anyway to close it |
 | `409 CONFLICT`, `details.code` `SYNC_ALREADY_RUNNING` | An import is in progress — the hourly one, a request you already sent, or one you are asking to change with `forceNewAttempt`, `holdForReview` or `sourceCommitSha`. Such a request that failed, with a `503` say, may have started its run first: sent again as it was, it is refused. "another invocation is importing right now" means an invocation holds the run this very moment. A request that failed gave it back as it failed, unless the database was still not answering then (`registry lease not released` in the worker's log); that one, like one stopped without an answer — by a deploy, or past the time or CPU a Worker is given — holds it until its lease runs out, at most 15 minutes | Continue it with an empty body until it says `completed`, sending it again a little later while another invocation is importing; only then ask for a new attempt. A run that every request fails on the same way never says `completed`: cancel it, as `sync-stalled` in [Keeping an eye on it](#keeping-an-eye-on-it) says |
 | Answers carry `X-Registry-Stale: <seconds>`, and the log has the error `registry database unreachable; answering from the version it last named` | The database could not be reached, so the API is answering from the version it last saw, and saying how old it is. Each isolate logs the error once a minute while this lasts | Check the database's health; the API recovers by itself once D1 answers, and starts returning `503` if the outage outlasts the configured window |
-| `503 UPSTREAM_UNAVAILABLE` from the registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from | Check the database's health; nothing in the registry needs changing |
-| `500 INTERNAL` from the registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug. The worker's log line `registry route failed` with the answer's `requestId` has the error. On an activation or a rollback, with "an activation requires an approval", "a rollback restores only the older version …" or "the active registry version moves only with its activation", it is a release from before approvals answering, after the environment's first approval: deployed again, or beside the release with approvals | Apply the migrations if they are missing; deploy the release with approvals, or a later one, to all traffic if an older one answers; otherwise report the log line |
-| The worker's log has the error `registry notification failed`, under the `requestId` of an approval, an activation or a rollback | The approval or the move was made, and its message to the channel was given up; under a command answered `503`, one whose `reason` is `the move could not be read` or `the approval could not be read` may not have been made: `GET /registry/v1/admin/versions/<versionId>`, with the `versionId` the line names, lists it if it was. `status` is what the webhook answered; without one, `reason` says why: `did not answer within 5 seconds`, `the request failed` with the error's name (`errorName`), `the move could not be read` or `the approval could not be read`, the database failing right after it, or `no move has that id` or `no approval has that id`, a fault to report. The line never has the webhook's URL. `registry notification without changes` is a message sent without its counts, which the database did not give, and `registry notification failed unexpectedly` a fault of the worker's, logged with its error. Three warnings go with the record the status reads: `registry notification failure not recorded` is a message given up whose record KV did not take, even once more a second later — KV takes one write a second to a key — so the status names an earlier message given up, or none, and raises nothing for this one; `registry notification failure not cleared` is a message sent whose earlier record KV did not delete, which is not tried again, so `notification-failing` stays until a later message is sent or the record is deleted; and `registry notification failure unreadable` is a status that could not read the record, which it then reports with `notifications.readable` `false` and raises as `cache-unreadable`, until a later status reads it | As `notification-failing` in [Keeping an eye on it](#keeping-an-eye-on-it) says; report a fault with its log line |
+| `503 UPSTREAM_UNAVAILABLE` from the registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from | Check the database's health; nothing in the registry needs changing. A move or an approval answered so may have been made: look for it, by the `activationId` or `approvalId` its answer names, before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
+| `500 INTERNAL` from the registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug. The worker's log line `registry route failed` with the answer's `requestId` has the error. On an activation or a rollback, with "an activation requires an approval", "a rollback restores only the older version …" or "the active registry version moves only with its activation", it is a release from before approvals answering, after the environment's first approval: deployed again, or beside the release with approvals | Apply the migrations if they are missing; deploy the release with approvals, or a later one, to all traffic if an older one answers; otherwise report the log line. A move or an approval answered so, with an `activationId` or `approvalId` in `details`, may have been made: look for it by that id before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
+| The worker's log has the error `registry notification failed`, under the `requestId` of an approval, an activation or a rollback | The approval or the move was made, and its message to the channel was given up; under a command answered `503` or `500`, or not answered, one whose `reason` is `the move could not be read` or `the approval could not be read` may not have been made: `GET /registry/v1/admin/versions/<versionId>`, with the `versionId` the line names, lists it if it was. `status` is what the webhook answered; without one, `reason` says why: `did not answer within 5 seconds`, `the request failed` with the error's name (`errorName`), `the move could not be read` or `the approval could not be read`, the database failing right after it, or `no move has that id` or `no approval has that id`, a fault to report. The line never has the webhook's URL. `registry notification without changes` is a message sent without its counts, which the database did not give, and `registry notification failed unexpectedly` a fault of the worker's, logged with its error. Three warnings go with the record the status reads: `registry notification failure not recorded` is a message given up whose record KV did not take, even once more a second later — KV takes one write a second to a key — so the status names an earlier message given up, or none, and raises nothing for this one; `registry notification failure not cleared` is a message sent whose earlier record KV did not delete, which is not tried again, so `notification-failing` stays until a later message is sent or the record is deleted; and `registry notification failure unreadable` is a status that could not read the record, which it then reports with `notifications.readable` `false` and raises as `cache-unreadable`, until a later status reads it | As `notification-failing` in [Keeping an eye on it](#keeping-an-eye-on-it) says; report a fault with its log line |
 | The worker's log has the warning `computation cache unreadable` or `computation cache unwritable`, with what KV answered | KV refused a call to the namespace computed values are cached in, `kv_mainnet` or `kv_testnet`: `429` is a value written twice in a second, `503` KV not answering. The request was answered without the cache — a value it could not read was computed again from the chain, and one it could not write was not kept — so it was slower, and asked the node provider more. Each isolate says each once a minute while it lasts | Nothing for a `429` now and then. A `503` that keeps coming back is KV not answering: every request reads the chain while it lasts, and transaction history fails, so check Cloudflare's status and the node provider proxy |

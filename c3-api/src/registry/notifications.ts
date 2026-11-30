@@ -12,7 +12,9 @@ import { webhookUrlOf } from './config.js';
  * to a webhook once it has committed, so the people who answer for what is
  * served hear of it, whoever made it, without having to look. So is every
  * approval, which lets a version be switched on by somebody else: the
- * channel hears of a change while it can still be stopped.
+ * channel most often hears of a change before it goes live, but nothing holds
+ * the activation back until it has, and messages go in no promised order, so
+ * each says when its move was made, or its approval given.
  *
  * Nothing else is announced. Overlay writes, imports, validations and cancels
  * change no answer the API gives, and what the overlay writes changed reaches
@@ -29,7 +31,9 @@ import { webhookUrlOf } from './config.js';
  * It is best effort. A message is sent once, to that URL alone, by a task the
  * command's answer never waits for, and nothing it meets fails the command; a
  * redirect is never followed (deliver). What it says is read from the audit
- * row of the move or the approval, which is the record (GET …/versions/{id});
+ * row of the move or the approval, which is the record (GET …/versions/{id}),
+ * and is sent once read, so an approval read with its changes while the
+ * activation that used it is read and sent can be announced after it;
  * a message that could not be sent is logged, and recorded for the status,
  * which raises `notification-failing` until a later one is sent.
  */
@@ -160,17 +164,23 @@ function versionText(version: RegistryVersionRefV1): string {
   return `${escaped(version.id)} (commit ${escaped(version.sourceCommitSha.slice(0, 7))})`;
 }
 
-// what a message says happened, before what that changes and why
+/*
+ * What a message says happened, and when, before what that changes and why.
+ * Messages are sent in no promised order, an approval's after the activation
+ * that used it among them, so each says when its move was made, or its
+ * approval given, for a reader to place one that came late.
+ */
 function deedOf(facts: NotificationFacts, previous: string | null): string {
   const approver = facts.approval === null ? '' : `, approved by ${escaped(facts.approval.actor)}`;
+  const at       = `at ${escaped(facts.at)}`;
   switch (facts.kind) {
     case 'approve':
-      return `approved registry version ${versionText(facts.version)} until ${escaped(facts.approval?.expiresAt ?? '')}, `
+      return `approved registry version ${versionText(facts.version)} ${at} until ${escaped(facts.approval?.expiresAt ?? '')}, `
         + (previous === null ? 'with no version on' : `against ${previous}`);
     case 'rollback':
-      return `rolled the registry back to version ${versionText(facts.version)}${previous === null ? ', with no version on before' : ` from ${previous}`}`;
+      return `rolled the registry back to version ${versionText(facts.version)} ${at}${previous === null ? ', with no version on before' : ` from ${previous}`}`;
     case 'activate':
-      return `activated registry version ${versionText(facts.version)}, ${previous === null ? 'with no version on before' : `replacing ${previous}`}${approver}`;
+      return `activated registry version ${versionText(facts.version)} ${at}, ${previous === null ? 'with no version on before' : `replacing ${previous}`}${approver}`;
   }
 }
 

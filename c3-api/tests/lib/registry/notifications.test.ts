@@ -93,7 +93,7 @@ t.test('an activation says who switched which version on, in place of which, who
 
   t.equal(
     body.text,
-    `[production] alice activated registry version ${NEXT.id} (commit a34d9b5), replacing ${ON.id}, approved by bob. `
+    `[production] alice activated registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing ${ON.id}, approved by bob. `
       + `Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. `
       + `Reason: "switch on the new commit"`,
     'in the words the channel reads',
@@ -114,12 +114,14 @@ t.test('an activation says who switched which version on, in place of which, who
 
   t.match(notificationOf(facts({ approval: null })).text, `replacing ${ON.id}. Markets: `,
     'a move recorded with no approval names none');
+  t.match(notificationOf(facts({ at: '2026-11-04T12:00:07.123Z' })).text, ` (commit a34d9b5) at 2026-11-04T12:00:07.123Z, replacing `,
+    'and each says when its move was made, whenever it is sent');
 });
 
 /*
- * An approval is announced as it is given, so the channel hears of a change
- * while it can still be stopped: who approved which version, against which,
- * until when, and what switching it on would change.
+ * An approval is announced once it is given, so the channel most often hears
+ * of a change before it goes live: who approved which version, when, against
+ * which, until when, and what switching it on would change.
  */
 t.test('an approval says who approved which version, against which, until when, and what it would change', async t => {
   const body = notificationOf(facts({
@@ -132,7 +134,7 @@ t.test('an approval says who approved which version, against which, until when, 
 
   t.equal(
     body.text,
-    `[production] bob approved registry version ${NEXT.id} (commit a34d9b5) until ${APPROVAL.expiresAt}, against ${ON.id}. `
+    `[production] bob approved registry version ${NEXT.id} (commit a34d9b5) at ${APPROVAL.createdAt} until ${APPROVAL.expiresAt}, against ${ON.id}. `
       + `Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. `
       + `Reason: "read the changes"`,
   );
@@ -165,7 +167,7 @@ t.test('the first activation of an environment replaces nothing, and adds everyt
 
   t.equal(
     body.text,
-    `[production] alice activated registry version ${NEXT.id} (commit a34d9b5), with no version on before, approved by bob. `
+    `[production] alice activated registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z, with no version on before, approved by bob. `
       + `Markets: 6 added, 0 removed, 0 changed, 0 no longer served; networks: 3 added, 0 removed, 0 changed. `
       + `Reason: "first registry version"`,
   );
@@ -194,7 +196,7 @@ t.test('a rollback says which version it went back to, and which it left', async
 
   t.equal(
     body.text,
-    `[production] bob rolled the registry back to version ${ON.id} (commit 5d2e1f0) from ${NEXT.id}. `
+    `[production] bob rolled the registry back to version ${ON.id} (commit 5d2e1f0) at 2026-11-04T12:00:00.000Z from ${NEXT.id}. `
       + `Markets: 1 added, 0 removed, 1 changed, 0 no longer served; networks: 1 added, 0 removed, 1 changed. `
       + `Reason: "the new commit broke the frontend"`,
   );
@@ -204,7 +206,7 @@ t.test('a rollback says which version it went back to, and which it left', async
 
   t.match(
     notificationOf(facts({ kind: 'rollback', previousVersion: null, approval: null })).text,
-    `rolled the registry back to version ${NEXT.id} (commit a34d9b5), with no version on before. `,
+    `rolled the registry back to version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z, with no version on before. `,
     'and one made while nothing was on says so',
   );
 });
@@ -244,7 +246,7 @@ t.test('a reason over several lines reaches the channel on one line, after the c
   const body = notificationOf(facts({ kind: 'approve', activationId: null, actor: 'mallory', reason }));
 
   t.notOk(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(body.text), 'the text has no line break, nor any other control character');
-  t.ok(body.text.startsWith(`[production] mallory approved registry version ${NEXT.id} (commit a34d9b5) until ${APPROVAL.expiresAt}, against ${ON.id}. `
+  t.ok(body.text.startsWith(`[production] mallory approved registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z until ${APPROVAL.expiresAt}, against ${ON.id}. `
     + `Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. Reason: "routine". `),
     'the counts the worker states come first');
   t.ok(body.text.endsWith(`networks: 0 added, 0 removed, 0 changed. see the ticket for it"`), 'and the reason after them, each run of breaks a space');

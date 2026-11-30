@@ -561,7 +561,9 @@ outcome of every import an administrative sync runs; any other answer says
 all there is to say about it, and is not logged. `details`, when present,
 says more about the failure. A `500` is answered with the code `INTERNAL` and
 the message `the request could not be completed`, never with what failed,
-such as a database error: that is in the log, under the `requestId`.
+such as a database error: that is in the log, under the `requestId`. Only a
+move or an approval whose write the database did not confirm says more, as
+the paragraph after the next one does.
 
 `error.code` is the kind of answer: `BAD_REQUEST` (400), `UNAUTHORIZED`
 (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405),
@@ -574,7 +576,17 @@ own code in `details.code`, such as `SYNC_ALREADY_RUNNING`,
 is; a monitor matches `details.code` for those. Besides
 `REGISTRY_NOT_ACTIVE`, only a source or a node provider that did not answer,
 and a database that could not be reached, are a `503`: those are the answers
-worth trying again.
+worth trying again, but for a move or an approval that may have been made.
+
+A move or an approval whose write was sent, but which the database did not
+confirm — it lost its answer, or failed — may have been made. Its answer, a
+`503` or a `500`, says so, and names it in `details`: `activationId` for an
+activation or a rollback, `approvalId` for an approval, as the log line
+under its `requestId` does. `GET …/versions/{version_id}` lists it, under
+`activations` or `approvals`, if it was made. Look there before sending the
+command again. An answer whose `details` name neither made nothing; a
+request that was not answered may have made its move or approval, as the
+routes' own sections say.
 
 Public reads are cacheable and carry `ETag`, `X-Registry-Version` and
 `X-Registry-Checksum`, which a browser can read, and answer `304` to an
@@ -764,15 +776,16 @@ activation or a rollback that answers `changed: true` — is announced to the
 webhook the environment sets in the secret `COMET_REGISTRY_WEBHOOK_URL`, a
 Slack incoming webhook
 ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#announcing-changes)), and so is
-every approval, as it is given: the channel hears of a change while it can
-still be stopped. Nothing else is: not a move that changed nothing or was
-refused, nor a refused approval, an import, a validation, a cancel or an
-overlay write, whose changes the approval and the move that switches them on
-report. Once the move or the approval has committed, the worker posts:
+every approval, once it is given, so the channel most often hears of a change
+before it goes live: nothing holds the activation back until it has. Nothing
+else is: not a move that changed nothing or was refused, nor a refused
+approval, an import, a validation, a cancel or an overlay write, whose
+changes the approval and the move that switches them on report. Once the
+move or the approval has committed, the worker posts:
 
 ```json
 {
-  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5), replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
+  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
   "unfurl_links": false,
   "unfurl_media": false,
   "registryEvent": {
@@ -794,20 +807,21 @@ report. Once the move or the approval has committed, the worker posts:
 ```
 
 - `text` is what Slack shows, on one line: who switched which version on,
-  in place of which, who approved it, how many markets and networks that
-  added, removed or changed, and last, why. A rollback reads `… rolled the
-  registry back to version <id> (commit …) from <id>. …`, a move made while
-  nothing was on says `with no version on before`, and an approval reads
-  `… bob approved registry version <id> (commit …) until <expiresAt>,
-  against <id>. …` — or `with no version on` — with what switching the
-  version on would change. `What changed could not be read.` stands in for
-  the counts when they could not be read. `&`, `<` and `>` are escaped as
-  Slack asks, and every run of line breaks or other control characters in a
-  value is one space, so a reason cannot use Slack's markup to mention
-  anyone (`<!channel>`) or to show a link under a name of its own, nor write
-  a line of its own; and as it comes last, nothing it says stands before the
-  counts. `unfurl_links` and `unfurl_media` keep Slack from previewing a
-  link a reason quotes.
+  when (`at`), in place of which, who approved it, how many markets and
+  networks that added, removed or changed, and last, why. A rollback reads
+  `… rolled the registry back to version <id> (commit …) at <at> from
+  <id>. …`, a move made while nothing was on says `with no version on
+  before`, and an approval reads `… bob approved registry version <id>
+  (commit …) at <at> until <expiresAt>, against <id>. …` — or `with no
+  version on` — with what switching the version on would change.
+  `What changed could not be read.` stands in for the counts when they
+  could not be read. `&`, `<` and `>` are escaped as Slack asks, and every
+  run of line breaks or other control characters in a value is one space,
+  so a reason cannot use Slack's markup to mention anyone (`<!channel>`) or
+  to show a link under a name of its own, nor write a line of its own; and
+  as it comes last, nothing it says stands before the counts.
+  `unfurl_links` and `unfurl_media` keep Slack from previewing a link a
+  reason quotes.
 - `registryEvent` is for a receiver that acts on the message, with every
   value as it is recorded, unescaped: `kind` (`activate`, `rollback` or
   `approve`), `environment`, `at` (when the move was made, or the approval
@@ -827,7 +841,11 @@ report. Once the move or the approval has committed, the worker posts:
   `null` when it could not be read.
 
 It is best effort. The message is sent once, and the command does not wait
-for it: nothing about it fails or delays the command. A message the webhook
+for it: nothing about it fails or delays the command. Each is sent as soon
+as its move or approval has been read, with what it changes, so messages go
+in no promised order: an activation made moments after the approval it uses
+can be announced first. Each says when its move was made, or its approval
+given, for a reader to place one that came late. A message the webhook
 has not answered in 5 seconds is given up rather than sent again, since a
 message sent again could arrive twice. A redirect is never followed: the
 message goes to the webhook's URL alone, and one answered with a `3xx` is
@@ -1095,12 +1113,12 @@ the move or the approval was read — the database did not answer, none has
 that id, or the worker met a fault — the version it named, or else the one
 its command named (`versionId`), what the webhook answered (`status`, `null`
 when it did not answer), and `reason`. When the database failed the
-command's write as well, answered `503` or not answered, a `failure` whose
-`reason` is `the move could not be read` or `the approval could not be read`
-may name a move or an approval it never made:
-`GET …/versions/{version_id}` of its `versionId` lists the move under
-`activations`, or the approval under `approvals`, if it was made; `active`
-cannot tell an approval, which switches nothing on. KV takes one write a
+command's write as well — answered `503` or `500` naming it in `details`,
+or not answered — a `failure` whose `reason` is `the move could not be read`
+or `the approval could not be read` may name a move or an approval it never
+made: only `GET …/versions/{version_id}` of its `versionId` tells, listing
+the move under `activations`, or the approval under `approvals`, by its id,
+if it was made. KV takes one write a
 second to the record, and a record it refuses, as two
 messages less than a second apart can make it, is written once more a
 second later. Its removal by a message sent is not made again when refused,
@@ -1133,7 +1151,7 @@ can check that it is empty without knowing the registry's rules:
 | `sync-overdue` | the source has not been checked for more than twice the configured interval, or never: a fresh environment raises it beside `no-active-version` until its first import records a check, from the hourly job or `POST /registry/v1/admin/sync` |
 | `snapshot-not-cached` | the active version's bytes are not in the cache, so every cold isolate hydrates it from D1 again |
 | `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next. Or the record of the message given up last could not be read (`notifications.readable` is `false`): a failure it holds would go unsaid |
-| `notification-failing` | a move went live, or an approval was given, and its message was given up — the webhook refused it, most often because it was revoked, answered with a redirect, which is never followed, or did not answer within 5 seconds — so the channel may not have been told: one the webhook did not answer, or whose request failed, may have arrived all the same; `notifications.failure` names the move or the approval. One whose `reason` is `the move could not be read` or `the approval could not be read` may not have been made: the database failed its write — answered `503`, or not answered — and then the read of it as well; `GET …/versions/{version_id}` of its `versionId` lists it if it was. It holds, while `notifications.webhook` is `on`, until a later message is sent |
+| `notification-failing` | a move went live, or an approval was given, and its message was given up — the webhook refused it, most often because it was revoked, answered with a redirect, which is never followed, or did not answer within 5 seconds — so the channel may not have been told: one the webhook did not answer, or whose request failed, may have arrived all the same; `notifications.failure` names the move or the approval. One whose `reason` is `the move could not be read` or `the approval could not be read` may not have been made: the database failed its write — answered `503` or `500` naming it in `details`, or not answered — and then the read of it as well; `GET …/versions/{version_id}` of its `versionId` lists it if it was. It holds, while `notifications.webhook` is `on`, until a later message is sent |
 
 ```sh
 $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
@@ -1455,15 +1473,21 @@ switches its version on.
 
 Every request records an approval of its own, and each is announced to the
 environment's webhook, as [Registry v1](#registry-v1) describes, one answered
-`503`, or not answered, whose write the database made among them. A version
-that does not exist is `404`; a version that is not validated, the version
-that is on — which is no change to approve — an `expectedSnapshotChecksum`
-that is not the version's and an `expectedActiveVersionId` that is no longer
-what is on are `409` with `details.code` `CANDIDATE_STATE_CONFLICT`; a body
-without a `reason`, `expectedActiveVersionId` or `expectedSnapshotChecksum`,
-with an `expectedSnapshotChecksum` that is not 64 lowercase hex characters —
-`null`, which the changes of a version not yet validated carry, among them —
-or with another property, is `400`.
+`503` or `500`, or not answered, whose write the database made among them.
+An answer whose write the database did not confirm names the approval in
+`details.approvalId`, which `GET …/versions/{version_id}` lists under
+`approvals` if it was given; look there before asking again, since an
+approval asked again is another one, announced as well, and one asked again
+after its version has been switched on since is usable where the first
+would have been overtaken. A version that does not exist is `404`; a
+version that is not validated, the version that is on — which is no change
+to approve — an `expectedSnapshotChecksum` that is not the version's and an
+`expectedActiveVersionId` that is no longer what is on are `409` with
+`details.code` `CANDIDATE_STATE_CONFLICT`; a body without a `reason`,
+`expectedActiveVersionId` or `expectedSnapshotChecksum`, with an
+`expectedSnapshotChecksum` that is not 64 lowercase hex characters — `null`,
+which the changes of a version not yet validated carry, among them — or with
+another property, is `400`.
 
 ## `POST /registry/v1/admin/versions/{version_id}/activate`
 ### description:
@@ -1520,9 +1544,15 @@ and `approvalId` null.
 
 A move that changed something is announced to the environment's webhook
 once it has committed, as [Registry v1](#registry-v1) describes; the answer
-does not wait for it. One that changed nothing is not. A move answered `503`,
-or not answered, whose write the database made all the same is announced
-too, once: sent again, it answers `"changed": false`, which is not.
+does not wait for it. One that changed nothing is not. A move answered
+`503` or `500`, or not answered, whose write the database made all the same
+is announced too, once. An answer whose write the database did not confirm
+names the move in `details.activationId`, which `GET …/versions/{version_id}`
+lists under `activations` if it was made. Look there before sending a move
+again: sent again while its target is on, it changes nothing and answers
+`"changed": false`, which is not announced, whoever's move switched the
+target on; but once another move has switched the target off, the same
+request is a move of its own, decided, made and announced as any other.
 
 From an environment's first approval on, the database refuses an activation
 without an approval it may use, a rollback the rule below does not allow,
