@@ -1052,8 +1052,11 @@ async function approveVersion(
     expectedSnapshotChecksum: string,
     // the id to write it under, which its command hands over to be announced before the write answers; a new one when none is given
     id?:                      string,
-    // called just before the write is sent, so its command can tell a failure that wrote nothing from one whose write may have committed
-    onWrite?:                 () => void,
+    /*
+     * called with true just before the write is sent, and with false once it has answered, or been refused:
+     * only a failure in between may have committed, which its command hands over to be announced if it did
+     */
+    onWrite?:                 (inFlight: boolean) => void,
   },
 ): Promise<ApprovalV1> {
   const version = await readVersion(db, input.versionId);
@@ -1075,8 +1078,8 @@ async function approveVersion(
 
   const id  = input.id ?? crypto.randomUUID();
   const now = Date.now();
-  input.onWrite?.();
-  const [ inserted, written ] = await db.batch([
+  // prepared and bound before the write is marked as sent: a statement that fails to build sends nothing
+  const statements = [
     conditioned(
       db,
       // moves_seen: the newest move written before this approval, which no later move can be counted before
@@ -1099,7 +1102,10 @@ async function approveVersion(
        JOIN registry_state AS state ON state.singleton_id = 1
        WHERE approval.id = ?1`
     ).bind(id, new Date(now).toISOString()),
-  ]);
+  ];
+  input.onWrite?.(true);
+  const [ inserted, written ] = await db.batch(statements);
+  input.onWrite?.(false);
 
   const row = (written!.results?.[0] ?? null) as (RegistryApprovalRow & { usable: number }) | null;
   if (changedRows(inserted!) === 0 || row === null) {
@@ -1196,7 +1202,13 @@ async function rollbackRefused(db: D1Database, versionId: string, active: string
  * breaks the rules, whoever writes it. A refusal is then the conflict the
  * check would have answered, not a fault.
  */
-async function writeMove(db: D1Database, statements: D1PreparedStatement[], versionId: string): Promise<D1Result[]> {
+async function writeMove(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  versionId: string,
+  // told when the batch is known to have been refused, before the reads that say why
+  refused: () => void = () => {},
+): Promise<D1Result[]> {
   try {
     return await db.batch(statements);
   } catch (error) {
@@ -1210,6 +1222,7 @@ async function writeMove(db: D1Database, statements: D1PreparedStatement[], vers
       );
     }
     if (message.includes('a rollback restores only')) {
+      refused();
       const active     = await readActiveVersionId(db);
       const restorable = active === null ? null : await restorableFrom(db, active);
       throw new RegistryError('ROLLBACK_TARGET_INVALID', rollbackRefusal(versionId, active, restorable), versionId, { cause: error });
@@ -1251,8 +1264,11 @@ async function activateVersion(
     expectedActiveVersionId?: string | null,
     // the id of its audit row, which its command hands over to be announced before the write answers; a new one when none is given
     activationId?:            string,
-    // called just before the write is sent, so its command can tell a failure that wrote nothing from one whose write may have committed
-    onWrite?:                 () => void,
+    /*
+     * called with true just before the write is sent, and with false once it has answered, or been refused:
+     * only a failure in between may have committed, which its command hands over to be announced if it did
+     */
+    onWrite?:                 (inFlight: boolean) => void,
   },
 ): Promise<ActivationResultV1> {
   const version = await readVersion(db, input.versionId);
@@ -1340,8 +1356,8 @@ async function activateVersion(
     throw refusal;
   }
 
-  input.onWrite?.();
-  const [ auditResult, pointerResult ] = await writeMove(db, activationStatements(db, {
+  // prepared and bound before the write is marked as sent: a statement that fails to build sends nothing
+  const statements = activationStatements(db, {
     activationId,
     versionId: input.versionId,
     action:    input.action,
@@ -1349,7 +1365,10 @@ async function activateVersion(
     reason:    input.reason,
     at:        timestamp,
     approvalId,
-  }, both(pointerAt(active)!, unmovedSince(moves, activationId))), input.versionId);
+  }, both(pointerAt(active)!, unmovedSince(moves, activationId)));
+  input.onWrite?.(true);
+  const [ auditResult, pointerResult ] = await writeMove(db, statements, input.versionId, () => input.onWrite?.(false));
+  input.onWrite?.(false);
 
   const audited = changedRows(auditResult!);
   const moved   = changedRows(pointerResult!);

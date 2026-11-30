@@ -7,6 +7,7 @@ import type { ActivationResultV1 } from '../../../lib/model/comet-registry.js';
 import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import type { FieldChange, VersionChanges } from '../../../src/registry/changes.js';
 import type { WebhookBody } from '../../../src/registry/notifications.js';
+import { activateVersion } from '../../../src/registry/repository.js';
 import type { RegistryStatus } from '../../../src/registry/status.js';
 
 import { interleaved, lostAnswer, unreachableFrom } from '../../util/interleave.js';
@@ -470,6 +471,7 @@ t.test('a move and an approval are with the invocation before their write is mad
  * A command whose database stops answering before it sends its write made
  * nothing: it answers 503, and leaves nothing to announce, to give up or to
  * raise, though the database still does not answer when the task would read.
+ * So does one whose write fails as it is built, before it is sent.
  */
 t.test('a move or an approval that failed before its write was sent leaves nothing to announce or raise', async t => {
   const registry = await activeRegistryDatabase();
@@ -500,11 +502,72 @@ t.test('a move or an approval that failed before its write was sent leaves nothi
   await Promise.all(approval.tasks);
   approving.heal();
 
+  // the statements of the write fail as they are prepared, and the database answers nothing after
+  for (const [ what, path, body, token, write ] of [
+    [ 'move', `/registry/v1/admin/versions/${next}/activate`, { reason: 'switch on the new commit', expectedActiveVersionId: registry.versionId },
+      ADMIN_TOKEN, /INSERT INTO registry_activations/ ],
+    [ 'approval', `/registry/v1/admin/versions/${next}/approve`, {
+      reason: 'read the changes', expectedActiveVersionId: registry.versionId,
+      expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
+    }, APPROVER, /INSERT INTO registry_approvals/ ],
+  ] as const) {
+    const building = unreachableFrom(registry.db, write);
+    const { execution, tasks } = invocation();
+    t.equal((await post({ ...env, APP_DB: building.db }, path, body, execution, token)).status, 503,
+      `the ${what} whose write failed as it was built answers 503`);
+    await Promise.all(tasks);
+    building.heal();
+  }
+
   t.same(all, [], 'nothing is posted');
   t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
   const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
   t.equal(status.active?.versionId, registry.versionId, 'nothing went live');
   t.notOk(status.alerts.includes('notification-failing'), 'and nothing is raised');
+});
+
+/*
+ * A command whose write answered that it wrote nothing knows it made nothing:
+ * a read after the write that fails answers 503, and leaves nothing to
+ * announce, to give up or to raise, though the database does not answer the
+ * task's read either.
+ */
+t.test('a move or an approval whose write answered that it wrote nothing leaves nothing to raise, whatever fails after it', async t => {
+  const registry = await activeRegistryDatabase();
+  t.teardown(() => registry.dispose());
+  const lines = captureLogs(t);
+  const next = await seedNext(registry);
+  const { all } = webhook(t);
+  await approved(registry, next);
+  const env = await envWith(registry);
+  // the read of what is on, which a command makes after a write that took no row
+  const after = /SELECT active_version_id FROM registry_state WHERE singleton_id = 1/;
+
+  // an approval decided against no version on, while one is: its write takes no row
+  const refusing = unreachableFrom(registry.db, after);
+  const approval = invocation();
+  t.equal((await post({ ...env, APP_DB: refusing.db }, `/registry/v1/admin/versions/${next}/approve`, {
+    reason: 'read the changes', expectedActiveVersionId: null,
+    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
+  }, approval.execution, APPROVER)).status, 503, 'an approval whose write took no row, and whose read after it failed, answers 503');
+  await Promise.all(approval.tasks);
+  refusing.heal();
+
+  // a move another one overtakes between its read and its write: its write moves nothing
+  const overtaken = unreachableFrom(interleaved(registry.db, /INSERT INTO registry_activations/, async () => {
+    await activateVersion(registry.db, { versionId: next, action: 'activate', actor: 'carol', reason: 'meanwhile' });
+  }), after);
+  const move = invocation();
+  t.equal((await post({ ...env, APP_DB: overtaken.db }, `/registry/v1/admin/versions/${next}/activate`, {
+    reason: 'switch on the new commit', expectedActiveVersionId: registry.versionId,
+  }, move.execution)).status, 503, 'and so does a move another one overtook');
+  await Promise.all(move.tasks);
+  overtaken.heal();
+
+  t.same(all, [], 'nothing is posted');
+  t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
+  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
+  t.notOk(status.alerts.includes('notification-failing'), 'nor raised');
 });
 
 t.test('with no webhook set, a move is answered and nothing leaves the worker', async t => {

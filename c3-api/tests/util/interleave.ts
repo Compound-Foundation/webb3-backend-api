@@ -112,8 +112,8 @@ function lostAnswer(db: D1Database, pattern: RegExp, committed: boolean): D1Data
 }
 
 /*
- * A database that stops answering at a read: from the preparation of the
- * statement matching `pattern` after `skip` others like it, every statement
+ * A database that stops answering at a statement: from the preparation of
+ * the one matching `pattern` after `skip` others like it, every statement
  * and every batch fails as D1 does when its connection drops, until `heal` is
  * called.
  */

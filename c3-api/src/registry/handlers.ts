@@ -636,12 +636,13 @@ async function postActivation(
    * take the announcement of a move already made with it. A write that failed
    * otherwise, as when the database loses its answer, may have committed all
    * the same: it is announced if its row is there. A command that failed
-   * before it sent its write made nothing, and hands nothing over.
+   * before it sent its write, or after the write had answered, knows what it
+   * wrote, and hands nothing over for the failure.
    */
   const activationId = crypto.randomUUID();
   let sent = false;
   const move = activateVersion(context.db, {
-    versionId, action, actor: context.actor, reason, ...expectation, activationId, onWrite: () => { sent = true; },
+    versionId, action, actor: context.actor, reason, ...expectation, activationId, onWrite: inFlight => { sent = inFlight; },
   });
   context.notify(move.then(
     result => result.changed ? { activationId, versionId } : null,
@@ -683,7 +684,7 @@ async function postApproval(
   const approvalId = crypto.randomUUID();
   let sent = false;
   const given = approveVersion(context.db, {
-    versionId, actor: context.actor, reason, ttlSeconds, ...expected, id: approvalId, onWrite: () => { sent = true; },
+    versionId, actor: context.actor, reason, ttlSeconds, ...expected, id: approvalId, onWrite: inFlight => { sent = inFlight; },
   });
   context.notify(given.then(
     () => ({ approvalId, versionId }),
