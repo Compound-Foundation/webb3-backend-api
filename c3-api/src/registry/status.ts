@@ -128,11 +128,14 @@ type RegistryStatus = {
    * whether a webhook is set, never where, and the last move or approval a
    * message was given up for, until a later one is sent. A failure is
    * reported only while the webhook is on: with none, or one set to no URL,
-   * nothing is meant to be announced.
+   * nothing is meant to be announced. `readable` is false when the record
+   * could not be read, so a failure it holds is unknown: that is no answer of
+   * `null`, and the status raises `cache-unreadable` for it.
    */
   notifications: {
-    webhook: RegistryConfig['webhook'],
-    failure: NotificationFailure | null,
+    webhook:  RegistryConfig['webhook'],
+    failure:  NotificationFailure | null,
+    readable: boolean,
   },
   alerts: Alert[],
 };
@@ -300,18 +303,22 @@ async function chainCheckOf(deps: CacheDeps, now: Date): Promise<RegistryStatus[
 
 /*
  * The message given up last, while the webhook is on. With none, or one set
- * to no URL, nothing is sent, and a record left from before is not news; a
- * namespace that does not answer is `cache-unreadable`'s to say.
+ * to no URL, nothing is sent, and a record left from before is not news. A
+ * record that cannot be read, while the rest of the namespace may answer, is
+ * no answer of none: it is reported unreadable, and raises `cache-unreadable`.
  */
-async function notificationFailureOf(deps: CacheDeps, webhook: RegistryConfig['webhook']): Promise<NotificationFailure | null> {
+async function notificationFailureOf(
+  deps: CacheDeps,
+  webhook: RegistryConfig['webhook'],
+): Promise<{ failure: NotificationFailure | null, readable: boolean }> {
   if (webhook !== 'on') {
-    return null;
+    return { failure: null, readable: true };
   }
   try {
-    return await readNotificationFailure(deps.kv);
+    return { failure: await readNotificationFailure(deps.kv), readable: true };
   } catch (error) {
     deps.debug?.warn(`registry notification failure unreadable`, { error });
-    return null;
+    return { failure: null, readable: false };
   }
 }
 
@@ -487,7 +494,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   const config      = registryConfig(env);
   const upstreamAge = ageOf(stateRow?.last_upstream_checked_at ?? null, now);
   const interval    = config.upstreamIntervalSeconds;
-  const failure     = await notificationFailureOf(deps, config.webhook);
+  const notified    = await notificationFailureOf(deps, config.webhook);
 
   const marketsOpen  = countsBy(unreviewedMarkets.results as CountRow[] | undefined, 'markets');
   const networksOpen = countsBy(unreviewedNetworks.results as CountRow[] | undefined, 'networks');
@@ -512,8 +519,12 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
      */
     alerts.push('configuration-invalid');
   }
-  if (!cache.readable) {
-    // the namespace did not answer: there is no cache, and no fallback either
+  if (!cache.readable || !notified.readable) {
+    /*
+     * The namespace did not answer: there is no cache, and no fallback either.
+     * Or the record of the message given up last could not be read, so a
+     * failure it holds would go unsaid.
+     */
     alerts.push('cache-unreadable');
   }
   if (pointer === null) {
@@ -581,7 +592,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   if (upstreamAge === null || upstreamAge > interval * 2) {
     alerts.push('sync-overdue');
   }
-  if (failure !== null) {
+  if (notified.failure !== null) {
     /*
      * A move went live, or an approval was given, and the channel was not
      * told: the webhook refused the message or did not answer — a webhook
@@ -632,7 +643,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     },
     candidates: { importing: unreviewed, validated: awaiting, invalid: invalidCount },
     chainCheck,
-    notifications: { webhook: config.webhook, failure },
+    notifications: { webhook: config.webhook, failure: notified.failure, readable: notified.readable },
     alerts,
   };
 }

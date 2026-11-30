@@ -74,7 +74,7 @@ type Status = {
     drifts:     Array<Record<string, unknown>>,
     unreadable: Array<{ chainId: number, network: string, error: string }>,
   } | null,
-  notifications: { webhook: string, failure: Record<string, unknown> | null },
+  notifications: { webhook: string, failure: Record<string, unknown> | null, readable: boolean },
   alerts: string[],
 };
 
@@ -148,7 +148,7 @@ t.test('a healthy registry raises nothing', async t => {
   t.equal(healthy.sync.lastRun?.status, 'completed');
   t.same(healthy.alerts, [], 'so there is nothing to alert on');
   t.same(healthy.configuration, { invalid: [] }, 'every registry setting is one the registry takes');
-  t.same(healthy.notifications, { webhook: 'off', failure: null }, 'and no webhook is set, so nothing is announced');
+  t.same(healthy.notifications, { webhook: 'off', failure: null, readable: true }, 'and no webhook is set, so nothing is announced');
   t.equal(healthy.environment, 'local');
 });
 
@@ -878,7 +878,7 @@ t.test('the webhook is raised when it is set wrong, and when a message to it was
   const invalid = await status();
   t.same(invalid.alerts, [ 'configuration-invalid' ], 'a webhook that is no https URL is a setting the registry does not take');
   t.same(invalid.configuration.invalid, [ 'COMET_REGISTRY_WEBHOOK_URL' ], 'named by its secret');
-  t.same(invalid.notifications, { webhook: 'invalid', failure: null }, 'to which nothing is announced');
+  t.same(invalid.notifications, { webhook: 'invalid', failure: null, readable: true }, 'to which nothing is announced');
   t.notOk(JSON.stringify(invalid).includes('status-secret'), 'and whose value the status never repeats');
 
   await withSecrets({ COMET_REGISTRY_WEBHOOK_URL: 'https://hooks.example.test/services/T0/B0/status-secret' });
@@ -894,14 +894,19 @@ t.test('the webhook is raised when it is set wrong, and when a message to it was
   await kv_registry.put(FAILURE_KEY, JSON.stringify(failure));
   const failing = await status();
   t.same(failing.alerts, [ 'notification-failing' ], 'a message given up while a webhook is set is raised');
-  t.same(failing.notifications, { webhook: 'on', failure: { ...failure, approvalId: null } },
+  t.same(failing.notifications, { webhook: 'on', failure: { ...failure, approvalId: null }, readable: true },
     'naming the move, and what the webhook answered, and no approval');
   t.notOk(JSON.stringify(failing).includes('status-secret'), 'never the webhook');
 
   await withSecrets({});
   const off = await status();
   t.same(off.alerts, [], 'with no webhook set nothing is meant to be announced, and nothing is raised');
-  t.same(off.notifications, { webhook: 'off', failure: null }, 'nor is a record left from before reported');
+  t.same(off.notifications, { webhook: 'off', failure: null, readable: true }, 'nor is a record left from before reported');
+
+  await withSecrets({ COMET_REGISTRY_WEBHOOK_URL: 'http://hooks.example.test/services/T0/B0/status-secret' });
+  const invalidWithRecord = await status();
+  t.same(invalidWithRecord.alerts, [ 'configuration-invalid' ], 'with a webhook set to no URL, a record left from before raises nothing either');
+  t.same(invalidWithRecord.notifications, { webhook: 'invalid', failure: null, readable: true }, 'and is not reported');
 });
 
 t.test('the status is behind the admin token', async t => {

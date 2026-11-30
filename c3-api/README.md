@@ -157,7 +157,9 @@ the default in its place, and `GET /registry/v1/admin/status` names it under
 the alert `configuration-invalid`, as it does a `COMET_SOURCE_REPOSITORY` or
 `COMET_SOURCE_REF` that names no source, and a `COMET_REGISTRY_WEBHOOK_URL`
 that is not an `https` URL, to which nothing is announced. That one is a
-secret, corrected with `npx wrangler secret put` rather than a deploy.
+secret: correct it by putting it again, as step 3 of
+[Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes) does, rather
+than by a deploy.
 
 The secrets, and every other value an environment sets outside
 `wrangler.toml` — the registry's among them, such as

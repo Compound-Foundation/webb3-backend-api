@@ -1050,6 +1050,10 @@ async function approveVersion(
     ttlSeconds:               number,
     expectedActiveVersionId:  string | null,
     expectedSnapshotChecksum: string,
+    // the id to write it under, which its command hands over to be announced before the write answers; a new one when none is given
+    id?:                      string,
+    // called just before the write is sent, so its command can tell a failure that wrote nothing from one whose write may have committed
+    onWrite?:                 () => void,
   },
 ): Promise<ApprovalV1> {
   const version = await readVersion(db, input.versionId);
@@ -1069,8 +1073,9 @@ async function approveVersion(
     );
   }
 
-  const id  = crypto.randomUUID();
+  const id  = input.id ?? crypto.randomUUID();
   const now = Date.now();
+  input.onWrite?.();
   const [ inserted, written ] = await db.batch([
     conditioned(
       db,
@@ -1244,6 +1249,10 @@ async function activateVersion(
     actor:                    string,
     reason:                   string,
     expectedActiveVersionId?: string | null,
+    // the id of its audit row, which its command hands over to be announced before the write answers; a new one when none is given
+    activationId?:            string,
+    // called just before the write is sent, so its command can tell a failure that wrote nothing from one whose write may have committed
+    onWrite?:                 () => void,
   },
 ): Promise<ActivationResultV1> {
   const version = await readVersion(db, input.versionId);
@@ -1300,7 +1309,7 @@ async function activateVersion(
     );
   };
 
-  const activationId = crypto.randomUUID();
+  const activationId = input.activationId ?? crypto.randomUUID();
   const timestamp    = new Date().toISOString();
   let approvalId: string | null = null;
   let refusal: RegistryError | null;
@@ -1331,6 +1340,7 @@ async function activateVersion(
     throw refusal;
   }
 
+  input.onWrite?.();
   const [ auditResult, pointerResult ] = await writeMove(db, activationStatements(db, {
     activationId,
     versionId: input.versionId,

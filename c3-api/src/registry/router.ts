@@ -260,7 +260,7 @@ async function routeRegistry(
       }
     },
     // a task the runtime sees through after the answer: the command never waits on the webhook
-    notify: event => defer(notifyRegistryEvent(env, event, { debug, requestId })),
+    notify: pending => defer(pending.then(event => event === null ? undefined : notifyRegistryEvent(env, event, { debug, requestId }))),
   };
 
   try {

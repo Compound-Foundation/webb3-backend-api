@@ -184,17 +184,20 @@ installed, after setting your token:
 export TOKEN='<your admin token>'
 ```
 
-Keep the `https://`. The admin API refuses a request sent over plain `http`
-(`403`, `details.code` `HTTPS_REQUIRED`) without reading its token, but the
-token has crossed the network in clear text by then: drop it, as
+Keep the `https://`. The address read gives it, and the routing check below
+refuses any other `API` before a token goes out, so no command here sends
+your token over plain `http`; send none that way by other means either. The
+admin API refuses a request sent over plain `http` (`403`, `details.code`
+`HTTPS_REQUIRED`) without reading its token, but the token has crossed the
+network in clear text by then: drop it, as
 [The admin tokens](#the-admin-tokens) says of a token that may have leaked.
 Only a worker on your own machine is reached over `http`, as in
 [the preflight](#the-preflight).
 
-That refusal is the worker's. On a custom domain, such as stage's and
-production's, a request over plain `http` reaches the worker only if the
-domain's Cloudflare zone does not redirect `http` to `https` first, as its
-Always Use HTTPS setting or a redirect rule does
+That refusal is the worker's. On a custom domain, such as production's, a
+request over plain `http` reaches the worker only if the domain's Cloudflare
+zone does not redirect `http` to `https` first, as its Always Use HTTPS
+setting or a redirect rule does
 ([Workers with Page Rules](https://developers.cloudflare.com/workers/configuration/workers-with-page-rules/#always-use-https),
 last updated Apr 23, 2026, lists Always Use HTTPS as respected from a client
 to a Worker). A redirect answers before the worker runs: the token crosses
@@ -203,7 +206,7 @@ redirect and keeps its `Authorization` header goes on working. Check once on
 each custom domain, with no token, so that nothing is sent in clear text:
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' "http://${API#https://}/registry/v1/admin/status"
+: "${API:?read it first, as above}" && curl --disable -sS -o /dev/null -w '%{http_code}\n' "http://${API#https://}/registry/v1/admin/status"
 ```
 
 `403` is the worker's refusal. A `301`, or another redirect, is the zone's,
@@ -211,7 +214,10 @@ and it can stay: it keeps every other route on `https`, and a token sent to
 an `http://` address is dropped all the same, though nothing refused its
 request. Only a zone that redirects with a rule of its own can leave
 `/registry/v1/admin/` out of it, for the worker to refuse such a request;
-Always Use HTTPS redirects every request, on every host of the zone.
+Always Use HTTPS redirects every request, on every host of the zone. A
+`curl: (N) …` line, with `000`, is a request that did not reach the domain:
+run it again. Any other code is neither the worker's refusal nor the zone's
+redirect: run it without `-o /dev/null` to see the answer.
 
 Once the environment lists your token, the status names the environment that
 answers at `API`, which must be `$ENVIRONMENT`; any other answer is one step 5
@@ -227,8 +233,9 @@ API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --nopr
 Every command below that sends your token runs the same check first, in
 the same command: from the root of the checkout,
 `(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable …`,
-and in step 5 of [The admin tokens](#the-admin-tokens), which runs in
-`c3-api`, `API="$API" node dist/scripts/environment-routing.js && curl --disable …`.
+and in step 5 of [The admin tokens](#the-admin-tokens) and step 3 of
+[Announcing changes](#announcing-changes), which run in `c3-api`,
+`API="$API" node dist/scripts/environment-routing.js && curl --disable …`.
 Send every request that carries your token this way, those this runbook
 names only in prose too. A route that has moved since, while you waited for
 an import or after a deploy, stops the command before the token goes out,
@@ -491,12 +498,15 @@ API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --nopr
 step 4 stopped before reading it, it also put nothing: run step 4 again once
 what stopped it is fixed. Otherwise read `API` again, as
 [Before you start](#before-you-start) says, or, for a worker on your own
-machine, run `export API=http://localhost:8787`. A `curl: (N) …` line is a
-request that did not reach the API, the host down or out of reach: wait for
-the host. Either way nothing was checked: run the block again. If `jq`
-reports a parse error, that answer is not JSON: run its line again, its
-check with it, without its `| jq …` to see it. Any other answer to the first
-request names its `code` and `message`, and the second prints that `code`:
+machine, run `export API=http://localhost:8787`. The check's
+`API is …, and the environment …'s address is …` is an `API` set by hand,
+such as an `http://` one: nothing was sent; read `API` again the same way. A
+`curl: (N) …` line is a request that did not reach the API, the host down or
+out of reach: wait for the host. Either way nothing was checked: run the
+block again. If `jq` reports a parse error, that answer is not JSON: run its
+line again, its check with it, without its `| jq …` to see it. Any other
+answer to the first request names its `code` and `message`, and the second
+prints that `code`:
 
 - `UNAUTHORIZED` (`401`), "a bearer token is required": `NEW_TOKEN` is empty
   in this shell.
@@ -521,10 +531,6 @@ request names its `code` and `message`, and the second prints that `code`:
   environment at `API` has no list, or one with no entry, and an unconfigured
   admin API is a closed one. Put the list (step 4), or, if you did, read
   `API` again, as [Before you start](#before-you-start) says.
-- `403`, "the administrative API takes requests over https only": `API`
-  names an `http://` address. The token crossed the network in clear text:
-  drop it, as one that may have leaked (below), and check a new one at the
-  `https://` address.
 
 **Rotating a token.** Make a new token for the same holder (steps 1 and 2),
 add its entry under the same name and role, give the old entry a `notAfter`
@@ -567,23 +573,22 @@ approval that was refused. The channel reads:
 The message carries the same facts for a program to read as well
 (`registryEvent`, [API.md](./API.md#registry-v1)).
 
-**1. Make a webhook** in Slack for the channel Compound names: an app with
+**1. Make a webhook** in Slack for the team's channel: an app with
 Incoming Webhooks switched on, added to that channel. Its URL,
 `https://hooks.slack.com/services/…`, is the credential: whoever holds it can
 post to the channel. Keep it in the team's password manager, never in a
-ticket, a chat or the repository. Stage and production may share a channel,
-since every message names its environment.
+ticket, a chat or the repository.
 
 **2. Test it** with a message of the shape the worker sends:
 
 ```sh
 export WEBHOOK='<the webhook URL>'
-curl -s -X POST "$WEBHOOK" -H 'Content-Type: application/json' -d '{
-  "text": "[stage] a test of the registry webhook: nothing was switched on",
+curl --disable -sS --proto '=https' -X POST "$WEBHOOK" -H 'Content-Type: application/json' -d '{
+  "text": "[production] a test of the registry webhook: nothing was switched on",
   "unfurl_links": false,
   "unfurl_media": false,
   "registryEvent": {
-    "kind": "activate", "environment": "stage", "at": "2026-11-04T12:00:00.000Z",
+    "kind": "activate", "environment": "production", "at": "2026-11-04T12:00:00.000Z",
     "actor": "alice", "reason": "a test of the webhook",
     "version": {
       "id": "00000000-0000-4000-8000-000000000000", "sourceRepository": "compound-foundation/comet",
@@ -598,36 +603,62 @@ curl -s -X POST "$WEBHOOK" -H 'Content-Type: application/json' -d '{
 **You should see** `ok`, and the text in the channel. Anything else is what
 Slack says is wrong: `no_service` or `invalid_token` is a webhook removed or
 mistyped, `channel_not_found` or `channel_is_archived` its channel gone, and
-`invalid_payload` a body it did not take.
+`invalid_payload` a body it did not take. A `curl: (N) …` line is a request
+that did not reach Slack, such as a URL copied wrong, one that is not
+`https`, or no network: check it and run it again.
 
-**3. Put it into the environment.** Wrangler prompts for it, and it takes
-effect without a deploy:
+**3. Put it into the environment**, in `c3-api`. The command reads the
+environment's address and checks the account first, as
+[Before you start](#before-you-start) says of every secret; Wrangler then
+prompts for the URL, and it takes effect without a deploy, or, put before
+this release is deployed, with its deploy:
 
 ```sh
-npx wrangler secret put COMET_REGISTRY_WEBHOOK_URL --env stage
-npx wrangler secret put COMET_REGISTRY_WEBHOOK_URL --env production
+npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null \
+  && npx wrangler kv key list --binding kv_mainnet --env "${ENVIRONMENT:?export it first}" --remote --prefix account-check > /dev/null \
+  && npx wrangler secret put COMET_REGISTRY_WEBHOOK_URL --env "$ENVIRONMENT"
 ```
 
-`GET /admin/status` then answers `"notifications": {"webhook": "on", …}`.
-`"invalid"` there is a value that is not an `https` URL, which raises
-`configuration-invalid` as well and is never posted to: put it again.
+Where the address read or the account check stops, nothing is put:
+[Before you start](#before-you-start) says why each stops. Then check it,
+still in `c3-api`, the routing checked first, as every request that carries
+your token is:
+
+```sh
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq -r '.notifications.webhook // .error.code'
+```
+
+**You should see** `on`. `invalid` is a value that is not an `https` URL,
+which raises `configuration-invalid` as well and is never posted to: put it
+again. `off` is no value at all. `null` is a release from before
+announcements answering, and a `jq: parse error` an answer that is not JSON,
+such as that of a release from before the registry: the secret is put all
+the same and takes effect with this release, so check again once it is
+deployed, or run the line again, its check with it, without its `| jq …` to
+see the answer. A `curl: (N) …` line is a request that did not reach the
+API: run it again. Any other word is an error code, which
+[When something goes wrong](#when-something-goes-wrong) explains.
 
 **It is best effort.** A message is sent once the move is made or the
-approval given, and given up when the webhook has not answered in 5 seconds;
-it never fails or delays the command. What was approved and switched on, by
-whom and why is recorded either way: `GET /admin/versions/<id>` lists every
-move of a version under `activations`, and every approval of it under
-`approvals`. A message given up is in the worker's log as
-`registry notification failed`, never with the webhook's URL, and the status
-raises `notification-failing` until a later message is sent
-([Keeping an eye on it](#keeping-an-eye-on-it)).
+approval given, and given up when the webhook has not answered in 5 seconds,
+or answers with a redirect, which is never followed: a message goes to the
+webhook's URL alone. It never fails or delays the command. What was approved
+and switched on, by whom and why is recorded either way:
+`GET /admin/versions/<id>` lists every move of a version under
+`activations`, and every approval of it under `approvals`. A message given
+up is in the worker's log as `registry notification failed`, never with the
+webhook's URL, and the status raises `notification-failing` until a later
+message is sent ([Keeping an eye on it](#keeping-an-eye-on-it)).
 
 **To replace the webhook**, make the new one, test it and put it (steps 1 to
 3), then remove the old one in Slack. **To stop announcing**, delete the
-secret:
+secret, in `c3-api`, the address read and the account checked first as in
+step 3:
 
 ```sh
-npx wrangler secret delete COMET_REGISTRY_WEBHOOK_URL --env stage
+npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null \
+  && npx wrangler kv key list --binding kv_mainnet --env "${ENVIRONMENT:?export it first}" --remote --prefix account-check > /dev/null \
+  && npx wrangler secret delete COMET_REGISTRY_WEBHOOK_URL --env "$ENVIRONMENT"
 ```
 
 A worker you run on your own machine announces too when `.dev.vars` sets the
@@ -650,8 +681,8 @@ step 5 approves the version with one, and step 6 switches it on with the
 other — a `COMET_GITHUB_TOKEN`, and the `NODE_PROXY_HOST` and
 `NODE_PROXY_KEY` of a deployed node provider proxy whose providers keep
 archive state: the creation blocks are read at past blocks.
-Leave `COMET_REGISTRY_WEBHOOK_URL` out, or name a channel of your own: steps 5 and
-6 approve a version and switch it on, which is announced.
+Leave `COMET_REGISTRY_WEBHOOK_URL` out, or name a channel of your own:
+steps 5 and 6 approve a version and switch it on, which is announced.
 The local source is the one production imports,
 `Compound-Foundation/comet` at `main`. Then start the worker on an empty
 database, kept apart from your usual local one:
@@ -1141,7 +1172,12 @@ switch, approved as in step 5.
 approval you may use. The message says against which version one is needed.
 Step 5 was not done, was done with your own token or another of your name,
 has expired, was used, or was given while another version was on: have it
-done again.
+done again. `503`, or no answer: send it again. `"changed": false` then is
+the first request's switch, which the database made, and which is announced
+all the same, unless the database failed the read of it as well: the status
+then raises `notification-failing` with `the move could not be read`, and
+its row in [Keeping an eye on it](#keeping-an-eye-on-it) says what to tell
+the channel.
 
 ### 7. Check that it is on
 
@@ -1713,7 +1749,7 @@ When `alerts` is not empty, each name says what to do:
 
 | Alert | What it means | What to do |
 |---|---|---|
-| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place — an approval given meanwhile lasts the default day — and nothing is announced to a webhook that is not an `https` URL | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit. `COMET_REGISTRY_WEBHOOK_URL` is a secret instead: put it again, as the `https` URL of the webhook (step 3 of [Announcing changes](#announcing-changes)), or delete it |
+| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place — an approval given meanwhile lasts the default day — and nothing is announced to a webhook that is not an `https` URL | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit. `COMET_REGISTRY_WEBHOOK_URL` is a secret instead: put it again, as the `https` URL of the webhook (step 3 of [Announcing changes](#announcing-changes)), or delete it (**To stop announcing** there) |
 | `no-active-version` | Nothing is switched on, so the registry's public reads answer `503` | Bring a version up — [Bringing an environment up for the first time](#bringing-an-environment-up-for-the-first-time) |
 | `candidate-awaiting-review` | A draft is held for review and no import is running | Review it, then validate it (step 4 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `candidate-awaiting-activation` | A new commit was imported and validated, and is waiting to be switched on; `candidates.validated` names it | [When the source changes](#when-the-source-changes). The alert holds until a version at least that new is switched on: one you decide not to switch on keeps it raised until a newer commit's version is |
@@ -1726,13 +1762,49 @@ When `alerts` is not empty, each name says what to do:
 | `sync-stalled` | A run says it is running, but nobody is continuing it: the hourly trigger is not firing, or every invocation fails before it imports a market | Read why in `sync.lastRun.lastError`; where it is `null`, the worker's log line `registry sync failed` names the service that did not answer — GitHub, the node provider proxy or the database — and once it answers, the hourly import resumes the run by itself. A `lastError` that comes back the same every hour does not pass: cancel the run — `POST /registry/v1/admin/sync-runs/<sync.lastRun.id>/cancel` with `{"reason": "…"}` — fix what it names, then import again with `{"forceNewAttempt": true, "reason": "…"}` (step 1 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)). That attempt is of the commit the tracked ref names now: if the source has moved on since the run started — the cancel's answer names the run's `sourceCommitSha` — it imports the newer commit and leaves the run's draft open. To keep what was reviewed on that draft, send the run's `sourceCommitSha` with `forceNewAttempt` instead; otherwise close the draft as the row on a draft of an older commit in [When something goes wrong](#when-something-goes-wrong) says. Cancelling does not help with two of them, which a new attempt meets the same way. `an unexpected error interrupted the import` is a fault, which the log has whole as `registry sync failed unexpectedly`: see `INTERNAL` in [When something goes wrong](#when-something-goes-wrong). `OVERLAY_INVALID` naming a `version …` is a decision that version stores, the one on or an earlier attempt of the commit, which this release no longer takes: a developer's to fix, in a release. Once either is fixed, the hourly import resumes the run by itself |
 | `sync-overdue` | The source has not been checked for more than two days, or never: a fresh environment raises it beside `no-active-version` until its first import records a check | On a fresh environment, nothing: the first import clears it, whether the hourly job starts it or you do ([the first bring-up](#bringing-an-environment-up-for-the-first-time)). Otherwise the hourly trigger is not firing, or every invocation fails before it records a check: a failed one is a failed Cron in the dashboard's Cron events, and the worker's log line `registry sync failed` says why |
 | `snapshot-not-cached` | The active version is not in the cache | Harmless by itself — the next request refills it. If it persists, the KV namespace is misconfigured for this environment |
-| `cache-unreadable` | The KV namespace itself did not answer | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails |
-| `notification-failing` | A move went live, or an approval was given, and the channel was not told: the webhook refused the message, or did not answer within 5 seconds. `notifications.failure` names it — the version it named (`versionId`), and the move (`activationId`) or the approval (`approvalId`) — with what the webhook answered (`status`, `null` when it did not answer) and why. A `kind` of `null` is a message that failed before the move or the approval was read — the database did not answer right after it, none had that id, or the worker met a fault — and `reason` says which | Tell the channel what happened: `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations` and the approval under `approvals`, or `active` in the status names the version on. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). No `status` is Slack, or the way to it, not answering: nothing to fix if it happened once. The alert clears once a later message is sent, an approval's or a move's; to clear it once the channel has been told, delete its record: `npx wrangler kv key delete notification-failure:v1 --binding kv_registry --env <environment> --remote` |
+| `cache-unreadable` | The KV namespace itself did not answer, or the record of the message given up last could not be read (`notifications.readable` is `false`), so a failure it holds would go unsaid | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails. A record unread while the rest answers is read again by the next status; if that raises `notification-failing`, act on it as its row says |
+| `notification-failing` | A move went live, or an approval was given, and the channel was not told: the webhook refused the message, answered with a redirect, which is never followed, or did not answer within 5 seconds. `notifications.failure` names it — the version it named (`versionId`), and the move (`activationId`) or the approval (`approvalId`) — with what the webhook answered (`status`, `null` when it did not answer) and why. A `kind` of `null` is a message that failed before the move or the approval was read — the database did not answer right after it, which can be a move or an approval whose write it did not confirm, and may not have made (the detail of its `versionId` lists it if it was made; `active` cannot tell an approval, which switches nothing on), none had that id, or the worker met a fault — and `reason` says which. KV takes one write a second to this record, and one it refuses is written once more a second later: only a burst of messages within a second or two can leave it naming an earlier one, or none | Tell the channel what happened: `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations` and the approval under `approvals`, or `active` in the status names the version on; with a `kind` of `null`, one listed in neither was not made: there is nothing to tell, and its record can be deleted at once. Messages given up close together are each in the worker's log as `registry notification failed`, by their ids, and a record KV did not take as `registry notification failure not recorded`. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). A `3xx` is a URL that is not the webhook's own: put the URL Slack gives it (step 3 there). A `429` is Slack refusing a burst of messages, a `5xx` Slack failing, and no `status` beside a `kind` Slack, or the way to it, not answering: nothing to fix if it happened once. A `400` is a body Slack did not take: report it with the log line. A `kind` of `null` is not Slack's: `the move could not be read` or `the approval could not be read` is the database failing, nothing to fix if it happened once, and `no move has that id`, `no approval has that id` or `an unexpected error` a fault: report it with its log line. The alert clears once a later message is sent, an approval's or a move's; to clear it sooner, once the channel has been told, or there was nothing to tell, delete its record as the paragraph under this table says |
 
-A monitor sends this request alone, `GET $API/registry/v1/admin/status`,
-every few minutes, with a `monitor` token of its own, and alerts when
-`alerts` is not empty, or when the request fails. It runs no routing check,
-so give it no other token: its role reads the status and nothing else.
+**To clear `notification-failing`** once the channel has been told, or there
+was nothing to tell, first put a webhook that works, where `status` is `403`,
+`404`, `410` or a `3xx`: until then every message is given up. Then set
+`FAILED` to the `activationId` or the `approvalId` you told the channel of,
+or found was not made, and run this in `c3-api`, logged in with
+`npx wrangler login`, or with a `CLOUDFLARE_API_TOKEN` that may also edit
+Workers KV (Workers KV Storage Edit), which the token
+[Before you start](#before-you-start) describes may not. It reads the
+environment's address first, as for the migrations, then the record itself,
+and deletes it only while it still names that message:
+
+```sh
+: "${FAILED:?the id of the move or the approval you told the channel of, or found was not made}" && node dist/scripts/environment-address.js > /dev/null \
+  && RECORD="$(npx wrangler kv key get notification-failure:v1 --text --binding kv_registry --env "$ENVIRONMENT" --remote)" \
+  && printf '%s\n' "$RECORD" | jq -e --arg id "$FAILED" '.activationId == $id or .approvalId == $id' > /dev/null \
+  && npx wrangler kv key delete notification-failure:v1 --binding kv_registry --env "$ENVIRONMENT" --remote
+```
+
+**You should see** Wrangler's `Deleting the key "notification-failure:v1" …`,
+and no error after it: Wrangler prints that line before it sends the delete,
+so an error after it is a delete that may not have been made, and running the
+command again settles it. `Authentication error [code: 10000]` after it is not
+settled so: it is a login or a token that may read Workers KV but not edit it,
+and nothing was deleted; run the command again with one that may, as above.
+Wrangler's
+`Failed to fetch …/values/notification-failure%3Av1 - 404: Not Found` instead
+is no record left. Any other error is a read that did not get through, and
+nothing was deleted: fix what it names, such as a login that cannot read the
+namespace or no network, and run the command again. Nothing printed but
+Wrangler's `▲ [WARNING]` lines is a record of another message, one given up
+since you read the status: tell the channel of that one too, and run the
+command again with its id. KV deletes on no condition, so a message given up
+in the seconds between the read and the delete goes with the record, and is
+then only in the worker's log, as those of a burst are.
+
+A monitor sends this request alone, `GET $API/registry/v1/admin/status` at
+the environment's `https://` address, every few minutes, with a `monitor`
+token of its own, and alerts when `alerts` is not empty, or when the request
+fails. It runs no routing check, so give it no other token: its role reads
+the status and nothing else.
 
 ## What the registry keeps
 
@@ -1817,5 +1889,5 @@ whose reasons are in the draft it names.
 | Answers carry `X-Registry-Stale: <seconds>`, and the log has the error `registry database unreachable; answering from the version it last named` | The database could not be reached, so the API is answering from the version it last saw, and saying how old it is. Each isolate logs the error once a minute while this lasts | Check the database's health; the API recovers by itself once D1 answers, and starts returning `503` if the outage outlasts the configured window |
 | `503 UPSTREAM_UNAVAILABLE` from the registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from | Check the database's health; nothing in the registry needs changing |
 | `500 INTERNAL` from the registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug. The worker's log line `registry route failed` with the answer's `requestId` has the error. On an activation or a rollback, with "an activation requires an approval", "a rollback restores only the older version …" or "the active registry version moves only with its activation", it is a release from before approvals answering, after the environment's first approval: deployed again, or beside the release with approvals | Apply the migrations if they are missing; deploy the release with approvals, or a later one, to all traffic if an older one answers; otherwise report the log line |
-| The worker's log has the error `registry notification failed`, under the `requestId` of an approval, an activation or a rollback | The approval or the move was made, and its message to the channel was given up. `status` is what the webhook answered; without one, `reason` says why: `did not answer within 5 seconds`, `the request failed` with the error's name (`errorName`), `the move could not be read` or `the approval could not be read`, the database failing right after it, or `no move has that id` or `no approval has that id`, a fault to report. The line never has the webhook's URL. `registry notification without changes` is a message sent without its counts, which the database did not give, and `registry notification failed unexpectedly` a fault of the worker's, logged with its error | As `notification-failing` in [Keeping an eye on it](#keeping-an-eye-on-it) says; report a fault with its log line |
+| The worker's log has the error `registry notification failed`, under the `requestId` of an approval, an activation or a rollback | The approval or the move was made, and its message to the channel was given up; under a command answered `503`, one whose `reason` is `the move could not be read` or `the approval could not be read` may not have been made: `GET /registry/v1/admin/versions/<versionId>`, with the `versionId` the line names, lists it if it was. `status` is what the webhook answered; without one, `reason` says why: `did not answer within 5 seconds`, `the request failed` with the error's name (`errorName`), `the move could not be read` or `the approval could not be read`, the database failing right after it, or `no move has that id` or `no approval has that id`, a fault to report. The line never has the webhook's URL. `registry notification without changes` is a message sent without its counts, which the database did not give, and `registry notification failed unexpectedly` a fault of the worker's, logged with its error. Three warnings go with the record the status reads: `registry notification failure not recorded` is a message given up whose record KV did not take, even once more a second later — KV takes one write a second to a key — so the status names an earlier message given up, or none, and raises nothing for this one; `registry notification failure not cleared` is a message sent whose earlier record KV did not delete, which is not tried again, so `notification-failing` stays until a later message is sent or the record is deleted; and `registry notification failure unreadable` is a status that could not read the record, which it then reports with `notifications.readable` `false` and raises as `cache-unreadable`, until a later status reads it | As `notification-failing` in [Keeping an eye on it](#keeping-an-eye-on-it) says; report a fault with its log line |
 | The worker's log has the warning `computation cache unreadable` or `computation cache unwritable`, with what KV answered | KV refused a call to the namespace computed values are cached in, `kv_mainnet` or `kv_testnet`: `429` is a value written twice in a second, `503` KV not answering. The request was answered without the cache — a value it could not read was computed again from the chain, and one it could not write was not kept — so it was slower, and asked the node provider more. Each isolate says each once a minute while it lasts | Nothing for a `429` now and then. A `503` that keeps coming back is KV not answering: every request reads the chain while it lasts, and transaction history fails, so check Cloudflare's status and the node provider proxy |

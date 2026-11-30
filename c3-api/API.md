@@ -829,7 +829,9 @@ report. Once the move or the approval has committed, the worker posts:
 It is best effort. The message is sent once, and the command does not wait
 for it: nothing about it fails or delays the command. A message the webhook
 has not answered in 5 seconds is given up rather than sent again, since a
-message sent again could arrive twice. The record of what was approved and
+message sent again could arrive twice. A redirect is never followed: the
+message goes to the webhook's URL alone, and one answered with a `3xx` is
+given up as one refused is. The record of what was approved and
 switched on is the audit (`GET …/versions/{version_id}`); a message given up
 is logged as `registry notification failed`, never with the webhook's URL,
 and `GET …/status` raises `notification-failing` until a later one is sent.
@@ -1087,11 +1089,29 @@ URL itself.
 `failure` is the last move or approval whose message was given up, while
 `webhook` is `on` and until a later message is sent: when (`at`), the move
 (`activationId`) or the approval (`approvalId`), the other `null`, its `kind`
-(`activate`, `rollback` or `approve`) and the version it named (`versionId`),
-both `null` when the message failed before the move or the approval was read
-— the database did not answer, none has that id, or the worker met a fault —
-what the webhook answered (`status`, `null` when it did not answer), and
-`reason`.
+(`activate`, `rollback` or `approve`), `null` when the message failed before
+the move or the approval was read — the database did not answer, none has
+that id, or the worker met a fault — the version it named, or else the one
+its command named (`versionId`), what the webhook answered (`status`, `null`
+when it did not answer), and `reason`. When the database failed the
+command's write as well, answered `503` or not answered, a `failure` whose
+`reason` is `the move could not be read` or `the approval could not be read`
+may name a move or an approval it never made:
+`GET …/versions/{version_id}` of its `versionId` lists the move under
+`activations`, or the approval under `approvals`, if it was made; `active`
+cannot tell an approval, which switches nothing on. KV takes one write a
+second to the record, and a record it refuses, as two
+messages less than a second apart can make it, is written once more a
+second later. Its removal by a message sent is not made again when refused,
+since made late it could clear the record of a message given up after it:
+the record stays until a later message is sent. Only a burst of messages
+within a second or two can still leave `failure` naming an earlier one, or
+none: the worker's log has each message given up as
+`registry notification failed`, by its id, and a record KV did not take even
+then as `registry notification failure not recorded`. `readable` is `false`
+when the record could not be read: a failure it holds is then unknown, so
+`failure` is `null` without saying there is none, and `cache-unreadable` is
+raised until a status reads it again.
 
 `alerts` is that state reduced to the conditions worth acting on, so a monitor
 can check that it is empty without knowing the registry's rules:
@@ -1111,8 +1131,8 @@ can check that it is empty without knowing the registry's rules:
 | `sync-stalled` | a run says it is running, no invocation holds its lease — given back by an invocation that left work behind or failed, or run out — and none of its roots has moved for two hours, by when two hourly invocations should have continued it |
 | `sync-overdue` | the source has not been checked for more than twice the configured interval, or never: a fresh environment raises it beside `no-active-version` until its first import records a check, from the hourly job or `POST /registry/v1/admin/sync` |
 | `snapshot-not-cached` | the active version's bytes are not in the cache, so every cold isolate hydrates it from D1 again |
-| `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next |
-| `notification-failing` | a move went live, or an approval was given, and its message was given up — the webhook refused it, most often because it was revoked, or did not answer within 5 seconds — so the channel was not told; `notifications.failure` names the move or the approval. It holds, while `notifications.webhook` is `on`, until a later message is sent |
+| `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next. Or the record of the message given up last could not be read (`notifications.readable` is `false`): a failure it holds would go unsaid |
+| `notification-failing` | a move went live, or an approval was given, and its message was given up — the webhook refused it, most often because it was revoked, answered with a redirect, which is never followed, or did not answer within 5 seconds — so the channel was not told; `notifications.failure` names the move or the approval. One whose `reason` is `the move could not be read` or `the approval could not be read` may not have been made: the database failed its write — answered `503`, or not answered — and then the read of it as well; `GET …/versions/{version_id}` of its `versionId` lists it if it was. It holds, while `notifications.webhook` is `on`, until a later message is sent |
 
 ```sh
 $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
@@ -1153,7 +1173,7 @@ $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $T
     "drifts": [],
     "unreadable": []
   },
-  "notifications": { "webhook": "on", "failure": null },
+  "notifications": { "webhook": "on", "failure": null, "readable": true },
   "alerts": []
 }
 ```
@@ -1433,7 +1453,8 @@ leaked, stays usable by any other admin until it expires, is used, or a move
 switches its version on.
 
 Every request records an approval of its own, and each is announced to the
-environment's webhook, as [Registry v1](#registry-v1) describes. A version
+environment's webhook, as [Registry v1](#registry-v1) describes, one answered
+`503`, or not answered, whose write the database made among them. A version
 that does not exist is `404`; a version that is not validated, the version
 that is on — which is no change to approve — an `expectedSnapshotChecksum`
 that is not the version's and an `expectedActiveVersionId` that is no longer
@@ -1498,7 +1519,9 @@ and `approvalId` null.
 
 A move that changed something is announced to the environment's webhook
 once it has committed, as [Registry v1](#registry-v1) describes; the answer
-does not wait for it. One that changed nothing is not.
+does not wait for it. One that changed nothing is not. A move answered `503`,
+or not answered, whose write the database made all the same is announced
+too, once: sent again, it answers `"changed": false`, which is not.
 
 From an environment's first approval on, the database refuses an activation
 without an approval it may use, a rollback the rule below does not allow,

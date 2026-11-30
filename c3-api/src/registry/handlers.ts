@@ -29,6 +29,7 @@ import {
   readVersions,
 } from './repository.js';
 import { readChanges } from './changes.js';
+import { isRegistryError } from './errors.js';
 import { isServed, servedNetworks } from './catalog.js';
 import type { RegistryEvent } from './notifications.js';
 import { overlayDigest, overlayOfMarket, parseMarketOverlay } from './overlay.js';
@@ -81,11 +82,15 @@ type RegistryContext = {
   warm: (versionId: string) => Promise<void>,
   /*
    * Announces a change that went live, or an approval of one
-   * (notifications.ts), once the command that made it has committed. It
-   * returns at once: the message is read and sent by a task the answer never
-   * waits for, and nothing it meets fails the command.
+   * (notifications.ts), once the command that made it has settled: `pending`
+   * comes to what to announce, or to null for nothing. A command hands it
+   * over before it awaits its write, so neither a client that hangs up
+   * during the write nor an answer the database loses after committing takes
+   * the announcement with it. It returns at once: the message is read and
+   * sent by a task the answer never waits for, and nothing it meets fails the
+   * command.
    */
-  notify: (event: RegistryEvent) => void,
+  notify: (pending: Promise<RegistryEvent | null>) => void,
 };
 
 /*
@@ -623,16 +628,26 @@ async function postActivation(
   if (await readVersion(context.db, versionId) === null) {
     throw new ApiError('NOT_FOUND', `no registry version with that id`);
   }
-  const result = await activateVersion(context.db, { versionId, action, actor: context.actor, reason, ...expectation });
   /*
    * A move that changed what is served is announced, and one that changed
-   * nothing is not. It is handed over before the warm-up, which can take a
-   * while: a client that hangs up meanwhile ends the request, and must not
-   * take the announcement of a move already made with it.
+   * nothing, or was refused, is not. It is handed over by the id its audit
+   * row is written with, before the write is awaited and long before the
+   * warm-up: a client that hangs up meanwhile ends the request, and must not
+   * take the announcement of a move already made with it. A write that failed
+   * otherwise, as when the database loses its answer, may have committed all
+   * the same: it is announced if its row is there. A command that failed
+   * before it sent its write made nothing, and hands nothing over.
    */
-  if (result.changed && result.activationId !== null) {
-    context.notify({ activationId: result.activationId });
-  }
+  const activationId = crypto.randomUUID();
+  let sent = false;
+  const move = activateVersion(context.db, {
+    versionId, action, actor: context.actor, reason, ...expectation, activationId, onWrite: () => { sent = true; },
+  });
+  context.notify(move.then(
+    result => result.changed ? { activationId, versionId } : null,
+    error => isRegistryError(error) || !sent ? null : { activationId, versionId, ifRecorded: true },
+  ));
+  const result = await move;
   /*
    * A rollback names a version that was validated long ago, and whose bytes
    * the hourly prune may have removed from KV: it keeps only the active
@@ -664,9 +679,17 @@ async function postApproval(
   if (await readVersion(context.db, versionId) === null) {
     throw new ApiError('NOT_FOUND', `no registry version with that id`);
   }
-  const approval = await approveVersion(context.db, { versionId, actor: context.actor, reason, ttlSeconds, ...expected });
-  context.notify({ approvalId: approval.id });
-  return jsonResponse({ approval });
+  // handed over before the write is awaited, as a move is (postActivation)
+  const approvalId = crypto.randomUUID();
+  let sent = false;
+  const given = approveVersion(context.db, {
+    versionId, actor: context.actor, reason, ttlSeconds, ...expected, id: approvalId, onWrite: () => { sent = true; },
+  });
+  context.notify(given.then(
+    () => ({ approvalId, versionId }),
+    error => isRegistryError(error) || !sent ? null : { approvalId, versionId, ifRecorded: true },
+  ));
+  return jsonResponse({ approval: await given });
 }
 
 export type { AdminContext, RegistryContext };

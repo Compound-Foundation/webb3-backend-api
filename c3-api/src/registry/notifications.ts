@@ -26,18 +26,26 @@ import { webhookUrlOf } from './config.js';
  * carry it: no URL, no error a request raised, and nothing of an answer but
  * its status, since each of those can repeat the URL.
  *
- * It is best effort. A message is sent once, by a task the command's answer
- * never waits for, and nothing it meets fails the command. What it says is
- * read from the audit row of the move or the approval, which is the record
- * (GET …/versions/{id}); a message that could not be sent is logged, and
- * recorded for the status, which raises `notification-failing` until a later
- * one is sent.
+ * It is best effort. A message is sent once, to that URL alone, by a task the
+ * command's answer never waits for, and nothing it meets fails the command; a
+ * redirect is never followed (deliver). What it says is read from the audit
+ * row of the move or the approval, which is the record (GET …/versions/{id});
+ * a message that could not be sent is logged, and recorded for the status,
+ * which raises `notification-failing` until a later one is sent.
  */
 
 type RegistryEventKind = ActivationAction | 'approve';
 
-// what a command hands over to be announced: the audit row of the move it made, or of the approval it gave
-type RegistryEvent = { activationId: string } | { approvalId: string };
+/*
+ * What a command hands over to be announced: the audit row of the move it
+ * made, or of the approval it gave, and the version the command named. A
+ * message given up before the row is read records that version, since an
+ * approval switches nothing on, and only the version's detail tells whether
+ * it was given. `ifRecorded` is one whose write failed in a way that may have
+ * committed all the same, such as an answer the database lost: it is
+ * announced if its row is there, and nothing is if it is not.
+ */
+type RegistryEvent = ({ activationId: string } | { approvalId: string }) & { versionId?: string, ifRecorded?: true };
 
 // an approval as a message names it: who gave it, and from when until when it lets its version be switched on
 type ApprovalRefV1 = {
@@ -124,7 +132,7 @@ function scopesOf(changes: FieldChange[]): string[] {
 function summaryOf(changes: VersionChanges): ChangeSummaryV1 {
   return {
     networks: {
-      added:   changes.networks.added,
+      added:   changes.networks.added.map(entry => entry.chainId),
       removed: changes.networks.removed,
       changed: scopesOf(changes.networks.changed).map(Number),
     },
@@ -269,23 +277,33 @@ type WebhookFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 /*
  * What became of a message: sent, with the status the webhook answered, or
- * given up, with why — the status the webhook refused it with, or null when
- * it did not answer, and the name of the error a request that failed raised.
+ * given up, with why — the status the webhook refused or redirected it with,
+ * or null when it did not answer, and the name of the error a request that
+ * failed raised.
  */
 type Delivery =
   | { sent: true,  status: number }
   | { sent: false, status: number | null, reason: string, errorName?: string };
 
+/*
+ * A message goes to the webhook's URL and nowhere else. A redirect is not
+ * followed: the runtime would post the message again, whole, wherever a `307`
+ * or a `308` points, plain `http` included, and count the answer from there
+ * as the webhook's. `manual`, the one other mode Workers take, hands the `3xx`
+ * back as it came, and it is not `ok`: the message is given up, with that
+ * status, as a refusal is.
+ */
 async function deliver(url: string, body: WebhookBody, send: WebhookFetch, timeout: number): Promise<Delivery> {
   // one deadline for the whole request, which ends the wait for an answer that never starts
   const deadline = AbortSignal.timeout(timeout);
   let response: Response;
   try {
     response = await send(url, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body:    JSON.stringify(body),
-      signal:  deadline,
+      method:   'POST',
+      headers:  { 'Content-Type': 'application/json' },
+      body:     JSON.stringify(body),
+      signal:   deadline,
+      redirect: 'manual',
     });
   } catch (error) {
     /*
@@ -307,12 +325,28 @@ async function deliver(url: string, body: WebhookBody, send: WebhookFetch, timeo
 // the message given up last, until a later one is sent, for the status to raise
 const FAILURE_KEY = 'notification-failure:v1';
 
+/*
+ * KV takes one write a second to a key and refuses another within it, and
+ * this record is written by every message given up and deleted by every one
+ * sent: an approval's message and that of the activation which uses it can
+ * come within a second. So a record KV refuses is written once more, this
+ * long after, by the same task. A delete it refuses is not made again: made
+ * that late, it could clear the record of a message given up after it, so the
+ * record, and the alert, stay until a later message is sent. A record written
+ * once more is as late, and can land after the write of another message,
+ * given up or sent: it then names the earlier message, and the alert stays,
+ * or comes back, until a later message is sent, but it is never cleared
+ * early. Only a burst of messages within a second or two can still leave the
+ * record naming an earlier one, or none; the log names each.
+ */
+const RECORD_RETRY_MS = 1_100;
+
 type NotificationFailure = {
   at:           string,
   // the move by its audit row, or the approval; the other is null
   activationId: string | null,
   approvalId:   string | null,
-  // what it was, and the version it named; null when it could not be read
+  // what it was, null when it could not be read, and the version it named, or else the one its command named
   kind:         RegistryEventKind | null,
   versionId:    string | null,
   // what the webhook answered, or null when it did not answer or was never asked
@@ -340,7 +374,7 @@ async function readNotificationFailure(kv: KVNamespace): Promise<NotificationFai
 }
 
 type NotifyOptions = {
-  // the root logger, which stage and production write: a message given up there is somebody's to act on
+  // the root logger, which a deployed environment writes: a message given up there is somebody's to act on
   debug: {
     log:   (...parameters: unknown[]) => unknown,
     warn:  (...parameters: unknown[]) => unknown,
@@ -357,6 +391,8 @@ type NotifyOptions = {
   // how long the webhook may take; NOTIFICATION_TIMEOUT_MS unless a test needs less
   timeoutMs?: number,
   now?:       () => Date,
+  // how a write of the record KV refused waits before it is made once more; a test brings a clock of its own
+  sleep?:     (ms: number) => Promise<void>,
 };
 
 /*
@@ -376,12 +412,24 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
     ? [ { activationId: event.activationId }, 'move', { activationId: event.activationId, approvalId: null } ]
     : [ { approvalId: event.approvalId }, 'approval', { activationId: null, approvalId: event.approvalId } ];
   const asked = options.requestId === undefined ? {} : { requestId: options.requestId };
+  // the version the command named, which a message given up before its row is read records
+  const commanded = event.versionId ?? null;
   const at    = () => (options.now?.() ?? new Date()).toISOString();
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
 
-  // a message given up is recorded for the status; KV that does not take the record leaves the log line alone to say so
+  /*
+   * A message given up is recorded for the status, written once more past
+   * KV's second when KV refuses it (RECORD_RETRY_MS); KV that refuses it again
+   * leaves the log line alone to say so.
+   */
   const giveUp = async (failure: Pick<NotificationFailure, 'kind' | 'versionId' | 'status' | 'reason'>): Promise<void> => {
+    const record = JSON.stringify({ at: at(), ...ids, ...failure });
+    const put = () => env.kv_registry.put(FAILURE_KEY, record);
     try {
-      await env.kv_registry.put(FAILURE_KEY, JSON.stringify({ at: at(), ...ids, ...failure }));
+      await put().catch(async () => {
+        await sleep(RECORD_RETRY_MS);
+        await put();
+      });
     } catch (error) {
       debug.warn(`registry notification failure not recorded`, { ...named, error, ...asked });
     }
@@ -393,13 +441,17 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
       row = await readEvent(env.APP_DB, event);
     } catch (error) {
       // what D1 says of a statement carries no URL, so it is logged whole
-      debug.error(`registry notification failed`, { ...named, reason: `the ${what} could not be read`, error, ...asked });
-      await giveUp({ kind: null, versionId: null, status: null, reason: `the ${what} could not be read` });
+      debug.error(`registry notification failed`, { ...named, versionId: commanded, reason: `the ${what} could not be read`, error, ...asked });
+      await giveUp({ kind: null, versionId: commanded, status: null, reason: `the ${what} could not be read` });
       return;
     }
     if (row === null) {
-      debug.error(`registry notification failed`, { ...named, reason: `no ${what} has that id`, ...asked });
-      await giveUp({ kind: null, versionId: null, status: null, reason: `no ${what} has that id` });
+      // a write that failed and was not made: nothing went live, so there is nothing to announce, nor to raise
+      if (event.ifRecorded === true) {
+        return;
+      }
+      debug.error(`registry notification failed`, { ...named, versionId: commanded, reason: `no ${what} has that id`, ...asked });
+      await giveUp({ kind: null, versionId: commanded, status: null, reason: `no ${what} has that id` });
       return;
     }
     const about = { kind: row.kind, versionId: row.target_id, ...named };
@@ -442,7 +494,10 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
 
     if (delivery.sent) {
       debug.log({ registryNotification: { ...about, status: delivery.status }, ...asked });
-      // the webhook takes messages again, so a message given up before is no longer news
+      /*
+       * The webhook takes messages again, so a message given up before is no
+       * longer news. A delete KV refuses is not made again (RECORD_RETRY_MS).
+       */
       try {
         await env.kv_registry.delete(FAILURE_KEY);
       } catch (error) {
@@ -459,10 +514,10 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
      * failures as a delivery rather than raising them, so what reaches here is
      * logged whole.
      */
-    debug.error(`registry notification failed unexpectedly`, { ...named, error, ...asked });
-    await giveUp({ kind: null, versionId: null, status: null, reason: 'an unexpected error' });
+    debug.error(`registry notification failed unexpectedly`, { ...named, versionId: commanded, error, ...asked });
+    await giveUp({ kind: null, versionId: commanded, status: null, reason: 'an unexpected error' });
   }
 }
 
 export type { NotificationFacts, NotificationFailure, RegistryEvent, RegistryEventKind, RegistryEventV1, WebhookBody };
-export { FAILURE_KEY, NOTIFICATION_TIMEOUT_MS, notificationOf, notifyRegistryEvent, readNotificationFailure };
+export { FAILURE_KEY, NOTIFICATION_TIMEOUT_MS, RECORD_RETRY_MS, notificationOf, notifyRegistryEvent, readNotificationFailure };
