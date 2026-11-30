@@ -156,7 +156,8 @@ never used: the import refuses to start over one of its own, a read takes
 the default in its place, and `GET /registry/v1/admin/status` names it under
 the alert `configuration-invalid`, as it does a `COMET_SOURCE_REPOSITORY` or
 `COMET_SOURCE_REF` that names no source, and a `COMET_REGISTRY_WEBHOOK_URL`
-that is not an `https` URL, to which nothing is announced. That one is a
+that is not an `https` URL, or carries a username or a password, to which
+nothing is announced. That one is a
 secret: correct it by putting it again, as step 3 of
 [Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes) does, rather
 than by a deploy.

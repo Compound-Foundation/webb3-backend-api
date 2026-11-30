@@ -579,11 +579,14 @@ Incoming Webhooks switched on, added to that channel. Its URL,
 post to the channel. Keep it in the team's password manager, never in a
 ticket, a chat or the repository.
 
-**2. Test it** with a message of the shape the worker sends:
+**2. Test it** with a message of the shape the worker sends. The command
+asks for the URL without echoing it, so it stays out of the shell's history,
+and hands it to curl on its standard input, as its configuration, rather
+than in its arguments, which other processes on the machine can read:
 
 ```sh
-export WEBHOOK='<the webhook URL>'
-curl --disable -sS --proto '=https' -X POST "$WEBHOOK" -H 'Content-Type: application/json' -d '{
+printf 'The webhook URL: ' && read -rs WEBHOOK && echo && printf 'url = "%s"\n' "$WEBHOOK" \
+  | curl --disable -sS --proto '=https' -K - -X POST -H 'Content-Type: application/json' -d '{
   "text": "[production] a test of the registry webhook: nothing was switched on",
   "unfurl_links": false,
   "unfurl_media": false,
@@ -597,7 +600,7 @@ curl --disable -sS --proto '=https' -X POST "$WEBHOOK" -H 'Content-Type: applica
     },
     "previousVersion": null, "activationId": "00000000-0000-4000-8000-000000000001", "approval": null, "changes": null
   }
-}'
+}'; unset WEBHOOK
 ```
 
 **You should see** `ok`, and the text in the channel. Anything else is what
@@ -628,9 +631,9 @@ your token is:
 API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq -r '.notifications.webhook // .error.code'
 ```
 
-**You should see** `on`. `invalid` is a value that is not an `https` URL,
-which raises `configuration-invalid` as well and is never posted to: put it
-again. `off` is no value at all. `null` is a release from before
+**You should see** `on`. `invalid` is a value that is not an `https` URL, or
+one with a username or a password in it, which raises `configuration-invalid`
+as well and is never posted to: put it again. `off` is no value at all. `null` is a release from before
 announcements answering, and a `jq: parse error` an answer that is not JSON,
 such as that of a release from before the registry: the secret is put all
 the same and takes effect with this release, so check again once it is
@@ -1749,7 +1752,7 @@ When `alerts` is not empty, each name says what to do:
 
 | Alert | What it means | What to do |
 |---|---|---|
-| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place — an approval given meanwhile lasts the default day — and nothing is announced to a webhook that is not an `https` URL | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit. `COMET_REGISTRY_WEBHOOK_URL` is a secret instead: put it again, as the `https` URL of the webhook (step 3 of [Announcing changes](#announcing-changes)), or delete it (**To stop announcing** there) |
+| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place — an approval given meanwhile lasts the default day — and nothing is announced to a webhook that is not an `https` URL, or carries a username or a password | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit. `COMET_REGISTRY_WEBHOOK_URL` is a secret instead: put it again, as the `https` URL of the webhook (step 3 of [Announcing changes](#announcing-changes)), or delete it (**To stop announcing** there) |
 | `no-active-version` | Nothing is switched on, so the registry's public reads answer `503` | Bring a version up — [Bringing an environment up for the first time](#bringing-an-environment-up-for-the-first-time) |
 | `candidate-awaiting-review` | A draft is held for review and no import is running | Review it, then validate it (step 4 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `candidate-awaiting-activation` | A new commit was imported and validated, and is waiting to be switched on; `candidates.validated` names it | [When the source changes](#when-the-source-changes). The alert holds until a version at least that new is switched on: one you decide not to switch on keeps it raised until a newer commit's version is |

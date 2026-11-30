@@ -835,8 +835,9 @@ given up as one refused is. The record of what was approved and
 switched on is the audit (`GET …/versions/{version_id}`); a message given up
 is logged as `registry notification failed`, never with the webhook's URL,
 and `GET …/status` raises `notification-failing` until a later one is sent.
-A `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL is sent nothing,
-and the status names it under `configuration-invalid`.
+A `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or that carries a
+username or a password, is sent nothing, and the status names it under
+`configuration-invalid`.
 
 ## `/registry/v1/active`
 ### description:
@@ -1084,8 +1085,8 @@ another version was on.
 
 `notifications` says whether moves and approvals are announced: `webhook` is
 `off` when `COMET_REGISTRY_WEBHOOK_URL` is not set, `on` when it is, and
-`invalid` when it is set to something that is not an `https` URL — never the
-URL itself.
+`invalid` when it is set to something that is not an `https` URL, or to one
+with a username or a password in it — never the URL itself.
 `failure` is the last move or approval whose message was given up, while
 `webhook` is `on` and until a later message is sent: when (`at`), the move
 (`activationId`) or the approval (`approvalId`), the other `null`, its `kind`
@@ -1118,7 +1119,7 @@ can check that it is empty without knowing the registry's rules:
 
 | Alert | Means |
 |---|---|
-| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, or a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, an approval given meanwhile lasts the default day, and nothing is announced to a webhook that is not one |
+| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, or a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or carries a username or a password; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, an approval given meanwhile lasts the default day, and nothing is announced to a webhook that is not one |
 | `no-active-version` | nothing is activated, so the registry's public reads answer `503` |
 | `candidate-awaiting-review` | a draft is held for review and no import is running: somebody has to review it and validate it, or discard it |
 | `candidate-awaiting-activation` | a version newer than any ever switched on validated, and is waiting to be — what the scheduled import produces for a new commit; `candidates.validated` lists it. It holds until a version at least that new is switched on |

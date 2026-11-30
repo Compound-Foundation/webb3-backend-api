@@ -106,7 +106,11 @@ t.test('the webhook is on, off or invalid, and the configuration never holds it'
   t.equal(webhookUrlOf(makeTestEnv({ COMET_REGISTRY_WEBHOOK_URL: 'https://HOOKS.Example.TEST:443/services/T0' })),
     'https://hooks.example.test/services/T0', 'as the runtime parses it');
 
-  for (const value of [ 'http://hooks.example.test/services/T0', 'hooks.example.test/services/T0', 'not a url', 'ftp://hooks.example.test/x' ]) {
+  for (const value of [
+    'http://hooks.example.test/services/T0', 'hooks.example.test/services/T0', 'not a url', 'ftp://hooks.example.test/x',
+    // a username or a password in the URL, which no webhook takes and the Fetch standard's Request refuses
+    'https://user:secret@hooks.example.test/services/T0', 'https://user@hooks.example.test/services/T0', 'https://:secret@hooks.example.test/services/T0',
+  ]) {
     const config = configOf({ COMET_REGISTRY_WEBHOOK_URL: value });
     t.equal(config.webhook, 'invalid', `${JSON.stringify(value)} is no webhook a message can go to`);
     t.same(config.invalid, [ 'COMET_REGISTRY_WEBHOOK_URL' ], 'and is named, by the secret it is set under');
