@@ -1535,8 +1535,9 @@ the version to go back to. Not a `rollback` onto it: that one names the
 newer version it was rolled back from. `null` there — nothing was on before
 it — or no such `activate` means a rollback has nothing to go back to. To
 check the version to go back to, open it as well: it is older when its
-`version.createdAt` is earlier, or the same with a lower `version.attempt` —
-the order `GET /registry/v1/admin/versions` lists them in, newest first. One
+`version.createdAt` is earlier, or the same with a lower `version.attempt`,
+or both the same with a lower `version.id` — the order
+`GET /registry/v1/admin/versions` lists them in, newest first. One
 that is newer — `false` above — means the version on was switched on in
 place of a newer one: a rollback restores nothing from it, and only an
 activation, approved by another admin, switches another version on. To go

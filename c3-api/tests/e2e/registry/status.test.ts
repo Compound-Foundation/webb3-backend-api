@@ -358,6 +358,29 @@ t.test('the version on is named with the move written last onto it, whatever ins
 });
 
 /*
+ * Before any version has been switched on, every validated version waits to
+ * be switched on: the first bring-up's version is listed, and raised until
+ * somebody approves it.
+ */
+t.test('before any activation, a validated version waits to be switched on', async t => {
+  const db = await freshDatabase();
+  const { versionId: first } = await seedCandidate(db, snapshot, { versionId: randomUUID() });
+  await validateSeeded(db, first);
+
+  const waiting = await status();
+  t.same(waiting.candidates.validated.map(({ versionId }) => versionId), [ first ], 'it is listed');
+  t.ok(waiting.alerts.includes('candidate-awaiting-activation'), 'as waiting to be switched on');
+  t.ok(waiting.alerts.includes('candidate-awaiting-approval'), 'and to be approved, nobody having approved it');
+
+  const approval = await approveSeeded(db, first, 'bob');
+  const approved = await status();
+  t.same(approved.candidates.validated[0]?.approval, { id: approval.id, actor: 'bob', expiresAt: approval.expiresAt },
+    'until somebody approves it, whose approval is named');
+  t.same([ approved.alerts.includes('candidate-awaiting-activation'), approved.alerts.includes('candidate-awaiting-approval') ], [ true, false ],
+    'and it still waits to be switched on, no longer for an approval');
+});
+
+/*
  * A version waits to be switched on when it is newer than every version ever
  * switched on, in the order the version listing uses: by creation, then
  * attempt, then id. A later attempt created at the same instant as the one

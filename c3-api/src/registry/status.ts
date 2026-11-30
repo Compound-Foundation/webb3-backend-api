@@ -157,17 +157,27 @@ const MAX_CANDIDATES = 20;
  * from, or one skipped for a newer one, is not raised again when a rollback
  * goes further back. "Newer" is the order the version listing uses, by
  * creation, then attempt, then id, so a later attempt created at the same
- * instant as the one on is newer too. These are the newest of them, as many
- * as are listed.
+ * instant as the one on is newer too. The newest version ever switched on,
+ * always a validated one, is read once, by a subquery that names nothing of
+ * the version it is compared with, so each statement that uses it reads the
+ * validated versions once, however long their history is; before any
+ * activation every validated version is news. These are the newest of them,
+ * as many as are listed.
  */
 const AWAITING_ACTIVATION = `
   SELECT version.id
   FROM registry_versions AS version
   WHERE version.status = 'validated'
-    AND NOT EXISTS (
-      SELECT 1 FROM registry_versions AS activated
-      WHERE EXISTS (SELECT 1 FROM registry_activations WHERE registry_version_id = activated.id)
-        AND (activated.created_at, activated.attempt, activated.id) >= (version.created_at, version.attempt, version.id)
+    AND (
+      NOT EXISTS (SELECT 1 FROM registry_activations)
+      OR (version.created_at, version.attempt, version.id) > (
+        SELECT activated.created_at, activated.attempt, activated.id
+        FROM registry_versions AS activated
+        WHERE activated.status = 'validated'
+          AND EXISTS (SELECT 1 FROM registry_activations WHERE registry_version_id = activated.id)
+        ORDER BY activated.created_at DESC, activated.attempt DESC, activated.id DESC
+        LIMIT 1
+      )
     )
   ORDER BY version.created_at DESC, version.attempt DESC, version.id DESC LIMIT ?1`;
 
@@ -398,7 +408,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     db.prepare(
       `SELECT version.id, version.source_commit_sha, version.attempt, version.created_at
        FROM registry_versions AS version
-       WHERE version.id = (SELECT id FROM registry_versions ORDER BY created_at DESC, attempt DESC LIMIT 1)
+       WHERE version.id = (SELECT id FROM registry_versions ORDER BY created_at DESC, attempt DESC, id DESC LIMIT 1)
          AND version.status = 'invalid'
          AND NOT EXISTS (
            SELECT 1 FROM validation_results AS result
