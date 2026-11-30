@@ -14,8 +14,10 @@ The registry is the list of markets the API serves under `/registry/v1` —
 their addresses, tokens, prices, names, and which features each one has. A
 new list is never edited in place. It is built as a **draft** (a "candidate
 version"), checked, **approved** by one person, and only then **switched on**
-("activated") by another. Until the switch, users see no change at all, and
-after it, one command switches back.
+("activated") by another. Until the switch, users see no change at all.
+After it, one command switches back to the version it replaced, when that
+one is older; any other way back is another switch, approved like the
+first.
 
 ## Before you start
 
@@ -993,7 +995,10 @@ undoing theirs.
 
 **Why.** The registry moves to the new list in one step, and `/registry/v1`
 serves it from then on. It is recorded with your reason and the approval it
-used, and can be undone — see [Switching back](#switching-back).
+used. A rollback undoes a switch when the version it replaced is older
+([Switching back](#switching-back)). This first switch replaced nothing, and
+a switch to an older version replaces a newer one, so neither is undone that
+way: what follows either is another switch, approved as in step 5.
 
 **You should see** `"changed": true` and an `approvalId`.
 
