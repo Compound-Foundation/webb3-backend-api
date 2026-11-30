@@ -1175,12 +1175,17 @@ switch, approved as in step 5.
 approval you may use. The message says against which version one is needed.
 Step 5 was not done, was done with your own token or another of your name,
 has expired, was used, or was given while another version was on: have it
-done again. `503`, or no answer: send it again. `"changed": false` then is
-the first request's switch, which the database made, and which is announced
-all the same, unless the database failed the read of it as well: the status
-then raises `notification-failing` with `the move could not be read`, and
-its row in [Keeping an eye on it](#keeping-an-eye-on-it) says what to tell
-the channel.
+done again. `503`, or no answer: send it again. `"changed": false` then says
+only that the version is on: the first request may have switched it on, or
+another admin in between. `GET /registry/v1/admin/versions/$V` tells which.
+An `activate` under `activations` by your name (`actor`), with a `createdAt`
+since you sent the first request, is that request's switch, which the
+database made, and which is announced all the same, unless the database
+failed the read of it as well: the status then raises `notification-failing`
+with `the move could not be read`, and its row in
+[Keeping an eye on it](#keeping-an-eye-on-it) says what to tell the channel.
+With none, your request switched nothing: the newest move there whose
+`targetVersionId` is `$V` switched it on, and is announced as theirs.
 
 ### 7. Check that it is on
 
@@ -1766,7 +1771,7 @@ When `alerts` is not empty, each name says what to do:
 | `sync-overdue` | The source has not been checked for more than two days, or never: a fresh environment raises it beside `no-active-version` until its first import records a check | On a fresh environment, nothing: the first import clears it, whether the hourly job starts it or you do ([the first bring-up](#bringing-an-environment-up-for-the-first-time)). Otherwise the hourly trigger is not firing, or every invocation fails before it records a check: a failed one is a failed Cron in the dashboard's Cron events, and the worker's log line `registry sync failed` says why |
 | `snapshot-not-cached` | The active version is not in the cache | Harmless by itself — the next request refills it. If it persists, the KV namespace is misconfigured for this environment |
 | `cache-unreadable` | The KV namespace itself did not answer, or the record of the message given up last could not be read (`notifications.readable` is `false`), so a failure it holds would go unsaid | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails. A record unread while the rest answers is read again by the next status; if that raises `notification-failing`, act on it as its row says |
-| `notification-failing` | A move went live, or an approval was given, and the channel was not told: the webhook refused the message, answered with a redirect, which is never followed, or did not answer within 5 seconds. `notifications.failure` names it — the version it named (`versionId`), and the move (`activationId`) or the approval (`approvalId`) — with what the webhook answered (`status`, `null` when it did not answer) and why. A `kind` of `null` is a message that failed before the move or the approval was read — the database did not answer right after it, which can be a move or an approval whose write it did not confirm, and may not have made (the detail of its `versionId` lists it if it was made; `active` cannot tell an approval, which switches nothing on), none had that id, or the worker met a fault — and `reason` says which. KV takes one write a second to this record, and one it refuses is written once more a second later: only a burst of messages within a second or two can leave it naming an earlier one, or none | Tell the channel what happened: `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations` and the approval under `approvals`, or `active` in the status names the version on; with a `kind` of `null`, one listed in neither was not made: there is nothing to tell, and its record can be deleted at once. Messages given up close together are each in the worker's log as `registry notification failed`, by their ids, and a record KV did not take as `registry notification failure not recorded`. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). A `3xx` is a URL that is not the webhook's own: put the URL Slack gives it (step 3 there). A `429` is Slack refusing a burst of messages, a `5xx` Slack failing, and no `status` beside a `kind` Slack, or the way to it, not answering: nothing to fix if it happened once. A `400` is a body Slack did not take: report it with the log line. A `kind` of `null` is not Slack's: `the move could not be read` or `the approval could not be read` is the database failing, nothing to fix if it happened once, and `no move has that id`, `no approval has that id` or `an unexpected error` a fault: report it with its log line. The alert clears once a later message is sent, an approval's or a move's; to clear it sooner, once the channel has been told, or there was nothing to tell, delete its record as the paragraph under this table says |
+| `notification-failing` | A move went live, or an approval was given, and its message was given up, so the channel may not have been told: the webhook refused the message, answered with a redirect, which is never followed, or did not answer within 5 seconds. One it did not answer, or whose request failed, may have arrived all the same. `notifications.failure` names it — the version it named (`versionId`), and the move (`activationId`) or the approval (`approvalId`) — with what the webhook answered (`status`, `null` when it did not answer) and why. A `kind` of `null` is a message that failed before the move or the approval was read — the database did not answer right after it, which can be a move or an approval whose write it did not confirm, and may not have made (the detail of its `versionId` lists it if it was made; `active` cannot tell an approval, which switches nothing on), none had that id, or the worker met a fault — and `reason` says which. KV takes one write a second to this record, and one it refuses is written once more a second later: only a burst of messages within a second or two can leave it naming an earlier one, or none | Look in the channel first: a message given up with no `status` beside a `kind` may be there all the same, and then there is nothing to tell. Otherwise tell the channel what happened: `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations` and the approval under `approvals`, or `active` in the status names the version on; with a `kind` of `null`, one listed in neither was not made: there is nothing to tell, and its record can be deleted at once. Messages given up close together are each in the worker's log as `registry notification failed`, by their ids, and a record KV did not take as `registry notification failure not recorded`. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). A `3xx` is a URL that is not the webhook's own: put the URL Slack gives it (step 3 there). A `429` is Slack refusing a burst of messages, a `5xx` Slack failing, and no `status` beside a `kind` Slack, or the way to it, not answering: nothing to fix if it happened once. A `400` is a body Slack did not take: report it with the log line. A `kind` of `null` is not Slack's: `the move could not be read` or `the approval could not be read` is the database failing, nothing to fix if it happened once, and `no move has that id`, `no approval has that id` or `an unexpected error` a fault: report it with its log line. The alert clears once a later message is sent, an approval's or a move's; to clear it sooner, once the channel has been told, or there was nothing to tell, delete its record as the paragraph under this table says |
 
 **To clear `notification-failing`** once the channel has been told, or there
 was nothing to tell, first put a webhook that works, where `status` is `403`,
@@ -1776,15 +1781,21 @@ or found was not made, and run this in `c3-api`, logged in with
 `npx wrangler login`, or with a `CLOUDFLARE_API_TOKEN` that may also edit
 Workers KV (Workers KV Storage Edit), which the token
 [Before you start](#before-you-start) describes may not. It reads the
-environment's address first, as for the migrations, then the record itself,
+environment's address and checks the account first, as the commands of
+[Announcing changes](#announcing-changes) do, then reads the record itself,
 and deletes it only while it still names that message:
 
 ```sh
-: "${FAILED:?the id of the move or the approval you told the channel of, or found was not made}" && node dist/scripts/environment-address.js > /dev/null \
+: "${FAILED:?the id of the move or the approval you told the channel of, or found was not made}" \
+  && npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null \
+  && npx wrangler kv key list --binding kv_mainnet --env "${ENVIRONMENT:?export it first}" --remote --prefix account-check > /dev/null \
   && RECORD="$(npx wrangler kv key get notification-failure:v1 --text --binding kv_registry --env "$ENVIRONMENT" --remote)" \
   && printf '%s\n' "$RECORD" | jq -e --arg id "$FAILED" '.activationId == $id or .approvalId == $id' > /dev/null \
   && npx wrangler kv key delete notification-failure:v1 --binding kv_registry --env "$ENVIRONMENT" --remote
 ```
+
+Where the address read or the account check stops, nothing is read or
+deleted: [Before you start](#before-you-start) says why each stops.
 
 **You should see** Wrangler's `Deleting the key "notification-failure:v1" …`,
 and no error after it: Wrangler prints that line before it sends the delete,
@@ -1792,7 +1803,7 @@ so an error after it is a delete that may not have been made, and running the
 command again settles it. `Authentication error [code: 10000]` after it is not
 settled so: it is a login or a token that may read Workers KV but not edit it,
 and nothing was deleted; run the command again with one that may, as above.
-Wrangler's
+Past the account check, Wrangler's
 `Failed to fetch …/values/notification-failure%3Av1 - 404: Not Found` instead
 is no record left. Any other error is a read that did not get through, and
 nothing was deleted: fix what it names, such as a login that cannot read the

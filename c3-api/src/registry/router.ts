@@ -69,9 +69,9 @@ const LOOPBACK_HOSTS = new Set([ 'localhost', '127.0.0.1', '[::1]' ]);
  * the clear with every request. A refusal fails that script at its first
  * request, and the token is dropped as one that may have leaked
  * (REGISTRY_RUNBOOK.md, "The admin tokens"). The line logged for it names the
- * scheme, which tells it from every other 403, so the operator who reads it
- * knows there is a token to drop. A worker on this machine is reached over
- * http alone, and takes it.
+ * scheme, which tells it from every other 403: a request that came in the
+ * clear, whose token, if it carried one, is to be dropped. A worker on this
+ * machine is reached over http alone, and takes it.
  */
 function httpsRefusal(url: URL): ApiError | null {
   if (url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname)) {

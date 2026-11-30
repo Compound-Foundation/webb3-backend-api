@@ -546,7 +546,8 @@ t.test('an activation refused for moves that brought the pointer back goes throu
  * An activation picks an approval in force at the instant it took, and
  * writes a moment later. An approval that expires in between is refused at
  * the write, by the database's clock, and nothing of the activation is
- * recorded.
+ * recorded. The write is marked as sent, then as refused: a command that
+ * fails after it has nothing to hand over.
  */
 t.test('an approval that expires between an activation\'s check and its write refuses the activation', async t => {
   const { db, versions: [ first, second ] } = await freshVersions();
@@ -560,17 +561,75 @@ t.test('an approval that expires between an activation\'s check and its write re
   const racing = interleaved(db, /INSERT INTO registry_activations/, async () => {
     await new Promise(resolve => setTimeout(resolve, 3_000));
   });
+  const marks: boolean[] = [];
   await t.rejects(
-    activateVersion(racing, { versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on' }),
+    activateVersion(racing, {
+      versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on', onWrite: inFlight => { marks.push(inFlight); },
+    }),
     {
       code:    'APPROVAL_REQUIRED',
       message: `the approval of registry version ${second} this activation was to use was no longer in force when it was written; read the version and ask again`,
     },
     'the activation is refused for the approval it was to use',
   );
+  t.same(marks, [ true, false ], 'its write was marked as sent, then as refused');
   t.equal(await activeOf(db), first, 'nothing moved');
   t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_activations WHERE actor = 'alice'`).first<number>('n'), 0,
     'and nothing of it is recorded');
+});
+
+/*
+ * A rollback the database refuses at its write, by migration 0012's rule,
+ * which only a rule of the database's own, or a fault, can do once the
+ * worker's own has let it through. Here the database answers its write as
+ * the trigger does, with the trigger's message. The rollback is answered as
+ * the worker's rule answers one, and its write is marked as sent, then as
+ * refused, before the reads that say why: a command that fails in those has
+ * nothing to hand over.
+ */
+t.test('a rollback the database refuses at its write is answered as refused, and marked so before it reads why', async t => {
+  const { db, versions: [ first, second ] } = await freshVersions();
+  await switchTo(db, first!, true);
+  await switchTo(db, second!, true);
+
+  // the database answers the rollback's write as migration 0012's trigger does, and every read after it is counted
+  const steps: string[] = [];
+  let armed   = false;
+  let refused = false;
+  const refusing = new Proxy(db, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (property === 'prepare') {
+        return (sql: string) => {
+          if (refused) {
+            steps.push('read');
+          }
+          armed ||= /INSERT INTO registry_activations/.test(sql);
+          return target.prepare(sql);
+        };
+      }
+      if (property === 'batch') {
+        return async (statements: D1PreparedStatement[]) => {
+          if (armed && !refused) {
+            refused = true;
+            throw new Error('D1_ERROR: a rollback restores only the older version the one on replaced when it was last activated: SQLITE_CONSTRAINT');
+          }
+          return target.batch(statements);
+        };
+      }
+      return typeof(value) === 'function' ? (value as () => unknown).bind(target) : value;
+    },
+  }) as D1Database;
+
+  await t.rejects(
+    activateVersion(refusing, {
+      versionId: first!, action: 'rollback', actor: 'alice', reason: 'go back', onWrite: inFlight => { steps.push(inFlight ? 'sent' : 'refused'); },
+    }),
+    { code: 'ROLLBACK_TARGET_INVALID' },
+    'the rollback is refused as the rule refuses one',
+  );
+  t.same(steps.slice(0, 3), [ 'sent', 'refused', 'read' ], 'its write was marked as sent, then as refused, before the reads that say why');
+  t.equal(await activeOf(db), second, 'and nothing moved');
 });
 
 /*

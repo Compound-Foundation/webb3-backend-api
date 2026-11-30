@@ -1053,7 +1053,7 @@ async function approveVersion(
     // the id to write it under, which its command hands over to be announced before the write answers; a new one when none is given
     id?:                      string,
     /*
-     * called with true just before the write is sent, and with false once it has answered, or been refused:
+     * called with true just before the write is sent, and with false once it has answered:
      * only a failure in between may have committed, which its command hands over to be announced if it did
      */
     onWrite?:                 (inFlight: boolean) => void,
@@ -1206,7 +1206,7 @@ async function writeMove(
   db: D1Database,
   statements: D1PreparedStatement[],
   versionId: string,
-  // told when the batch is known to have been refused, before the reads that say why
+  // told when the batch is known to have been refused, before any read that says why
   refused: () => void = () => {},
 ): Promise<D1Result[]> {
   try {
@@ -1214,6 +1214,7 @@ async function writeMove(
   } catch (error) {
     const message = String(error);
     if (message.includes('an activation requires an approval') || message.includes('UNIQUE constraint failed: registry_activations.approval_id')) {
+      refused();
       throw new RegistryError(
         'APPROVAL_REQUIRED',
         `the approval of registry version ${versionId} this activation was to use was no longer in force when it was written; read the version and ask again`,
