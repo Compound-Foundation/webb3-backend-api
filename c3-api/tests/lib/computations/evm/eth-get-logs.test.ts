@@ -11,7 +11,7 @@ import * as Evaluator  from '../../../../lib/symbolic/evaluator.js';
 import { MemoryCache } from '../../../../lib/symbolic/cache.js';
 
 import * as evm from '../../../../lib/computations/evm.js';
-import { MAX_REFUSALS } from '../../../../lib/computations/evm/eth-get-logs.js';
+import { isLogsTooLarge } from '../../../../lib/computations/evm/eth-get-logs.js';
 
 import '../../../../shim/node-self.js';
 
@@ -72,7 +72,7 @@ function serve(node: Node): void {
   }) as typeof globalThis.fetch;
 }
 
-async function logsOf(node: Node, blockRange: [ number, number ]) {
+async function logsOf(node: Node, blockRange: [ number, number ], maxBytes?: number) {
   serve(node);
   const evaluator = Evaluator.instantiate<evm.EthGetLogs>(evm.applyIndexBias('default', evm) as any, {
     cache: new MemoryCache({}, [ BigFixnum.JsonReviver, BigNumber.JsonReviver ]),
@@ -88,38 +88,33 @@ async function logsOf(node: Node, blockRange: [ number, number ]) {
       addresses: [ CONTRACT ],
       filter:    [ [ TOPIC ] ],
       blockRange,
+      ...(maxBytes === undefined ? {} : { maxBytes }),
     },
   })) as Array<{ blockNumber: string, logIndex: string }>;
 }
 
 const blocksOf = (logs: Array<{ blockNumber: string }>) => logs.map(log => parseInt(log.blockNumber, 16));
 
-t.test('a range whose logs fit one answer is read once', async t => {
+t.test('a range whose logs fit one answer is read in one call', async t => {
   const node: Node = { cap: 10_000, blocks: [ 3, 500, 9_999 ], asked: [] };
   t.same(blocksOf(await logsOf(node, [ 0, 10_000_000 ])), [ 3, 500, 9_999 ]);
   t.same(node.asked, [ [ 0, 10_000_000 ] ], 'in one call');
 });
 
-t.test('a range with more logs than one answer holds is read in halves, every log once, in block order', async t => {
-  // a hundred logs over ten million blocks, eight to an answer at most
+/*
+ * A range with more logs than one answer holds is the reader's to read again
+ * in shorter ranges: the transaction history reads it as finer ranges, each
+ * a range of its own. ethGetLogs asks once and says why the range was
+ * refused.
+ */
+t.test('a range refused for its size fails after one call, as logs too large', async t => {
   const blocks = Array.from({ length: 100 }, (_, index) => index * 99_991 + 7);
   const node: Node = { cap: 8, blocks, asked: [] };
-  const logs = await logsOf(node, [ 0, 9_999_999 ]);
-
-  t.same(blocksOf(logs), blocks, 'every log, in block order');
-  const answered = node.asked.filter(([ from, to ]) => blocks.filter(block => block >= from && block <= to).length <= 8);
-  const refused  = node.asked.length - answered.length;
-  t.ok(refused > 0 && refused <= MAX_REFUSALS, `${refused} ranges refused and split, at most ${MAX_REFUSALS}`);
-  t.equal(answered.length, refused + 1, 'and each split answered by its two halves');
-  const covered = answered.map(([ from, to ]) => to - from + 1).reduce((sum, size) => sum + size, 0);
-  t.equal(covered, 10_000_000, 'which cover the range once, with no block read twice');
-});
-
-t.test('a node that refuses every range fails it after at most 1 + 2 × MAX_REFUSALS calls', async t => {
-  const node: Node = { cap: -1, blocks: [], asked: [] };
-  await t.rejects(logsOf(node, [ 0, 9_999_999 ]), /call error/, 'the range fails as the node did not serve it');
-  t.ok(node.asked.length > 1 && node.asked.length <= 1 + 2 * MAX_REFUSALS,
-    `${node.asked.length} calls, at most ${1 + 2 * MAX_REFUSALS}`);
+  const failure = await logsOf(node, [ 0, 9_999_999 ]).then(() => null, (error: unknown) => error);
+  t.ok(isLogsTooLarge(failure), 'the failure is LogsTooLarge');
+  t.ok(jsonRpc.isNotServed(failure), 'which is a request the node did not serve, a 503 where nobody reads it again');
+  t.match((failure as Error).message, /from 0 to 9999999\): refused for its size/, 'naming the range');
+  t.same(node.asked, [ [ 0, 9_999_999 ] ], 'after one call, not read in parts');
 });
 
 /*
@@ -128,15 +123,25 @@ t.test('a node that refuses every range fails it after at most 1 + 2 × MAX_REFU
  * Infura answers a rate limit with too, when the proxy does not mask it.
  */
 for (const error of [ { code: -32000, message: 'upstream error' }, { code: -32005, message: 'daily request count exceeded, request rate limited' } ]) {
-  t.test(`a range the node fails with another error is not split, and fails on its first call (${error.message})`, async t => {
+  t.test(`a range the node fails with another error fails after one call, not as logs too large (${error.message})`, async t => {
     const node: Node = { cap: -1, blocks: [], asked: [], error };
-    await t.rejects(logsOf(node, [ 0, 9_999_999 ]), /call error/, 'the range fails as the node did not serve it');
+    const failure = await logsOf(node, [ 0, 9_999_999 ]).then(() => null, (error: unknown) => error);
+    t.ok(jsonRpc.isNotServed(failure) && !isLogsTooLarge(failure), 'the failure is NotServed, not LogsTooLarge');
+    t.match((failure as Error).message, /call error/, 'as the node did not serve it');
     t.same(node.asked, [ [ 0, 9_999_999 ] ], 'after one call');
   });
 }
 
-t.test('a single block with more logs than one answer holds fails', async t => {
-  const node: Node = { cap: 8, blocks: Array.from({ length: 20 }, () => 7), asked: [] };
-  await t.rejects(logsOf(node, [ 7, 7 ]), /from 7 to 7/, 'a block cannot be split');
-  t.same(node.asked, [ [ 7, 7 ] ], 'after one call');
+/*
+ * A reader may take less than the node answers at once: with `maxBytes`, an
+ * answer longer than that is not read past it, and the range fails as logs
+ * too large, as a refusal by the node does, so that the reader reads it in
+ * shorter ranges. Within the limit, the logs are the answer.
+ */
+t.test('an answer longer than maxBytes fails as logs too large, and one within it is the logs', async t => {
+  const blocks = Array.from({ length: 100 }, (_, index) => index * 99_991 + 7);
+  const long = await logsOf({ cap: 10_000, blocks, asked: [] }, [ 0, 9_999_999 ], 4_096).then(() => null, (error: unknown) => error);
+  t.ok(isLogsTooLarge(long) && jsonRpc.isBodyTooLarge(long), 'a hundred logs in 4 KB fail as logs too large');
+  t.same(blocksOf(await logsOf({ cap: 10_000, blocks: blocks.slice(0, 2), asked: [] }, [ 0, 9_999_999 ], 4_096)), blocks.slice(0, 2),
+    'and two are the logs');
 });

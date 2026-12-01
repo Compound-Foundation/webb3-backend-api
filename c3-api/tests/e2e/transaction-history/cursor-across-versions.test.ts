@@ -271,6 +271,39 @@ t.test('a cursor that leaves out whether its stream has ended goes on as one tha
 });
 
 /*
+ * A cursor kept before ranges too full for one answer were read as finer
+ * ones names no level: its place is a range of level 0. It goes on as the
+ * cursor that names that level does.
+ */
+t.test('a cursor that names no level of its range goes on as one of level 0', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db });
+
+  const cursor = await twoPages(t, env);
+  const kept   = await env.kv_mainnet.get(cursor, 'json') as { cursors: Record<string, { level?: number }> };
+  t.same(Object.values(kept.cursors).map(stream => stream.level), [ 0 ], 'a cursor names the level of its range');
+
+  // the same position, as a cursor was kept before
+  const before = createHash('sha256').update('a cursor kept before finer ranges were read').digest('hex');
+  await env.kv_mainnet.put(before, JSON.stringify({
+    ...kept,
+    cursors: Object.fromEntries(Object.entries(kept.cursors).map(([ id, { level: _level, ...stream } ]) => [ id, stream ])),
+  }));
+
+  type Answer = { done: boolean, cursor: string, items: Array<{ transaction_hash: string }> };
+  const names  = await page(env, cursor);
+  const leaves = await page(env, before);
+  t.same([ names.status, leaves.status ], [ 200, 200 ], 'both go on');
+  const named = await names.json() as Answer;
+  const left  = await leaves.json() as Answer;
+  t.same(left.items.map(item => item.transaction_hash), [ transactionIn(15_500_000) ],
+    'the one that names no level answers the transaction after the last one it answered');
+  t.same(left, named, 'as the one that names level 0 does, down to the cursor it hands out');
+});
+
+/*
  * A cursor holds its place as the block that ends a range, and a range's end
  * is one only in ranges of the size the cursor was read in. A cursor kept
  * before its streams named that size, read in ranges of 50,000 blocks, or one
