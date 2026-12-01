@@ -30,7 +30,7 @@ import {
   formatTransactionHistoryResponse,
 } from '../../lib/model/transaction-history/history.js';
 
-import { precedingRangeEnd } from '../../lib/symbolic/index/transaction-history-index.js';
+import { precedingPosition, refinedLevel, strideAt, type RangePosition } from '../../lib/symbolic/index/transaction-history-index.js';
 import * as Evaluator     from '../../lib/symbolic/evaluator.js';
 import { WorkersKvCache } from '../../lib/symbolic/cache.js';
 
@@ -38,6 +38,8 @@ import * as evm       from '../../lib/computations/evm.js';
 import * as comet     from '../../lib/computations/comet.js';
 import * as account   from '../../lib/computations/account.js';
 import * as defisaver from '../../lib/computations/defisaver.js';
+import { isLogsTooLarge } from '../../lib/computations/evm/eth-get-logs.js';
+import { logsBuilt, type RawTransactionHistoryRange } from '../../lib/computations/account/raw-transaction-history-items.js';
 
 import { Env } from '../../entrypoint.js';
 
@@ -55,8 +57,39 @@ const MAX_ITEMS_LIMIT = 15;
 // TODO: Once quota monitor features is implemented, this can be removed and solely rely on remaining quota
 const MAX_ENRICH_TRANSACTION_HISTORY_ITEMS = 50;
 
-// Parallel batch size for parallel enriching process
+/*
+ * Parallel batch size for parallel enriching process, and the most ranges a
+ * stream keeps loading: those it drops at a refusal load on beside them,
+ * within MAX_RANGES_AHEAD.
+ */
 const PARALLEL_BATCH_SIZE = 10;
+
+/*
+ * The ranges a page loads ahead at once, across its streams, besides the one
+ * each stream reads next. A range holds at most about 1.6 MB while it loads
+ * (rawTransactionHistoryItems, MAX_ANSWER_BYTES), so the ranges a page loads
+ * hold at most about 16 MB, and 1.6 MB more for each of its streams. A range
+ * that has loaded holds only its items, and no longer counts.
+ */
+const MAX_RANGES_AHEAD = 10;
+
+/*
+ * The logs a page builds items from, across its ranges. Building takes about
+ * 80 µs a log, so a page whose ranges hold logs that make no item it keeps,
+ * as when a filter drops them or an address is named only by mints and
+ * burns, stops after a few seconds, with `done: false`, rather than run past
+ * the time an invocation has.
+ */
+const MAX_LOGS_PER_PAGE = 50_000;
+
+/*
+ * The logs a range taken at a finer level holds, at and above which its
+ * stream lines up the ranges after it at that level, past the range ends of
+ * the level above (nextAfter): the range there, ten times as long, would
+ * most likely be refused again. About a tenth of what the two answers of a
+ * range hold at most.
+ */
+const DENSE_RANGE_LOGS = 80;
 
 /*
  * The ranges of logs one page loads, across its streams, whether KV holds
@@ -64,16 +97,17 @@ const PARALLEL_BATCH_SIZE = 10;
  * whatever the budget, and more only while it has loaded fewer than this. A
  * stream is read on toward its next item however long it has been quiet, so
  * a quiet history costs ranges, not items, and this is what bounds them. A
- * range costs at most one KV read and one KV write, so a page stays inside
- * the KV operations an invocation may make, with its enrichment beside it,
- * and two calls to the node, but for a call the node provider proxy answers
- * with `response too large`: that one is read again in halves, at most
- * 1 + 2 × 32 calls in its place (ethGetLogs, MAX_REFUSALS), which this budget
- * does not count (README, "Workers Plan"). It also covers every stream
- * served in November 2026 read back to its first block, about 130 to 145
- * ranges, which grow by about 60 a year: until about the end of 2027, the
- * first page of an account without history is done. An environment may lower
- * it (rangesPerPageOf).
+ * range costs at most one KV read, one KV write and two calls to the node,
+ * so a page stays inside the KV operations an invocation may make, with its
+ * enrichment beside it (README, "Workers Plan"). A range the node refuses
+ * for its size, or whose answer is longer than MAX_ANSWER_BYTES, is read
+ * again as finer ranges from the same block (refinedLevel), and each of
+ * them, as the refused one, counts as a range here: no call is outside the
+ * budget. It also covers
+ * every stream served in November 2026 read back to its first block, about
+ * 130 to 145 ranges, which grow by about 60 a year: until about the end of
+ * 2027, the first page of an account without history is done. An
+ * environment may lower it (rangesPerPageOf).
  */
 const MAX_LOG_RANGES_PER_PAGE = 200;
 
@@ -96,17 +130,29 @@ function rangesPerPageOf(value: unknown, debug: Debug.Logger): number {
   return ranges ?? MAX_LOG_RANGES_PER_PAGE;
 }
 
-// A range of a stream's logs as it loads: the block it ends at, which a cursor keeps, and its items
-type LoadingRange = { end: Eth.BlockNumber, rawItems: Promise<RawTransactionHistoryItem[]> };
+/*
+ * A range of a stream's logs as it loads: the block it ends at and its level,
+ * which a cursor keeps, its items, and whether it has loaded
+ */
+type LoadingRange = { end: Eth.BlockNumber, level: number, range: Promise<RawTransactionHistoryRange>, settled: boolean };
 
-// An item of a stream, with the block that ends the range it was read in
-type InRange<Item> = { rangeEnd: Eth.BlockNumber, item: Item };
+// A range that starts loading, marked once it has loaded or failed
+function loadingRange(end: Eth.BlockNumber, level: number, range: Promise<RawTransactionHistoryRange>): LoadingRange {
+  const loading: LoadingRange = { end, level, range: observed(range), settled: false };
+  range.then(() => { loading.settled = true; }, () => { loading.settled = true; });
+  return loading;
+}
+
+// An item of a stream, with the range it was read in: the block that ends it, and its level
+type InRange<Item> = { rangeEnd: Eth.BlockNumber, rangeLevel: number, item: Item };
 
 /*
  * A promise a page starts ahead of what it answers, observed from the start:
  * a page loads ranges, enriches items and reads latest blocks before it
  * needs them, and returns once it holds `limit` items, or fails at the first
- * one it awaits that failed. One it never awaits must not reject unobserved,
+ * one it awaits that failed, but for a range too full for one answer above
+ * the finest level, which it reads again as finer ranges. One it never
+ * awaits must not reject unobserved,
  * while one it awaits still fails the page through the route's error
  * handling: the promise returned is the one given, not the catch's. The
  * evaluator observes its cache reads so (lib/symbolic/evaluator/workingset.ts).
@@ -122,8 +168,22 @@ interface Cursor {
   marketContractAddresses: Eth.Address[];
   rewardsContractAddress: Eth.Address;
   transactionHash: Eth.TransactionHash;
+  /*
+   * The level of the range that ends at `blockNumber` (strideAt): above 0
+   * while the stream reads a range too full for one answer as finer ranges,
+   * or reads on at a finer level past dense ones (stay), so the next page
+   * goes on at that level.
+   */
+  level: number;
   // no page reads the stream again: it is read back to its first block, or the filter drops its items whole
   ended: boolean;
+  /*
+   * The level the stream lined up its ranges no coarser than when the page
+   * ended (stayAt): the next page lines up its ranges no coarser either,
+   * until it takes a range that is not dense; its first range is read at
+   * `level`, which can be coarser.
+   */
+  stay: number;
 };
 
 type CursorPayload = {
@@ -158,8 +218,12 @@ type CursorPayload = {
 type StoredCursor = Omit<CursorPayload, 'registryVersionId' | 'streamEvents' | 'cursors'> & {
   registryVersionId?: string;
   streamEvents: Array<Omit<StreamEvent, 'firstBlock' | 'stride'> & { firstBlock?: Eth.BlockNumber, stride?: number }>;
-  // a cursor kept before every stream named whether it had ended leaves `ended` out of one that had not
-  cursors: { [key: string]: Omit<Cursor, 'ended'> & { ended?: boolean } };
+  /*
+   * a cursor kept before every stream named whether it had ended leaves
+   * `ended` out of one that had not, and one kept before finer ranges were
+   * read, `level` and `stay`: its ranges are of level 0
+   */
+  cursors: { [key: string]: Omit<Cursor, 'ended' | 'level' | 'stay'> & { ended?: boolean, level?: number, stay?: number } };
 };
 
 function namesRanges(payload: StoredCursor): payload is StoredCursor & { streamEvents: StreamEvent[] } {
@@ -392,10 +456,33 @@ async function getTransactionHistory(
     const enrichingBatch: { [key: string]: InRange<Promise<TransactionHistoryItem>>[] } = {};
 
     /*
-     * The block the next range of each stream ends at, or null once the range
-     * it loaded last starts at its first block, below which it has nothing.
+     * The range each stream loads next, or null once the range it loaded last
+     * starts at its first block, below which it has nothing.
      */
-    const nextRangeEnd: { [key: string]: Eth.BlockNumber | null } = {};
+    const nextPosition: { [key: string]: RangePosition | null } = {};
+    // The latest block of each stream a first page reads from: a range that ends there is never cached
+    const latestOf: { [key: string]: Eth.BlockNumber } = {};
+    /*
+     * The level no coarser than which each stream lines up its next ranges
+     * (nextAfter): its cursor's stay, or a dense range's (DENSE_RANGE_LOGS),
+     * until it takes a range that is not dense. A range already started or
+     * lined up keeps its level, and a page's first range is read at its
+     * cursor's level.
+     */
+    const stayAt: { [key: string]: number } = {};
+    // The streams that have taken a range on this page: the others load only the range they read next
+    const tookRange = new Set<string>();
+    // The logs this page has built items from, across its ranges (MAX_LOGS_PER_PAGE)
+    let logsBuiltOnPage = 0;
+    // The ranges dropped at a refusal that are still loading: they count as loaded ahead until they settle
+    let rangesDropped = 0;
+    /*
+     * The item a resumed stream's cursor stopped at, and the block the range
+     * it was read in ends at: the first range the stream takes there, at
+     * whichever level the node answers it, holds it, and only the items older
+     * than it are left to answer.
+     */
+    const resumeAt: { [key: string]: { end: Eth.BlockNumber, transactionHash: Eth.TransactionHash } } = {};
     // The ranges this page has loaded, across its streams (rangesPerPage)
     let rangesLoaded = 0;
     let enrichedItemCount = 0;
@@ -415,8 +502,8 @@ async function getTransactionHistory(
     // Proxies that associate with account address in each network
     const defiSaverProxies: { [key: string]: Promise<Eth.Address[]> } = {};
 
-    // The items of the range of a stream that ends at a block
-    function loadRange(stream: StreamEvent, end: Eth.BlockNumber): Promise<RawTransactionHistoryItem[]> {
+    // The items of the range of a stream that ends at a block, at a level
+    function loadRange(stream: StreamEvent, { blockNumber: end, level }: RangePosition): Promise<RawTransactionHistoryRange> {
       const { marketContracts, rewardsContract } = streamContracts.get(streamKeyOf(stream))!;
       return defiSaverProxies[stream.network].then(proxies => evaluate(pull1({
         rawTransactionHistoryItems: {
@@ -430,32 +517,62 @@ async function getTransactionHistory(
           rewardsContract,
           catalog,
           blockNumber: end,
+          stride: strideAt(stream.network, level),
+          ...(end === latestOf[streamKeyOf(stream)] ? { newest: true } : {}),
         },
       })));
     }
 
-    // The block the range below the one that ends at a block ends at, or null below the stream's oldest range
-    function precedingEnd(stream: StreamEvent, end: Eth.BlockNumber): Eth.BlockNumber | null {
+    // What a stream's ranges are counted in: the account, the network and the contracts it reads
+    function rangesOf(stream: StreamEvent) {
       const { marketContracts, rewardsContract } = streamContracts.get(streamKeyOf(stream))!;
-      return precedingRangeEnd({
-        accountAddress,
-        network: stream.network,
-        marketContracts,
-        rewardsContract,
-        blockNumber: end,
-      });
+      return { accountAddress, network: stream.network, marketContracts, rewardsContract };
     }
 
-    // Fill/Refill the PARALLEL_BATCH_SIZE ranges a stream loads in parallel, while the page's budget lasts
+    /*
+     * The range read after the one at a position, or null below the stream's
+     * oldest range: at no level above the one the stream stays at, whose
+     * ranges tile the ranges of the levels above.
+     */
+    function nextAfter(stream: StreamEvent, position: RangePosition): RangePosition | null {
+      const next = precedingPosition(rangesOf(stream), position);
+      return next === null ? null : { ...next, level: Math.max(next.level, stayAt[streamKeyOf(stream)] ?? 0) };
+    }
+
+    // The ranges the page's streams are still loading past the one each reads next, the ones dropped at a refusal included
+    function rangesAhead(): number {
+      return rangesDropped + Object.values(rawItemsLoadingBatch).reduce((count, batch) => count + batch.slice(1).filter(loading => !loading.settled).length, 0);
+    }
+
+    // Whether the page may load another range: its budgets of ranges and of logs last
+    function mayLoad(): boolean {
+      return rangesLoaded < rangesPerPage && logsBuiltOnPage < MAX_LOGS_PER_PAGE;
+    }
+
+    /*
+     * Fill/Refill the ranges a stream loads, while the page's budgets last:
+     * the range it reads next, and, once it has taken a range on this page,
+     * more while the page loads fewer than MAX_RANGES_AHEAD ahead across its
+     * streams. A stream that holds an item to answer loads none: it may not
+     * need another range on this page, and one loaded ahead that the node
+     * refuses would be asked again on every page.
+     */
     function loadRanges(stream: StreamEvent): void {
       const streamId = streamKeyOf(stream);
-      while (rawItemsLoadingBatch[streamId].length < PARALLEL_BATCH_SIZE && rangesLoaded < rangesPerPage) {
-        const end = nextRangeEnd[streamId];
-        if (end === null) {
+      if (holds(streamId)) {
+        return;
+      }
+      while (true
+        && rawItemsLoadingBatch[streamId].length < PARALLEL_BATCH_SIZE
+        && (rawItemsLoadingBatch[streamId].length === 0 || (tookRange.has(streamId) && rangesAhead() < MAX_RANGES_AHEAD))
+        && mayLoad()
+      ) {
+        const position = nextPosition[streamId];
+        if (position === null) {
           break;
         }
-        rawItemsLoadingBatch[streamId].push({ end, rawItems: observed(loadRange(stream, end)) });
-        nextRangeEnd[streamId] = precedingEnd(stream, end);
+        rawItemsLoadingBatch[streamId].push(loadingRange(position.blockNumber, position.level, loadRange(stream, position)));
+        nextPosition[streamId] = nextAfter(stream, position);
         rangesLoaded += 1;
       }
     }
@@ -470,13 +587,13 @@ async function getTransactionHistory(
 
     // Whether a stream has nothing left to read or to answer
     function ended(streamId: string): boolean {
-      return !holds(streamId) && rawItemsLoadingBatch[streamId].length === 0 && nextRangeEnd[streamId] === null;
+      return !holds(streamId) && rawItemsLoadingBatch[streamId].length === 0 && nextPosition[streamId] === null;
     }
 
-    // Moves a stream's position to the range that ends at a block, before any of its items, unless it is in that range already
-    function moveTo(streamId: string, end: Eth.BlockNumber): void {
-      if (end !== cursors[streamId].blockNumber) {
-        cursors[streamId] = { ...cursors[streamId], blockNumber: end, transactionHash: '0x0' };
+    // Moves a stream's position to a range, before any of its items, unless it is in that range already
+    function moveTo(streamId: string, { blockNumber: end, level }: RangePosition): void {
+      if (end !== cursors[streamId].blockNumber || level !== cursors[streamId].level) {
+        cursors[streamId] = { ...cursors[streamId], blockNumber: end, level, transactionHash: '0x0' };
       }
     }
 
@@ -486,7 +603,7 @@ async function getTransactionHistory(
         || rawItemsQueue[streamId].length > 0
         || enrichingBatch[streamId].length > 0
         || rawItemsLoadingBatch[streamId].length > 0
-        || (nextRangeEnd[streamId] !== null && rangesLoaded < rangesPerPage)
+        || (nextPosition[streamId] !== null && mayLoad())
       );
     }
 
@@ -501,7 +618,7 @@ async function getTransactionHistory(
       rawItemsLoadingBatch[streamId] = [];
       rawItemsQueue[streamId] = [];
       enrichingBatch[streamId] = [];
-      nextRangeEnd[streamId] = null;
+      nextPosition[streamId] = null;
       // a stream read back to its first block has nothing left to read, and one whose items the filter drops whole nothing to answer
       if (cursor.ended || !filterCanKeepItemsOf(networks, contractAddresses, stream)) {
         continue;
@@ -533,24 +650,17 @@ async function getTransactionHistory(
           })) : Promise.resolve([]);
       }
 
-      // Initialize and populate the first loading batch job to include the offset settings from query
-      rawItemsLoadingBatch[streamId].push({
-        end: startBlockNumber,
-        rawItems: observed(loadRange(stream, startBlockNumber).then((rawItems) => {
-          // Hash offset
-          const offset = rawItems.findIndex(item => (
-            item.transactionHash === cursor.transactionHash
-          ));
-
-          if (offset !== -1) {
-            return rawItems.slice(0, offset);
-          } else {
-            return rawItems;
-          }
-        })),
-      });
+      if (latestBlockPromises[network] !== undefined) {
+        latestOf[streamId] = startBlockNumber;
+      }
+      // The first range the stream loads, whatever the budget: where its cursor stopped, at the cursor's level
+      const start = { blockNumber: startBlockNumber, level: cursor.level };
+      resumeAt[streamId] = { end: startBlockNumber, transactionHash: cursor.transactionHash };
+      // the level the stream read no coarser than when the cursor was handed out
+      stayAt[streamId] = cursor.stay;
+      rawItemsLoadingBatch[streamId].push(loadingRange(start.blockNumber, start.level, loadRange(stream, start)));
       rangesLoaded += 1;
-      nextRangeEnd[streamId] = precedingEnd(stream, startBlockNumber);
+      nextPosition[streamId] = nextAfter(stream, start);
     }
 
     while (mergedItems.length < itemsLimit && enrichedItemCount <= MAX_ENRICH_TRANSACTION_HISTORY_ITEMS) {
@@ -574,8 +684,67 @@ async function getTransactionHistory(
           if (rawItemsQueue[streamId].length === 0) {
             const moreRawTransactionHistory: InRange<RawTransactionHistoryItem>[] = [];
             while (moreRawTransactionHistory.length < 1 && rawItemsLoadingBatch[streamId].length > 0) {
-              const { end, rawItems } = rawItemsLoadingBatch[streamId].shift()!;
-              moreRawTransactionHistory.push(...(await rawItems).map(item => ({ rangeEnd: end, item })));
+              const { end, level, range: loading } = rawItemsLoadingBatch[streamId].shift()!;
+              tookRange.add(streamId);
+              let range: RawTransactionHistoryRange;
+              try {
+                range = await loading;
+              } catch (error) {
+                if (!isLogsTooLarge(error)) {
+                  throw error;
+                }
+                /*
+                 * The range a resumed cursor stopped in, which the node
+                 * answered for the page that handed the cursor out and
+                 * refuses now: the items it answered cannot be told apart in
+                 * the finer ranges, so the client starts over, once.
+                 */
+                const resumed = resumeAt[streamId];
+                if (resumed !== undefined && resumed.end === end && resumed.transactionHash !== '0x0') {
+                  throw new ApiError(
+                    'REGISTRY_VERSION_CHANGED',
+                    'the ranges of this history changed; restart pagination without a cursor',
+                    { cursorRegistryVersionId: resumedFrom ?? catalog.versionId, registryVersionId: catalog.versionId },
+                  );
+                }
+                /*
+                 * A range too full for one answer is read again as the ranges
+                 * of a level below, from the same block (refinedLevel), down
+                 * to the finest. The ranges loaded ahead of it, all older, are
+                 * loaded again after them: they hold no item newer than what
+                 * the finer ranges hold. Nothing stops them loading, so they
+                 * count as loaded ahead until they settle, and the logs they
+                 * build count against the page's.
+                 */
+                const finer = refinedLevel(rangesOf(stream), { blockNumber: end, level });
+                if (finer === null) {
+                  throw error;
+                }
+                for (const { range: dropped } of rawItemsLoadingBatch[streamId]) {
+                  rangesDropped += 1;
+                  dropped
+                    .then(built => { logsBuiltOnPage += logsBuilt(built); }, () => {})
+                    .finally(() => { rangesDropped -= 1; });
+                }
+                rawItemsLoadingBatch[streamId] = [];
+                nextPosition[streamId] = { blockNumber: end, level: finer };
+                loadRanges(stream);
+                continue;
+              }
+              logsBuiltOnPage += logsBuilt(range);
+              // a dense range keeps its stream at its level, read from the node or from the cache, and one that is not lets it go back up
+              stayAt[streamId] = range.logs >= DENSE_RANGE_LOGS ? level : 0;
+              let rawItems = range.items;
+              // the range a resumed cursor stopped in: only the items older than the one it stopped at
+              const resumed = resumeAt[streamId];
+              if (resumed !== undefined && resumed.end === end) {
+                const offset = rawItems.findIndex(item => item.transactionHash === resumed.transactionHash);
+                if (offset !== -1) {
+                  rawItems = rawItems.slice(0, offset);
+                }
+                delete resumeAt[streamId];
+              }
+              moreRawTransactionHistory.push(...rawItems.map(item => ({ rangeEnd: end, rangeLevel: level, item })));
             }
             // Every range it was loading is taken: the other streams are read before this one loads more
             if (rawItemsLoadingBatch[streamId].length === 0) {
@@ -586,10 +755,11 @@ async function getTransactionHistory(
 
           // Fill/Refill up to PARALLEL_BATCH_SIZE items into enrichingBatch to process in parallel
           while (enrichingBatch[streamId].length < PARALLEL_BATCH_SIZE && rawItemsQueue[streamId].length > 0) {
-            const { rangeEnd, item: rawItem } = rawItemsQueue[streamId].pop()!;
+            const { rangeEnd, rangeLevel, item: rawItem } = rawItemsQueue[streamId].pop()!;
             if (filterRawTransactionHistoryItem(networks, contractAddresses, rawItem)) {
               enrichingBatch[streamId].push({
                 rangeEnd,
+                rangeLevel,
                 item: observed(enrichRawTransactionHistoryItem(accountAddress, network, rawItem)),
               });
             }
@@ -605,7 +775,7 @@ async function getTransactionHistory(
              * to that range, before any of its items: every range above it
              * was answered or filtered out to its last item.
              */
-            moveTo(streamId, enriching.rangeEnd);
+            moveTo(streamId, { blockNumber: enriching.rangeEnd, level: enriching.rangeLevel });
             if (filterTransactionHistoryItem(accountAddress, actions, initiatedBy, enrichedItem)) {
               immediateEnrichedItem[streamId] = enrichedItem;
             } else {
@@ -670,10 +840,15 @@ async function getTransactionHistory(
      */
     for (const stream of streamEvents) {
       const streamId = streamKeyOf(stream);
+      // the level it lines up its ranges no coarser than goes on with it
+      if (stayAt[streamId] !== undefined) {
+        cursors[streamId] = { ...cursors[streamId], stay: stayAt[streamId] };
+      }
       if (holds(streamId)) {
         continue;
       }
-      const next = rawItemsLoadingBatch[streamId][0]?.end ?? nextRangeEnd[streamId];
+      const loading = rawItemsLoadingBatch[streamId][0];
+      const next = loading === undefined ? nextPosition[streamId] : { blockNumber: loading.end, level: loading.level };
       if (next === null) {
         cursors[streamId] = { ...cursors[streamId], ended: true };
       } else {
@@ -839,6 +1014,8 @@ async function getTransactionHistory(
    * that.
    */
   let resumed: CursorPayload | null = null;
+  // the version a resumed cursor was issued against, which a 409 names
+  let resumedFrom: string | null = null;
   if (cursor !== null) {
     const storedPayload = await cursorStore.read<StoredCursor>(cursor);
     if (storedPayload === null) {
@@ -855,8 +1032,10 @@ async function getTransactionHistory(
         },
       );
     }
-    const cursors = Object.entries(storedPayload.cursors).map(([ id, kept ]): [ string, Cursor ] => [ id, { ...kept, ended: kept.ended === true } ]);
+    // read into the order a new cursor has, which the cursor's id is a digest of
+    const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0 } ]);
     resumed = { ...storedPayload, registryVersionId: catalog.versionId, cursors: Object.fromEntries(cursors) };
+    resumedFrom = storedPayload.registryVersionId;
   }
 
   const contractAddresses: string[] = [];
@@ -929,6 +1108,8 @@ async function getTransactionHistory(
         transactionHash: '0x0',
         blockNumber: 0,
         ended: false,
+        level: 0,
+        stay: 0,
       };
       // one latest block per network the page reads a stream of, however many streams it has
       if (filterCanKeepItemsOf(networks, contractAddresses, m)) {

@@ -11,7 +11,11 @@ import type * as Json from '../../json-types.js';
 
 type EvmRpc = Compute.Batch.Spec<{
   name: 'evmRpc',
-  frame: { apiHost:string , nodeHost:string, nodeKey:string, network: KnownNetwork.Name },
+  /*
+   * `maxBytes`, when given, is the most of the answer read for each call it
+   * holds: a longer answer fails as BodyTooLarge (json-rpc.ts, postBatch).
+   */
+  frame: { apiHost:string , nodeHost:string, nodeKey:string, network: KnownNetwork.Name, maxBytes?: number },
   item:  jsonRpc.Call,
   returns: jsonRpc.Response<Json.Value>[],
 }>;
@@ -29,6 +33,7 @@ const evmRpc = Compute.Batch.Functor<EvmRpc>({}).implement({
       calls:    items,
       endpoint: Eth.nodeEndpoint(frame.nodeHost, frame.nodeKey, frame.network),
       headers: { origin: frame.apiHost },
+      maxBytes: frame.maxBytes === undefined ? undefined : frame.maxBytes * items.length,
     });
   },
 });
