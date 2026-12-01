@@ -8,8 +8,6 @@ import * as Compute from '../../symbolic/computation.js';
 
 import * as KnownNetwork from '../../well-known/networks/network.js';
 
-import type { Redex } from '../../symbolic/redex.js';
-
 import { EvmRpc, notServed } from './rpc.js';
 
 type EthGetLogs = Compute.Spec<{
@@ -23,6 +21,8 @@ type EthGetLogs = Compute.Spec<{
     network: KnownNetwork.Name,
     addresses: Eth.Address[],
     blockRange: [ Eth.BlockNumber, Eth.BlockNumber ],
+    // the most bytes of the node's answer read: a longer one fails as logs too large (isLogsTooLarge)
+    maxBytes?: number,
   },
   returns: Eth.Event.Log[],
 }>;
@@ -30,10 +30,29 @@ type EthGetLogs = Compute.Spec<{
 /*
  * implementations -- cached and uncached
  */
-const { implement, pipe1, join } = Compute.Functor<EthGetLogs>({});
+const { implement, pipe1 } = Compute.Functor<EthGetLogs>({});
 
-// the calls refused for their size that one range may split before it fails (compute)
-const MAX_REFUSALS = 32;
+/*
+ * A range of logs the node refused because they do not fit one answer: the
+ * node provider proxy answers a provider's refusal of a range over its cap,
+ * about 10,000 logs, with its own error, RESPONSE_TOO_LARGE
+ * (node-provider-proxy/src/handler.ts), and masks every other error. The same
+ * blocks read in shorter ranges are answered, and that is the reader's to do:
+ * the transaction history reads such a range again in finer ones, each a
+ * range of its own. As any NotServed, a refusal nobody reads again fails the
+ * request with 503. Any other error says nothing of the range.
+ */
+class LogsTooLarge extends jsonRpc.NotServed {
+  constructor(where: string, error: jsonRpc.Error) {
+    super(`${where}: refused for its size: ${jsonRpc.formatError(error)}`, { cause: error });
+    this.name = 'LogsTooLarge';
+  }
+}
+
+// a range of logs refused for its size, by the node or by the reader's own limit on an answer (maxBytes)
+function isLogsTooLarge(error: unknown): error is LogsTooLarge | jsonRpc.BodyTooLarge {
+  return error instanceof LogsTooLarge || jsonRpc.isBodyTooLarge(error);
+}
 
 /*
  * NOTE(jordan): caching of ethGetLogs RPCs is not recommended in
@@ -55,7 +74,7 @@ const ethGetLogs = implement({
    * object, in order to keep keys within size limits while maintaining a
    * relatively-readable uniqueness.
    */
-  async key(name: string, { filter, ...context }) {
+  async key(name: string, { filter, maxBytes, ...context }) {
     return Key.toKey(name, {
       /*
        * NOTE(jordan): Key.toKey(..) will sort and format the topics in
@@ -64,6 +83,7 @@ const ethGetLogs = implement({
        */
       topics: `0x${keccak256(Key.toKey('', filter))}`,
       ...context,
+      ...(maxBytes === undefined ? {} : { maxBytes }),
     });
   },
   compute(
@@ -75,6 +95,7 @@ const ethGetLogs = implement({
       nodeKey,
       network,
       blockRange: [ start, end ],
+      maxBytes,
     }: EthGetLogs['expects'],
     debug: Debug.Logger
   ): Compute.Returns<EthGetLogs> {
@@ -87,63 +108,31 @@ const ethGetLogs = implement({
       blockDistance: end - start,
     };
     logsDebug.log(`eth_getLogs`, debugPayload);
-    /*
-     * A range the node refuses because its logs do not fit one answer is
-     * read again in two halves, and so is each half it refuses in turn, down
-     * to a single block; the logs of the halves, in block order, are the
-     * range's.
-     *
-     * Node providers cap the logs of one eth_getLogs answer, at about 10,000
-     * or at a size. The node provider proxy answers a provider's refusal of a
-     * range over the cap with an error of its own, jsonRpc.RESPONSE_TOO_LARGE
-     * (node-provider-proxy/src/handler.ts), and masks every other error. The
-     * ranges of a very active account's history, which span many days of
-     * blocks, are refused this way. Any other error says nothing of the
-     * range and fails it on its first call: a rate limit, or a provider
-     * that is down, is not asked again in parts.
-     *
-     * The splits of one range share MAX_REFUSALS: a range refused in more
-     * parts fails after at most 1 + 2 × MAX_REFUSALS calls, rather than being
-     * read block by block. The logs of its halves are all held until they are
-     * joined, so a range read in many parts costs memory as well as calls
-     * (README, "Workers Plan"). A request the proxy fails as a whole, because
-     * no provider answered it, is not split either: it fails before an answer
-     * reaches this point (json-rpc.ts, postBatch).
-     */
-    let refusals = 0;
-    const read = (from: Eth.BlockNumber, to: Eth.BlockNumber): Redex<EvmRpc, EthGetLogs['returns']> => {
-      const call: jsonRpc.Call = {
-        method: 'eth_getLogs',
-        params: [{
-          topics:    Eth.Event.encodeFilter(filter),
-          address:   addresses,
-          fromBlock: Eth.Hex.fromNumber(from),
-          toBlock:   Eth.Hex.fromNumber(to),
-        }],
-      };
-      return pipe1([
-        { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network }, items: [ call ] } },
-        ([{ result, error }]) => {
-          if (!error) {
-            return result as EthGetLogs['returns'];
-          }
-          refusals++;
-          const where = `ethGetLogs(${addresses} on ${network} from ${from} to ${to})`;
-          if (!jsonRpc.isResponseTooLarge(error) || from >= to || refusals > MAX_REFUSALS) {
-            logsDebug.error(`eth_getLogs`, { error, refusals }, { ...debugPayload, blockRange: [ from, to ] });
-            throw notServed(where, error);
-          }
-          const middle = from + Math.floor((to - from) / 2);
-          logsDebug.warn(`${where} refused for its size; reading it in two halves`, { error, refusals });
-          return join([
-            [ read(from, middle), read(middle + 1, to) ],
-            ([ older, newer ]) => [ ...older, ...newer ],
-          ]);
-        },
-      ]);
+    const call: jsonRpc.Call = {
+      method: 'eth_getLogs',
+      params: [{
+        topics:    Eth.Event.encodeFilter(filter),
+        address:   addresses,
+        fromBlock: Eth.Hex.fromNumber(start),
+        toBlock:   Eth.Hex.fromNumber(end),
+      }],
     };
-    return read(start, end);
+    return pipe1([
+      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network, ...(maxBytes === undefined ? {} : { maxBytes }) }, items: [ call ] } },
+      ([{ result, error }]) => {
+        if (error) {
+          const where = `ethGetLogs(${addresses} on ${network} from ${start} to ${end})`;
+          if (jsonRpc.isResponseTooLarge(error)) {
+            logsDebug.warn(`${where} refused for its size`, { error });
+            throw new LogsTooLarge(where, error);
+          }
+          logsDebug.error(`eth_getLogs`, { error }, debugPayload);
+          throw notServed(where, error);
+        }
+        return result as EthGetLogs['returns'];
+      },
+    ]);
   },
 });
 
-export { EthGetLogs, ethGetLogs, MAX_REFUSALS };
+export { EthGetLogs, LogsTooLarge, ethGetLogs, isLogsTooLarge };

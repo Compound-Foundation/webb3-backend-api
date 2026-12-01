@@ -73,11 +73,14 @@ Outside the registry, a request a node provider did not serve is a `503`
 with the code `UPSTREAM_UNAVAILABLE`: the node provider proxy failed it or
 could not be reached, or answered a call with an error that is not a revert,
 such as a rate limit. It can succeed later — after the seconds `Retry-After`
-names, when the proxy said, which a browser can read. A range of logs a
-provider refuses because they do not fit a single answer is first read again
-in halves, and fails the request only when it is refused so down to a single
-block or too often, which asking again does not change; any other error
-fails it at once. A call the contract
+names, when the proxy said, which a browser can read. The transaction
+history reads a range of logs again in finer ranges, down to ranges of at
+most 2,000 blocks, when a provider refuses it because its logs do not fit a
+single answer, or when its answer is longer than 256 KiB, and fails the
+request only when one of those fails so too, which asking again does not
+change; a cursor that stopped in such a range is ended with `409` instead
+(see the transaction history's cursor). Other routes fail at such a refusal, and every route at any other
+error, at once. A call the contract
 reverted is its answer instead: a price read reports it as a
 [status](#market-status), and any other call that reverts fails the request
 with a `500`. The registry's endpoints say how they answer either under
@@ -879,7 +882,9 @@ so does one that counts their ranges from another block, as a corrected
 creation block can; every version ends a cursor issued before the registry,
 whatever that one reads. A cursor that holds other sizes, or none, is ended
 by every version, its own included, so every cursor issued before ranges were
-sized by time is ended once. The request answers `409`, and the client
+sized by time is ended once. So is a cursor that stopped in a range the node
+answered whole then and now answers only in finer ranges, where the items it
+answered cannot be told apart. The request answers `409`, and the client
 restarts pagination without a cursor. `markets[]` is checked first as far as
 it can be without the registry, so a testnet market is refused as above,
 cursor or not. The cursor is then judged before the filter's markets are
