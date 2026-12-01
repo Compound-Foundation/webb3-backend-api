@@ -1211,7 +1211,9 @@ own `activations` list no move from five minutes before you sent the
 request on, by the worker's clock, which yours need not match. A move there
 is somebody's decision, made after yours, even one that brought that
 version back, or one too close to tell: decide again from what is on now,
-with an approval against it (step 5).
+with an approval against it (step 5). If one of those moves is a switch onto
+`$V` by your name, it is this request's, made and switched off since, and
+was not announced: tell the channel of it, unless its message is there.
 
 ### 7. Check that it is on
 
@@ -1688,7 +1690,9 @@ you sent the request on, by the worker's clock. A move there is somebody's
 decision, made after yours, even one that switched that version off and on
 again, which a rollback sent again would undo, or one too close to tell,
 your own step back before this one among them: read the status and decide
-again.
+again. If one of those moves is a rollback by your name from that version,
+it is this request's, made and switched back since, and was not announced:
+tell the channel of it, unless its message is there.
 
 A rollback needs nobody's approval: undoing a bad version takes one person,
 with any `admin` token. It goes back one step: to the version the one on
