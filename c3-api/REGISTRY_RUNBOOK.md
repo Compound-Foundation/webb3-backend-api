@@ -1144,14 +1144,13 @@ expired unused, step 5 is done again.
   five minutes of when you sent the request, by the worker's clock, may be
   it, or another of yours. Make sure the channel has heard of each such
   approval, telling it of one whose message is not there, and do not ask
-  again. With none there, ask again, but only while `$V` has not been
-  switched on since you asked: its `activations` there list no move from
-  five minutes before you sent the request on. One that has been, even one
-  rolled back since, is somebody's decision, made after yours, which an
-  approval asked again would let through once more: read its changes again
-  and decide again. Asked again when the first was given after all, it is a
-  second approval, announced as well: the switch that uses one of them
-  overtakes the other.
+  again. With none there, do not send it again as it was: start this step
+  again, from the changes read against what is on then, and approve from
+  them if you still mean to. An approval asked again on what you read before
+  could let a version through once more after a switch and a rollback made
+  since. One given anew when the first was given after all is a second
+  approval, announced as well: the switch that uses one of them overtakes
+  the other.
 
 ### 6. Switch it on
 
@@ -1208,14 +1207,11 @@ by your name from five minutes before you sent the request on, by the
 worker's clock, which yours need not match, may be this request's, or
 another of yours. Make sure the channel has heard of each such switch,
 telling it of one whose message is not there, and do not send the request
-again. With none there, read what is on (`activeVersionId` in
-`GET /registry/v1/admin/versions`), and send it again only while nothing has
-moved since you sent it: the version you decided against is still the one
-on (`null` while nothing is), and, if there was one, its own `activations`
-list no move from five minutes before you sent the request on. A move there
-is somebody's decision, made after yours, even one that brought that
-version back, or one too close to tell: decide again from what is on now,
-with an approval against it (step 5).
+again. With none there, do not send it again as it was either: read what is
+on (`activeVersionId` in `GET /registry/v1/admin/versions`) and the moves
+its version lists then, and decide again, with an approval in force against
+what is on (step 5). A switch sent again on what you read before could undo
+a move made since, even one that brought that version back.
 
 ### 7. Check that it is on
 
