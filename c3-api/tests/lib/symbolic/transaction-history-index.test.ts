@@ -1,5 +1,10 @@
 import t from 'tap';
 
+import { defaultAbiCoder } from '@ethersproject/abi';
+
+import * as Eth from '../../../lib/eth-constants.js';
+import * as cometModel from '../../../lib/model/comet.js';
+
 import * as Compute   from '../../../lib/symbolic/computation.js';
 import * as Evaluator from '../../../lib/symbolic/evaluator.js';
 import * as Cache     from '../../../lib/symbolic/cache.js';
@@ -7,12 +12,20 @@ import { BigNumber }  from '../../../lib/bignumber.js';
 import { BigFixnum }  from '../../../lib/bigfixnum.js';
 import {
   TransactionHistoryIndex,
+  finestLevelOf,
   firstBlockOf,
+  precedingPosition,
   precedingRangeEnd,
+  rangeStartOf,
+  refinedLevel,
+  strideAt,
+  strideOf,
+  type RangePosition,
 } from '../../../lib/symbolic/index/transaction-history-index.js';
+import * as KnownNetwork from '../../../lib/well-known/networks/network.js';
 
 import type { EthGetLogs } from '../../../lib/computations/evm/eth-get-logs.js';
-import { rawTransactionHistoryItems, type RawTransactionHistoryItems } from '../../../lib/computations/account/raw-transaction-history-items.js';
+import { logsBuilt, rawTransactionHistoryItems, type RawTransactionHistoryItems } from '../../../lib/computations/account/raw-transaction-history-items.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 
 import { catalogOf } from '../../../src/registry/catalog.js';
@@ -134,4 +147,182 @@ t.test('a stream younger than one range is read in one range, from its first blo
   const latest = stream.firstBlock + 123;
   t.equal(precedingRangeEnd(context(latest)), null, 'there is no range below it');
   t.same(await rangesRead('base-mainnet', latest), [ [ [ stream.firstBlock, latest ], [ stream.firstBlock, latest ] ] ]);
+});
+
+/*
+ * A range the node refuses because its logs do not fit one answer is read
+ * again as the ten ranges of the level below, each a tenth of its size, down
+ * to ranges a provider answers whatever they hold: no more than 2,000 blocks.
+ */
+t.test('every network has finer levels, each a tenth of the one above, down to at most 2,000 blocks', async t => {
+  const networks = Object.keys({
+    'ethereum-mainnet': 0, 'polygon-mainnet': 0, 'arbitrum-mainnet': 0, 'optimism-mainnet': 0, 'base-mainnet': 0,
+    'mantle-mainnet': 0, 'ronin-mainnet': 0, 'unichain-mainnet': 0, 'linea-mainnet': 0, 'scroll-mainnet': 0,
+    'ethereum-sepolia': 0, 'polygon-mumbai': 0, 'arbitrum-goerli': 0, 'optimism-goerli': 0, 'base-goerli': 0,
+    'base-sepolia': 0, 'linea-goerli': 0,
+  } satisfies { [N in KnownNetwork.Name]: 0 }) as KnownNetwork.Name[];
+  for (const network of networks) {
+    const finest = finestLevelOf(network);
+    const strides = Array.from({ length: finest + 1 }, (_, level) => strideAt(network, level));
+    t.ok(finest > 0, `${network} has a finer level`);
+    t.equal(strides[0], strideOf(network), `${network}: level 0 is the network's own size`);
+    t.ok(strides.every((stride, level) => Number.isInteger(stride) && (level === 0 || stride * 10 === strides[level - 1])),
+      `${network}: each level a whole tenth of the one above`, { strides });
+    t.ok(strides[finest]! <= 2_000 && strides[finest - 1]! > 2_000, `${network}: down to the first level of at most 2,000 blocks`, { strides });
+  }
+  t.same([ finestLevelOf('base-mainnet'), strideAt('base-mainnet', finestLevelOf('base-mainnet')) ], [ 4, 1_000 ], 'Base reads down to ranges of 1,000 blocks');
+});
+
+// the blocks each range spans from a position down to where the walk stops, newest first, with its level
+function walkFrom(
+  network: 'ethereum-mainnet' | 'base-mainnet',
+  start: RangePosition,
+  stop: (position: RangePosition) => boolean,
+): Array<{ from: number, to: number, level: number }> {
+  const { context } = streamOf(network);
+  const ranges: Array<{ from: number, to: number, level: number }> = [];
+  for (let position: RangePosition | null = start; position !== null && !stop(position); position = precedingPosition(context(0), position)) {
+    const from = rangeStartOf({ ...context(position.blockNumber), stride: strideAt(network, position.level) });
+    ranges.push({ from, to: position.blockNumber, level: position.level });
+  }
+  return ranges;
+}
+
+// the ranges below cover [from, to] once each, newest first
+function covers(ranges: Array<{ from: number, to: number }>, from: number, to: number): boolean {
+  return ranges.length > 0
+    && ranges[0]!.to === to
+    && ranges[ranges.length - 1]!.from === from
+    && ranges.every((range, index) => range.from <= range.to && (index === 0 || range.to === ranges[index - 1]!.from - 1));
+}
+
+for (const [ network, end, what ] of [
+  [ 'base-mainnet',     20_852_405 + 7 * 10_000_000, 'a Base range in the middle of its stream' ],
+  [ 'base-mainnet',     20_852_405 + 7 * 10_000_000 + 4_321_987, 'Base\'s newest range, which ends at the latest block' ],
+  [ 'ethereum-mainnet', 15_331_586 + 5 * 1_000_000, 'a mainnet range' ],
+] as const) {
+  t.test(`${what}, read as finer ranges, is read once over, and the reading goes back to its level below it`, async t => {
+    const { context } = streamOf(network);
+    const start = rangeStartOf(context(end));
+    const below = precedingRangeEnd(context(end));
+    const fine  = walkFrom(network, { blockNumber: end, level: 1 }, position => position.level === 0);
+    t.ok(fine.every(range => range.level === 1), 'every finer range is of the level below');
+    t.ok(fine.length <= 10 && fine.length >= 1, 'at most ten of them', { count: fine.length });
+    t.ok(covers(fine, start, end), 'they cover the range once each, newest first', { start, end, fine });
+    t.same(precedingPosition(context(0), { blockNumber: fine[fine.length - 1]!.to, level: 1 }), below === null ? null : { blockNumber: below, level: 0 },
+      'and the range read after the last of them is the range below, at its own level');
+  });
+}
+
+t.test('a finer range read as finer ranges still goes back to each level where its own ranges started', async t => {
+  const { context } = streamOf('base-mainnet');
+  const end = 20_852_405 + 7 * 10_000_000;
+  // the second finer range of the level-0 range is itself read in ranges of level 2
+  const second = end - strideAt('base-mainnet', 1);
+  const ranges = walkFrom('base-mainnet', { blockNumber: end, level: 1 }, position => position.level === 0);
+  t.equal(ranges[1]!.to, second, 'the walk passes the second finer range');
+  const split = [
+    ranges[0]!,
+    ...walkFrom('base-mainnet', { blockNumber: second, level: 2 }, position => position.level < 2),
+  ];
+  const rest = walkFrom('base-mainnet', precedingPosition(context(0), { blockNumber: split[split.length - 1]!.to, level: 2 })!, position => position.level === 0);
+  t.ok(split.slice(1).every(range => range.level === 2) && split.length === 11, 'the second is read as ten ranges of level 2');
+  t.ok(rest.every(range => range.level === 1), 'after which the walk is back at level 1');
+  t.ok(covers([ ...split, ...rest ], rangeStartOf(context(end)), end), 'and the whole range is still read once over');
+});
+
+t.test('the oldest range, read as finer ranges, ends the stream at its first block', async t => {
+  const { stream, context } = streamOf('base-mainnet');
+  const end = stream.firstBlock + 10_000_000;
+  t.equal(precedingRangeEnd(context(end)), null, 'it is the oldest range');
+  const fine = walkFrom('base-mainnet', { blockNumber: end, level: 1 }, () => false);
+  t.ok(covers(fine, stream.firstBlock, end), 'its finer ranges cover it, from the first block', { fine });
+  t.ok(fine.every(range => range.level === 1) && fine.length === 10, 'ten of them, and none below the first block');
+});
+
+t.test('a range of the network\'s own size is cached under the same key whether or not its size is named', async t => {
+  const { stream, context } = streamOf('base-mainnet');
+  const name = Compute.versionedName('rawTransactionHistoryItems', rawTransactionHistoryItems.version);
+  const end = 20_852_405 + 30_000_000;
+  t.equal(await rawTransactionHistoryItems.key(name, { ...context(end), stride: stream.stride }), await rawTransactionHistoryItems.key(name, context(end)),
+    'the size the network has is the key it had');
+  t.match(await rawTransactionHistoryItems.key(name, { ...context(end), stride: strideAt('base-mainnet', 1) }), new RegExp(`;stride:${strideAt('base-mainnet', 1)}[;)]`),
+    'and a finer range\'s key names its own size');
+  t.ok(TransactionHistoryIndex.includes({ ...context(end - strideAt('base-mainnet', 1)), stride: strideAt('base-mainnet', 1) }),
+    'a finer range ends on its own grid, which is cached');
+  t.notOk(TransactionHistoryIndex.includes({ ...context(end + 123), stride: strideAt('base-mainnet', 1) }),
+    'and one that ends at the latest block is not');
+});
+
+/*
+ * A refused range is read again from the same block at the first level whose
+ * range there spans fewer blocks. Base's newest range, 400,000 blocks above a
+ * range end of level 0, spans the same blocks at level 1, whose ranges are a
+ * million blocks: so it is read at level 2.
+ */
+t.test('a refused range is read at the first level below whose range spans fewer blocks', async t => {
+  const { stream, context } = streamOf('base-mainnet');
+  const end = stream.firstBlock + 3 * 10_000_000;
+  const ranges = context(0);
+  t.equal(refinedLevel(ranges, { blockNumber: end, level: 0 }), 1, 'a range of level 0 is read at level 1');
+  t.equal(refinedLevel(ranges, { blockNumber: end + 400_000, level: 0 }), 2, 'the newest range younger than a range of level 1 is read at level 2');
+  t.equal(refinedLevel(ranges, { blockNumber: end, level: finestLevelOf('base-mainnet') }), null, 'a range of the finest level has none below');
+  t.equal(refinedLevel(ranges, { blockNumber: stream.firstBlock + 500, level: 0 }), null, 'nor has a stream younger than the finest range, whose every level spans the same blocks');
+});
+
+/*
+ * The items of a range, read through a fake node that answers each of its
+ * two reads with the same three SupplyCollateral logs of the account, and
+ * counts the reads.
+ */
+const SUPPLY_COLLATERAL = Eth.Event.Coder.fromSignatures([ cometModel.events.SupplyCollateral ]).topics.SupplyCollateral;
+const topicOf = (address: string) => `0x${address.slice(2).toLowerCase().padStart(64, '0')}`;
+
+async function itemsOf(cache: Cache.WorkersKv, context: RawTransactionHistoryItems['expects']) {
+  let reads = 0;
+  const ethGetLogs = Compute.Functor<EthGetLogs>({}).implement({
+    version: 1,
+    compute: ({ blockRange: [ , to ] }) => {
+      reads += 1;
+      return [ 1, 2, 3 ].map((n): Eth.Event.Log => ({
+        address:          context.marketContracts[0]!.address.toLowerCase(),
+        topics:           [ SUPPLY_COLLATERAL, topicOf(ACCOUNT), topicOf(ACCOUNT), topicOf('0x4200000000000000000000000000000000000006') ],
+        data:             defaultAbiCoder.encode([ 'uint256' ], [ '1000000000000000000' ]),
+        blockNumber:      Eth.Hex.fromNumber(to - n),
+        blockHash:        `0x${(to - n).toString(16).padStart(64, '0')}`,
+        transactionHash:  `0x${(to - n).toString(16).padStart(64, '0')}`,
+        transactionIndex: '0x0',
+        logIndex:         '0x0',
+        removed:          false,
+      }));
+    },
+  });
+  const { evaluate, pull1 } = Evaluator.instantiate<RawTransactionHistoryItems, RawTransactionHistoryItems | EthGetLogs>(
+    { rawTransactionHistoryItems, ethGetLogs },
+    { cache, flags: { evaluatorAlgorithm: 'recursive' } },
+  );
+  const range = await evaluate(pull1({ rawTransactionHistoryItems: context }));
+  return { items: range.items, logs: range.logs, reads, built: logsBuilt(range) };
+}
+
+t.test('a range keeps the count of its logs, which counts as built only where they were built', async t => {
+  const { stream, context } = streamOf('base-mainnet');
+  const cache = new Cache.WorkersKv(MemoryKv({}), [ BigNumber.JsonReviver, BigFixnum.JsonReviver ]);
+  const end = stream.firstBlock + 3 * 10_000_000;
+  const built  = await itemsOf(cache, context(end));
+  t.same([ built.items.length, built.logs, built.reads, built.built ], [ 3, 6, 2, 6 ], 'three items, from the three logs of each of the two reads, built here');
+  const cached = await itemsOf(cache, context(end));
+  t.same([ cached.items, cached.logs, cached.reads, cached.built ], [ built.items, 6, 0, 0 ], 'read again, the same items and the count of their logs come from the cache, built from no log here');
+});
+
+t.test('the range that ends at the latest block is not cached, even where that block ends a range', async t => {
+  const { stream, context } = streamOf('base-mainnet');
+  const cache = new Cache.WorkersKv(MemoryKv({}), [ BigNumber.JsonReviver, BigFixnum.JsonReviver ]);
+  const end = stream.firstBlock + 3 * 10_000_000;
+  const first  = await itemsOf(cache, { ...context(end), newest: true });
+  const second = await itemsOf(cache, { ...context(end), newest: true });
+  t.same([ first.reads, second.reads ], [ 2, 2 ], 'it is read from the node each time');
+  const name = Compute.versionedName('rawTransactionHistoryItems', rawTransactionHistoryItems.version);
+  t.equal(await rawTransactionHistoryItems.key(name, { ...context(end), newest: true }), await rawTransactionHistoryItems.key(name, context(end)),
+    'and whether it is the newest is no part of its key');
 });
