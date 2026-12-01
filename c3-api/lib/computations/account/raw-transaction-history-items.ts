@@ -34,16 +34,57 @@ type RawTransactionHistoryItems = Compute.Spec<{
     rewardsContract: Contract,
     // the one registry version this request resolves tokens against
     catalog: RegistryLookup,
+    /*
+     * The blocks the range spans when it is a finer one (strideAt), read
+     * because the range of the level above was refused for its size, or
+     * answered more than MAX_ANSWER_BYTES; the network's stride when left
+     * out.
+     */
+    stride?: number,
+    /*
+     * Whether the range ends at the latest block the first page read: that
+     * page does not cache it, however its end falls on the grid, since the
+     * head of a chain can change. A later page that resumes in it reads it
+     * without the flag. It names no range, and is no part of the key.
+     */
+    newest?: boolean,
   },
   depends: [ evm.EthGetLogs ],
-  returns: RawTransactionHistoryItem[],
+  returns: RawTransactionHistoryRange,
 }>;
+
+/*
+ * The items of a range, and the logs of its two answers they were built
+ * from: how dense the range is, which a cache keeps with its items, since
+ * logs can make no item, as mints and burns do.
+ */
+type RawTransactionHistoryRange = { items: RawTransactionHistoryItem[], logs: number };
 
 const {
   join,
   pull1,
   implement,
 } = Compute.Functor<RawTransactionHistoryItems>({});
+
+/*
+ * The most bytes of each of a range's two answers read, about 390 logs: a
+ * longer one fails as logs too large, and the range is read again as finer
+ * ones (the transaction history's reader). A range then holds at most about
+ * 1.6 MB at once: both answers, their logs and items, and the items' JSON.
+ */
+const MAX_ANSWER_BYTES = 1 << 18;
+
+// The ranges this request built, rather than read from a cache
+const builtHere = new WeakSet<RawTransactionHistoryRange>();
+
+/*
+ * The logs this request built a range's items from, which building them took
+ * the time of: a page counts them (MAX_LOGS_PER_PAGE). A range a cache held
+ * was built before, and counts none.
+ */
+function logsBuilt(range: RawTransactionHistoryRange): number {
+  return builtHere.has(range) ? range.logs : 0;
+}
 
 /*
  * The tokens an event names, as the pinned version describes them.
@@ -309,24 +350,35 @@ function createTransactionAction({
 };
 
 const rawTransactionHistoryItems = implement({
-  // 7: ranges sized by time, named by their size, and read from the block after the range below
-  version: 7,
-  index: Index.TransactionHistoryIndex,
+  /*
+   * 7: ranges sized by time, named by their size, and read from the block
+   * after the range below; 8: no answer longer than MAX_ANSWER_BYTES read, so
+   * a range read whole before, in halves, is read again, and a range is kept
+   * with the count of its logs
+   */
+  version: 8,
+  // the ranges that end on their grid, but the newest
+  index: Index.Make<RawTransactionHistoryItems['expects']>({
+    covers:   context => Index.TransactionHistoryIndex.covers(context),
+    includes: context => context.newest !== true && Index.TransactionHistoryIndex.includes(context),
+    project:  context => Index.TransactionHistoryIndex.project(context),
+  }),
   /*
    * The items read one network's markets and tokens, so a change elsewhere
    * keeps them. The contracts are named by address: their creation blocks
    * are in the network's history key, and a market's own cache key also
    * covers its feeds and exceptions, which no item reads. A range is named by
    * the block it ends at and its size, since in ranges of another size the
-   * same block ends another range.
+   * same block ends another range. A range of the network's own size has
+   * one key whether or not the caller names its size.
    */
-  key(name, { catalog, marketContracts, rewardsContract, ...context }) {
+  key(name, { catalog, marketContracts, rewardsContract, stride, newest: _newest, ...context }) {
     return Key.toKey(name, {
       ...context,
       marketContracts: marketContracts.map(contract => contract.address.toLowerCase()),
       rewardsContract: rewardsContract.address.toLowerCase(),
       registry:        catalog.historyKeyFor(context.network),
-      stride:          strideOf(context.network),
+      stride:          stride ?? strideOf(context.network),
     });
   },
   compute({ 
@@ -340,9 +392,10 @@ const rawTransactionHistoryItems = implement({
     marketContracts,
     rewardsContract,
     catalog,
+    stride,
   }) {
     const contracts: Contract[] = [...marketContracts, rewardsContract];
-    const fromBlock = rangeStartOf({ accountAddress, network, blockNumber, marketContracts, rewardsContract });
+    const fromBlock = rangeStartOf({ accountAddress, network, blockNumber, marketContracts, rewardsContract, stride });
 
     return join([
       [
@@ -354,6 +407,7 @@ const rawTransactionHistoryItems = implement({
             network,
             addresses: contracts.map(contract => contract.address),
             blockRange: [ fromBlock, blockNumber ],
+            maxBytes: MAX_ANSWER_BYTES,
             filter: [
               [
                 coders.topics.Supply,             // [from] dst
@@ -376,6 +430,7 @@ const rawTransactionHistoryItems = implement({
             network,
             addresses: contracts.map(contract => contract.address),
             blockRange: [ fromBlock, blockNumber ],
+            maxBytes: MAX_ANSWER_BYTES,
             filter: [
               [
                 coders.topics.Supply,             // from [dst]
@@ -458,7 +513,9 @@ const rawTransactionHistoryItems = implement({
           }
           prevHash = curHash;
         }
-        return items;
+        const range: RawTransactionHistoryRange = { items, logs: allLogs.length };
+        builtHere.add(range);
+        return range;
       },
     ]);
   },
@@ -476,8 +533,12 @@ const coders = Eth.Event.Coder.fromSignatures([
   cometRewardsModel.events.RewardsClaimed,
 ]);
 
+export type { RawTransactionHistoryRange };
+
 export {
+  MAX_ANSWER_BYTES,
   RawTransactionHistoryItems,
+  logsBuilt,
   rawTransactionHistoryItems,
   tokenSymbol,
 };
