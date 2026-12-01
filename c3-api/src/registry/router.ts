@@ -102,6 +102,8 @@ const ERROR_STATUS: Record<RegistryErrorCode, ApiErrorCode> = {
   OVERLAY_FEED_UNREADABLE:      'UNPROCESSABLE',
   OVERLAY_CREATION_BLOCK_WRONG: 'UNPROCESSABLE',
   CANDIDATE_STATE_CONFLICT:     'CONFLICT',
+  APPROVAL_REQUIRED:            'CONFLICT',
+  ROLLBACK_TARGET_INVALID:      'CONFLICT',
   SYNC_ALREADY_RUNNING:         'CONFLICT',
 };
 
@@ -163,7 +165,6 @@ async function routeRegistry(
   let served: CachedSnapshot | null = null;
   const context: RegistryContext = {
     db:      env.APP_DB,
-    actor:   env.COMET_REGISTRY_ADMIN_ACTOR ?? `registry-admin:${env.ENVIRONMENT}`,
     requestId,
     debug,
     active:  async () => (served = await read()),
