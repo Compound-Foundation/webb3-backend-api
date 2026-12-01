@@ -650,7 +650,7 @@ approval given, and given up when the webhook has not answered in 5 seconds,
 or answers with a redirect, which is never followed: a message goes to the
 webhook's URL alone. It never fails or delays the command. What was approved
 and switched on, by whom and why is recorded either way:
-`GET /admin/versions/<id>` lists every move of a version under
+`GET /registry/v1/admin/versions/<id>` lists every move of a version under
 `activations`, and every approval of it under `approvals`. A message given
 up is in the worker's log as `registry notification failed`, never with the
 webhook's URL ([When something goes wrong](#when-something-goes-wrong)). A
