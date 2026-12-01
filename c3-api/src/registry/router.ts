@@ -8,7 +8,7 @@ import type * as Evaluator from '../evaluator.js';
 import { routeAdmin } from './admin-router.js';
 import type { CacheDeps, CachedSnapshot } from './cache.js';
 import { activeSnapshot, cacheDepsOf, isUnreachable, versionSnapshot, warmSnapshot } from './cache.js';
-import { RegistryErrorCode, isRegistryError, isUnconfirmedWrite } from './errors.js';
+import { RegistryErrorCode, isRegistryError } from './errors.js';
 import { RegistryContext } from './handlers.js';
 import { notifyRegistryEvent } from './notifications.js';
 import { routePublic } from './public-router.js';
@@ -155,22 +155,6 @@ const ERROR_STATUS: Record<RegistryErrorCode, ApiErrorCode> = {
  * the class of answer in `error.code`.
  */
 function asApiError(error: unknown): ApiError | null {
-  /*
-   * A move or an approval whose write the database did not confirm: answered
-   * as its failure is, a 503 when the database could not be reached, and with
-   * the id the write was made under, which the version's detail lists if it
-   * was made. The line logged has it too, on the failure it logs whole.
-   */
-  if (isUnconfirmedWrite(error)) {
-    const answer = asApiError(error.cause) ?? new ApiError('INTERNAL', `the request could not be completed`);
-    return new ApiError(
-      answer.code,
-      `${answer.message}: ${error.message}, and the version's detail lists it if it was made`,
-      { ...answer.details, ...error.written },
-      answer.headers,
-      answer.logged,
-    );
-  }
   if (isApiError(error)) {
     return error;
   }
@@ -276,7 +260,7 @@ async function routeRegistry(
       }
     },
     // a task the runtime sees through after the answer: the command never waits on the webhook
-    notify: pending => defer(pending.then(event => event === null ? undefined : notifyRegistryEvent(env, event, { debug, requestId }))),
+    notify: event => defer(notifyRegistryEvent(env, event, { debug, requestId })),
   };
 
   try {

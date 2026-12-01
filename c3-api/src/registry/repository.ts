@@ -1050,13 +1050,6 @@ async function approveVersion(
     ttlSeconds:               number,
     expectedActiveVersionId:  string | null,
     expectedSnapshotChecksum: string,
-    // the id to write it under, which its command hands over to be announced before the write answers; a new one when none is given
-    id?:                      string,
-    /*
-     * called with true just before the write is sent, and with false once it has answered:
-     * only a failure in between may have committed, which its command hands over to be announced if it did
-     */
-    onWrite?:                 (inFlight: boolean) => void,
   },
 ): Promise<ApprovalV1> {
   const version = await readVersion(db, input.versionId);
@@ -1076,10 +1069,9 @@ async function approveVersion(
     );
   }
 
-  const id  = input.id ?? crypto.randomUUID();
+  const id  = crypto.randomUUID();
   const now = Date.now();
-  // prepared and bound before the write is marked as sent: a statement that fails to build sends nothing
-  const statements = [
+  const [ inserted, written ] = await db.batch([
     conditioned(
       db,
       // moves_seen: the newest move written before this approval, which no later move can be counted before
@@ -1102,10 +1094,7 @@ async function approveVersion(
        JOIN registry_state AS state ON state.singleton_id = 1
        WHERE approval.id = ?1`
     ).bind(id, new Date(now).toISOString()),
-  ];
-  input.onWrite?.(true);
-  const [ inserted, written ] = await db.batch(statements);
-  input.onWrite?.(false);
+  ]);
 
   const row = (written!.results?.[0] ?? null) as (RegistryApprovalRow & { usable: number }) | null;
   if (changedRows(inserted!) === 0 || row === null) {
@@ -1148,9 +1137,9 @@ async function usableApprovalOf(
  * replaced nothing then, or a newer version, which only another approved
  * activation brings back. A rollback goes back that one step and no further:
  * the step before it is another rollback, from the version this one
- * restores, announced on its own. "Last" is the order the database wrote the
- * moves in, not their instants, which Workers' clocks give. Migration 0012's
- * trigger holds the same rule.
+ * restores. "Last" is the order the database wrote the moves in, not their
+ * instants, which Workers' clocks give. Migration 0012's trigger holds the
+ * same rule.
  */
 async function restorableFrom(db: D1Database, active: string): Promise<string | null> {
   const id = await db.prepare(
@@ -1202,19 +1191,12 @@ async function rollbackRefused(db: D1Database, versionId: string, active: string
  * breaks the rules, whoever writes it. A refusal is then the conflict the
  * check would have answered, not a fault.
  */
-async function writeMove(
-  db: D1Database,
-  statements: D1PreparedStatement[],
-  versionId: string,
-  // told when the batch is known to have been refused, before any read that says why
-  refused: () => void = () => {},
-): Promise<D1Result[]> {
+async function writeMove(db: D1Database, statements: D1PreparedStatement[], versionId: string): Promise<D1Result[]> {
   try {
     return await db.batch(statements);
   } catch (error) {
     const message = String(error);
     if (message.includes('an activation requires an approval') || message.includes('UNIQUE constraint failed: registry_activations.approval_id')) {
-      refused();
       throw new RegistryError(
         'APPROVAL_REQUIRED',
         `the approval of registry version ${versionId} this activation was to use was no longer in force when it was written; read the version and ask again`,
@@ -1223,7 +1205,6 @@ async function writeMove(
       );
     }
     if (message.includes('a rollback restores only')) {
-      refused();
       const active     = await readActiveVersionId(db);
       const restorable = active === null ? null : await restorableFrom(db, active);
       throw new RegistryError('ROLLBACK_TARGET_INVALID', rollbackRefusal(versionId, active, restorable), versionId, { cause: error });
@@ -1263,13 +1244,6 @@ async function activateVersion(
     actor:                    string,
     reason:                   string,
     expectedActiveVersionId?: string | null,
-    // the id of its audit row, which its command hands over to be announced before the write answers; a new one when none is given
-    activationId?:            string,
-    /*
-     * called with true just before the write is sent, and with false once it has answered, or been refused:
-     * only a failure in between may have committed, which its command hands over to be announced if it did
-     */
-    onWrite?:                 (inFlight: boolean) => void,
   },
 ): Promise<ActivationResultV1> {
   const version = await readVersion(db, input.versionId);
@@ -1326,7 +1300,7 @@ async function activateVersion(
     );
   };
 
-  const activationId = input.activationId ?? crypto.randomUUID();
+  const activationId = crypto.randomUUID();
   const timestamp    = new Date().toISOString();
   let approvalId: string | null = null;
   let refusal: RegistryError | null;
@@ -1357,8 +1331,7 @@ async function activateVersion(
     throw refusal;
   }
 
-  // prepared and bound before the write is marked as sent: a statement that fails to build sends nothing
-  const statements = activationStatements(db, {
+  const [ auditResult, pointerResult ] = await writeMove(db, activationStatements(db, {
     activationId,
     versionId: input.versionId,
     action:    input.action,
@@ -1366,10 +1339,7 @@ async function activateVersion(
     reason:    input.reason,
     at:        timestamp,
     approvalId,
-  }, both(pointerAt(active)!, unmovedSince(moves, activationId)));
-  input.onWrite?.(true);
-  const [ auditResult, pointerResult ] = await writeMove(db, statements, input.versionId, () => input.onWrite?.(false));
-  input.onWrite?.(false);
+  }, both(pointerAt(active)!, unmovedSince(moves, activationId))), input.versionId);
 
   const audited = changedRows(auditResult!);
   const moved   = changedRows(pointerResult!);

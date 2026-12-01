@@ -30,27 +30,24 @@ import { webhookUrlOf } from './config.js';
  *
  * It is best effort. A message is sent once, to that URL alone, by a task the
  * command's answer never waits for, and nothing it meets fails the command; a
- * redirect is never followed (deliver). What it says is read from the audit
- * row of the move or the approval, which is the record (GET …/versions/{id}),
- * and is sent once read, so an approval read with its changes while the
- * activation that used it is read and sent can be announced after it;
- * a message that could not be sent is logged, and recorded for the status,
- * which raises `notification-failing` until a later one is sent, or an admin
- * acknowledges it by its id (ACKNOWLEDGED_KEY).
+ * redirect is never followed (deliver). A command hands its move or approval
+ * over once the write has answered, and what the message says is read from
+ * that audit row, which is the record (GET …/versions/{id}); it is sent once
+ * read, so an approval read with its changes while the activation that used
+ * it is read and sent can be announced after it. A message that could not be
+ * sent is logged as `registry notification failed`, the line to alert on
+ * once the worker's errors are monitored.
  */
 
 type RegistryEventKind = ActivationAction | 'approve';
 
 /*
- * What a command hands over to be announced: the audit row of the move it
- * made, or of the approval it gave, and the version the command named. A
- * message given up before the row is read records that version, since an
- * approval switches nothing on, and only the version's detail tells whether
- * it was given. `ifRecorded` is one whose write failed in a way that may have
- * committed all the same, such as an answer the database lost: it is
- * announced if its row is there, and nothing is if it is not.
+ * What a command hands over to be announced, once its write has answered:
+ * the audit row of the move it made, or of the approval it gave, and the
+ * version the command named, which a line logged before the row is read
+ * names.
  */
-type RegistryEvent = ({ activationId: string } | { approvalId: string }) & { versionId?: string, ifRecorded?: true };
+type RegistryEvent = ({ activationId: string } | { approvalId: string }) & { versionId: string };
 
 // an approval as a message names it: who gave it, and from when until when it lets its version be switched on
 type ApprovalRefV1 = {
@@ -333,74 +330,6 @@ async function deliver(url: string, body: WebhookBody, send: WebhookFetch, timeo
     : { sent: false, status: response.status, reason: `the webhook answered ${response.status}` };
 }
 
-// the message given up last, until a later one is sent, for the status to raise
-const FAILURE_KEY = 'notification-failure:v1';
-
-/*
- * The id of the move or the approval whose message an admin has acknowledged
- * — the channel told, or nothing to tell — so that the record naming it
- * raises nothing (REGISTRY_RUNBOOK.md, "Keeping an eye on it"). An admin
- * writes it; the worker only reads it, and deletes nothing for it: KV deletes
- * on no condition, so a delete of the record could take with it the record of
- * a message given up meanwhile, where a record that names another id simply
- * raises the alert again.
- */
-const ACKNOWLEDGED_KEY = 'notification-ack:v1';
-
-/*
- * KV takes one write a second to a key and refuses another within it, and
- * this record is written by every message given up and deleted by every one
- * sent: an approval's message and that of the activation which uses it can
- * come within a second. So a record KV refuses is written once more, this
- * long after, by the same task. A delete it refuses is not made again: made
- * that late, it could clear the record of a message given up after it, so the
- * record, and the alert, stay until a later message is sent. A record written
- * once more is as late, and can land after the write of another message,
- * given up or sent: it then names the earlier message, and the alert stays,
- * or comes back, until a later message is sent, but it is never cleared
- * early. Only a burst of messages within a second or two can still leave the
- * record naming an earlier one, or none; the log names each.
- */
-const RECORD_RETRY_MS = 1_100;
-
-type NotificationFailure = {
-  at:           string,
-  // the move by its audit row, or the approval; the other is null
-  activationId: string | null,
-  approvalId:   string | null,
-  // what it was, null when it could not be read, and the version it named, or else the one its command named
-  kind:         RegistryEventKind | null,
-  versionId:    string | null,
-  // what the webhook answered, or null when it did not answer or was never asked
-  status:       number | null,
-  reason:       string,
-};
-
-// the id an admin has acknowledged, or null for none: the value written, but for any space or line break around it
-async function readAcknowledged(kv: KVNamespace): Promise<string | null> {
-  const acknowledged = await kv.get(ACKNOWLEDGED_KEY, 'text');
-  return acknowledged === null ? null : acknowledged.trim();
-}
-
-/*
- * The message given up last, or null for none — or for an entry of some other
- * shape, which is no record this release can read. An id that is missing or
- * not a string reads as null, so the status has both, as API.md says,
- * whatever the entry holds.
- */
-async function readNotificationFailure(kv: KVNamespace): Promise<NotificationFailure | null> {
-  const failure = await kv.get(FAILURE_KEY, 'json') as Partial<NotificationFailure> | null;
-  if (failure === null || typeof(failure) !== 'object') {
-    return null;
-  }
-  const activationId = typeof(failure.activationId) === 'string' ? failure.activationId : null;
-  const approvalId   = typeof(failure.approvalId) === 'string' ? failure.approvalId : null;
-  const readable = typeof(failure.at) === 'string'
-    && typeof(failure.reason) === 'string'
-    && (activationId !== null || approvalId !== null);
-  return readable ? { ...failure, activationId, approvalId } as NotificationFailure : null;
-}
-
 type NotifyOptions = {
   // the root logger, which a deployed environment writes: a message given up there is somebody's to act on
   debug: {
@@ -418,16 +347,15 @@ type NotifyOptions = {
   fetch?:     WebhookFetch,
   // how long the webhook may take; NOTIFICATION_TIMEOUT_MS unless a test needs less
   timeoutMs?: number,
-  now?:       () => Date,
-  // how a write of the record KV refused waits before it is made once more; a test brings a clock of its own
-  sleep?:     (ms: number) => Promise<void>,
 };
 
 /*
- * Announces one move or approval, and never throws: it has committed and its
- * command does not wait for this, so whatever happens here is the log's and
- * the status's to say. With no webhook set, or one set to no URL, nothing is
- * read or sent; the status names the second as `configuration-invalid`.
+ * Announces one move or approval its command has written, and never throws:
+ * the command does not wait for this, so whatever happens here is the log's
+ * to say. With no webhook set, or one set to no URL, nothing is read or
+ * sent; the status names the second as `configuration-invalid`. A message
+ * given up is logged as `registry notification failed`, by the id of its
+ * move or approval and the version it named, with why.
  */
 async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: NotifyOptions): Promise<void> {
   const url = webhookUrlOf(env);
@@ -435,33 +363,11 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
     return;
   }
   const { debug } = options;
-  // the event by the id of its audit row, which every line logged about it names, and its record with the other id null
-  const [ named, what, ids ] = 'activationId' in event
-    ? [ { activationId: event.activationId }, 'move', { activationId: event.activationId, approvalId: null } ]
-    : [ { approvalId: event.approvalId }, 'approval', { activationId: null, approvalId: event.approvalId } ];
+  // the event by the id of its audit row, which every line logged about it names
+  const [ named, what ] = 'activationId' in event
+    ? [ { activationId: event.activationId }, 'move' ]
+    : [ { approvalId: event.approvalId }, 'approval' ];
   const asked = options.requestId === undefined ? {} : { requestId: options.requestId };
-  // the version the command named, which a message given up before its row is read records
-  const commanded = event.versionId ?? null;
-  const at    = () => (options.now?.() ?? new Date()).toISOString();
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
-
-  /*
-   * A message given up is recorded for the status, written once more past
-   * KV's second when KV refuses it (RECORD_RETRY_MS); KV that refuses it again
-   * leaves the log line alone to say so.
-   */
-  const giveUp = async (failure: Pick<NotificationFailure, 'kind' | 'versionId' | 'status' | 'reason'>): Promise<void> => {
-    const record = JSON.stringify({ at: at(), ...ids, ...failure });
-    const put = () => env.kv_registry.put(FAILURE_KEY, record);
-    try {
-      await put().catch(async () => {
-        await sleep(RECORD_RETRY_MS);
-        await put();
-      });
-    } catch (error) {
-      debug.warn(`registry notification failure not recorded`, { ...named, error, ...asked });
-    }
-  };
 
   try {
     let row: EventRow | null;
@@ -469,17 +375,12 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
       row = await readEvent(env.APP_DB, event);
     } catch (error) {
       // what D1 says of a statement carries no URL, so it is logged whole
-      debug.error(`registry notification failed`, { ...named, versionId: commanded, reason: `the ${what} could not be read`, error, ...asked });
-      await giveUp({ kind: null, versionId: commanded, status: null, reason: `the ${what} could not be read` });
+      debug.error(`registry notification failed`, { ...named, versionId: event.versionId, reason: `the ${what} could not be read`, error, ...asked });
       return;
     }
     if (row === null) {
-      // a write that failed and was not made: nothing went live, so there is nothing to announce, nor to raise
-      if (event.ifRecorded === true) {
-        return;
-      }
-      debug.error(`registry notification failed`, { ...named, versionId: commanded, reason: `no ${what} has that id`, ...asked });
-      await giveUp({ kind: null, versionId: commanded, status: null, reason: `no ${what} has that id` });
+      // a command hands over only what it wrote: a row that is not there is a fault
+      debug.error(`registry notification failed`, { ...named, versionId: event.versionId, reason: `no ${what} has that id`, ...asked });
       return;
     }
     const about = { kind: row.kind, versionId: row.target_id, ...named };
@@ -522,39 +423,19 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
 
     if (delivery.sent) {
       debug.log({ registryNotification: { ...about, status: delivery.status }, ...asked });
-      /*
-       * The webhook takes messages again, so a message given up before is no
-       * longer news. A delete KV refuses is not made again (RECORD_RETRY_MS).
-       */
-      try {
-        await env.kv_registry.delete(FAILURE_KEY);
-      } catch (error) {
-        debug.warn(`registry notification failure not cleared`, { ...about, error, ...asked });
-      }
       return;
     }
     const { sent: _sent, ...why } = delivery;
     debug.error(`registry notification failed`, { ...about, ...why, ...asked });
-    await giveUp({ kind: row.kind, versionId: row.target_id, status: delivery.status, reason: delivery.reason });
   } catch (error) {
     /*
      * A fault of the notifier's own. Everything that holds the URL answers its
      * failures as a delivery rather than raising them, so what reaches here is
      * logged whole.
      */
-    debug.error(`registry notification failed unexpectedly`, { ...named, versionId: commanded, error, ...asked });
-    await giveUp({ kind: null, versionId: commanded, status: null, reason: 'an unexpected error' });
+    debug.error(`registry notification failed unexpectedly`, { ...named, versionId: event.versionId, error, ...asked });
   }
 }
 
-export type { NotificationFacts, NotificationFailure, RegistryEvent, RegistryEventKind, RegistryEventV1, WebhookBody };
-export {
-  ACKNOWLEDGED_KEY,
-  FAILURE_KEY,
-  NOTIFICATION_TIMEOUT_MS,
-  RECORD_RETRY_MS,
-  notificationOf,
-  notifyRegistryEvent,
-  readAcknowledged,
-  readNotificationFailure,
-};
+export type { NotificationFacts, RegistryEvent, RegistryEventKind, RegistryEventV1, WebhookBody };
+export { NOTIFICATION_TIMEOUT_MS, notificationOf, notifyRegistryEvent };

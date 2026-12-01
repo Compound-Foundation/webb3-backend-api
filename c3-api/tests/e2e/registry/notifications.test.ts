@@ -7,10 +7,7 @@ import type { ActivationResultV1 } from '../../../lib/model/comet-registry.js';
 import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import type { FieldChange, VersionChanges } from '../../../src/registry/changes.js';
 import type { WebhookBody } from '../../../src/registry/notifications.js';
-import { activateVersion } from '../../../src/registry/repository.js';
-import type { RegistryStatus } from '../../../src/registry/status.js';
 
-import { interleaved, lostAnswer, unreachableFrom } from '../../util/interleave.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import type { RegistryDatabase } from '../../util/registry-database.js';
 import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
@@ -73,13 +70,6 @@ async function post(env: Env, path: string, body: unknown, execution?: Execution
     headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
   }), env, execution);
-}
-
-type Failure = { requestId: string, details?: Record<string, unknown> };
-
-// the error an answer carries
-async function failureOf(answer: Response): Promise<Failure> {
-  return (await answer.json() as { error: Failure }).error;
 }
 
 /*
@@ -309,298 +299,10 @@ t.test('a move that changed nothing, or was refused, is not announced', async t 
     const { execution, tasks } = invocation();
     const answer = await post(env, path, body, execution);
     t.equal(answer.status, status, `${what} answers ${status}`);
-    // a command that reached its write leaves a task, which finds nothing to announce once the write has answered
-    await Promise.all(tasks);
-    t.same(posted, [], 'and announces nothing');
+    t.equal(tasks.length, 0, 'and leaves nothing to announce');
   }
   t.same(posted, [], 'nothing is posted');
   t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
-  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.notOk(status.alerts.includes('notification-failing'), 'nor raised');
-});
-
-/*
- * A command whose write the database made, but whose answer it lost, answers
- * 503, and is announced all the same, once: a move sent again is the no-op,
- * which is not announced. One whose write the database did not make is
- * announced nowhere, and raises nothing. Either answer names the move its
- * write may have made, and so does the line logged for it: the version's
- * detail lists it exactly when it was made.
- */
-t.test('a move whose answer the database lost is announced once, and one it did not make is not', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const lines = captureLogs(t);
-  const next = await seedNext(registry);
-  const { posted } = webhook(t);
-  const move = { reason: 'switch on the new commit', expectedActiveVersionId: registry.versionId };
-  await approved(registry, next);
-
-  const unmade = await envWith(registry, { APP_DB: lostAnswer(registry.db, /INSERT INTO registry_activations/, false) });
-  const failed = invocation();
-  const unmadeAnswered = await post(unmade, `/registry/v1/admin/versions/${next}/activate`, move, failed.execution);
-  t.equal(unmadeAnswered.status, 503, 'a move the database did not make, and could not say so, answers 503');
-  const unmadeFailure = await failureOf(unmadeAnswered);
-  t.type(unmadeFailure.details?.activationId, 'string', 'naming the move its write may have made');
-  await Promise.all(failed.tasks);
-  t.same(posted, [], 'and is not announced');
-  const unlisted = await (await get(unmade, `/registry/v1/admin/versions/${next}`)).json() as { activations: Array<{ id: string }> };
-  t.notOk(unlisted.activations.some(listed => listed.id === unmadeFailure.details?.activationId), 'which the version does not list');
-  const status = await (await get(unmade, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.equal(status.active?.versionId, registry.versionId, 'since nothing went live');
-  t.notOk(status.alerts.includes('notification-failing'), 'nor raised');
-  t.notOk(lines.includes('error: registry notification failed'), 'nor logged as given up');
-
-  const made = await envWith(registry, { APP_DB: lostAnswer(registry.db, /INSERT INTO registry_activations/, true) });
-  const lost = invocation();
-  const lostAnswered = await post(made, `/registry/v1/admin/versions/${next}/activate`, move, lost.execution);
-  t.equal(lostAnswered.status, 503, 'a move the database made, but whose answer it lost, answers 503');
-  const { requestId, details } = await failureOf(lostAnswered);
-  await Promise.all(lost.tasks);
-  t.ok(lines.some(line => line.includes('registryNotification') && line.includes(`requestId: '${requestId}'`)),
-    'and its announcement is logged under the requestId its answer names');
-  const detail = await (await get(made, `/registry/v1/admin/versions/${next}`)).json() as { activations: Array<{ id: string }> };
-  t.equal(detail.activations.length, 1, 'though it was made');
-  t.equal(details?.activationId, detail.activations[0]!.id, 'as the move its answer names');
-  t.ok(lines.some(line => line.includes(`code: 'UPSTREAM_UNAVAILABLE'`) && line.includes(`requestId: '${requestId}'`)
-    && line.includes(`activationId: '${detail.activations[0]!.id}'`)), 'which the line logged for the answer names too');
-  t.equal(posted.length, 1, 'and it is announced');
-  t.match(posted[0]!.body.registryEvent, { kind: 'activate', activationId: detail.activations[0]!.id, version: { id: next } },
-    'by its audit row');
-
-  const again = invocation();
-  const repeated = await post(made, `/registry/v1/admin/versions/${next}/activate`, move, again.execution);
-  t.equal(repeated.status, 200, 'sent again, it is answered');
-  t.equal((await repeated.json() as ActivationResultV1).changed, false, 'as the no-op it now is');
-  await Promise.all(again.tasks);
-  t.equal(posted.length, 1, 'which is not announced again');
-});
-
-t.test('an approval whose answer the database lost is announced all the same, and one it did not make is not', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const lines = captureLogs(t);
-  const next = await seedNext(registry);
-  const { posted } = webhook(t);
-  const approval = {
-    reason: 'read the changes', expectedActiveVersionId: registry.versionId,
-    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-  };
-
-  const unmade = await envWith(registry, { APP_DB: lostAnswer(registry.db, /INSERT INTO registry_approvals/, false) });
-  const failed = invocation();
-  const unmadeAnswered = await post(unmade, `/registry/v1/admin/versions/${next}/approve`, approval, failed.execution, APPROVER);
-  t.equal(unmadeAnswered.status, 503, 'an approval the database did not make, and could not say so, answers 503');
-  const unmadeFailure = await failureOf(unmadeAnswered);
-  t.type(unmadeFailure.details?.approvalId, 'string', 'naming the approval its write may have given');
-  await Promise.all(failed.tasks);
-  t.same(posted, [], 'and is not announced');
-  const unlisted = await (await get(unmade, `/registry/v1/admin/versions/${next}`)).json() as { approvals: Array<{ id: string }> };
-  t.notOk(unlisted.approvals.some(listed => listed.id === unmadeFailure.details?.approvalId), 'which the version does not list');
-  const status = await (await get(unmade, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.notOk(status.alerts.includes('notification-failing'), 'nor raised');
-  t.notOk(lines.includes('error: registry notification failed'), 'nor logged as given up');
-
-  const env = await envWith(registry, { APP_DB: lostAnswer(registry.db, /INSERT INTO registry_approvals/, true) });
-  const lost = invocation();
-  const lostAnswered = await post(env, `/registry/v1/admin/versions/${next}/approve`, approval, lost.execution, APPROVER);
-  t.equal(lostAnswered.status, 503, 'an approval the database made, but whose answer it lost, answers 503');
-  const { details } = await failureOf(lostAnswered);
-  await Promise.all(lost.tasks);
-  const detail = await (await get(env, `/registry/v1/admin/versions/${next}`)).json() as { approvals: Array<{ id: string }> };
-  t.equal(detail.approvals.length, 1, 'though it was given');
-  t.equal(details?.approvalId, detail.approvals[0]!.id, 'as the approval its answer names');
-  t.equal(posted.length, 1, 'and it is announced');
-  t.match(posted[0]!.body.registryEvent, { kind: 'approve', approval: { id: detail.approvals[0]!.id } }, 'by its own row');
-});
-
-/*
- * A command whose write the database did not confirm, and whose audit row it
- * then does not give back either, may or may not have been made: it is given
- * up as one that could not be read, and raised, under the version the
- * command named, whose detail tells whether it was made.
- */
-t.test('a write whose answer was lost, and whose audit row cannot be read, is raised as one that may not have been made', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const lines = captureLogs(t);
-  const next = await seedNext(registry);
-  const { all } = webhook(t);
-  await approved(registry, next);
-  const env = await envWith(registry);
-  for (const [ what, path, body, token, write, read ] of [
-    [ 'move', `/registry/v1/admin/versions/${next}/activate`, { reason: 'switch on the new commit', expectedActiveVersionId: registry.versionId },
-      ADMIN_TOKEN, /INSERT INTO registry_activations/, /FROM registry_activations AS activation\s+JOIN registry_versions AS target/ ],
-    [ 'approval', `/registry/v1/admin/versions/${next}/approve`, {
-      reason: 'read the changes', expectedActiveVersionId: registry.versionId,
-      expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-    }, APPROVER, /INSERT INTO registry_approvals/, /FROM registry_approvals AS approval\s+JOIN registry_versions AS target/ ],
-  ] as const) {
-    const down = unreachableFrom(lostAnswer(registry.db, write, false), read);
-    const { execution, tasks } = invocation();
-    const answered = await post({ ...env, APP_DB: down.db }, path, body, execution, token);
-    t.equal(answered.status, 503, `the ${what}, its write unconfirmed, answers 503`);
-    t.type((await failureOf(answered)).details?.[what === 'move' ? 'activationId' : 'approvalId'], 'string', 'naming what it may have made');
-    t.equal(tasks.length, 1, 'and hands its announcement over');
-    await Promise.all(tasks);
-    down.heal();
-    t.ok(lines.some(line => line.includes(`reason: 'the ${what} could not be read'`)), 'which is given up as one that could not be read');
-    const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-    t.ok(status.alerts.includes('notification-failing'), 'and raised');
-    t.match(status.notifications.failure, { kind: null, versionId: next, status: null, reason: `the ${what} could not be read` },
-      'under the version its command named');
-    t.equal(status.active?.versionId, registry.versionId, 'while active says nothing went live');
-  }
-  t.same(all, [], 'and nothing is posted');
-});
-
-/*
- * A command hands its announcement to the invocation before it awaits its
- * write: a client that hangs up during the write ends the request, and only
- * what the invocation holds outlives it. A database that lets the test look
- * in just before the write is made finds the announcement there already.
- */
-t.test('a move and an approval are with the invocation before their write is made', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  captureLogs(t);
-  const next = await seedNext(registry);
-  const { posted } = webhook(t);
-
-  const given = invocation();
-  let atApproval: number | undefined;
-  const approving = await envWith(registry, {
-    APP_DB: interleaved(registry.db, /INSERT INTO registry_approvals/, async () => { atApproval = given.tasks.length; }),
-  });
-  t.equal((await post(approving, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'read the changes', expectedActiveVersionId: registry.versionId,
-    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-  }, given.execution, APPROVER)).status, 200, 'bob approves the next version');
-  t.equal(atApproval, 1, 'whose announcement was handed over before its write was made');
-  await Promise.all(given.tasks);
-
-  const moved = invocation();
-  let atMove: number | undefined;
-  const moving = await envWith(registry, {
-    APP_DB: interleaved(registry.db, /INSERT INTO registry_activations/, async () => { atMove = moved.tasks.length; }),
-  });
-  t.equal((await post(moving, `/registry/v1/admin/versions/${next}/activate`, { reason: 'switch on the new commit' }, moved.execution)).status, 200,
-    'alice switches it on');
-  t.equal(atMove, 1, 'whose announcement was handed over before its write was made too');
-  await Promise.all(moved.tasks);
-  t.same(posted.map(({ body }) => body.registryEvent.kind), [ 'approve', 'activate' ], 'and both are posted');
-});
-
-/*
- * A command whose database stops answering before it sends its write made
- * nothing: it answers 503, and leaves nothing to announce, to give up or to
- * raise, though the database still does not answer when the task would read.
- * So does one whose write fails as it is built, before it is sent.
- */
-t.test('a move or an approval that failed before its write was sent leaves nothing to announce or raise', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const lines = captureLogs(t);
-  const next = await seedNext(registry);
-  const { all } = webhook(t);
-  await approved(registry, next);
-  // one environment, and so one namespace, that every request below shares, whatever database it reaches
-  const env = await envWith(registry);
-
-  // the move's read of the pointer is where the database stops answering
-  const moving = unreachableFrom(registry.db, /AS moves/);
-  const move = invocation();
-  const moveAnswered = await post({ ...env, APP_DB: moving.db }, `/registry/v1/admin/versions/${next}/activate`, {
-    reason: 'switch on the new commit', expectedActiveVersionId: registry.versionId,
-  }, move.execution);
-  t.equal(moveAnswered.status, 503, 'a move whose database stopped answering before its write answers 503');
-  t.equal((await failureOf(moveAnswered)).details, undefined, 'naming no move, since it made none');
-  await Promise.all(move.tasks);
-  moving.heal();
-
-  // the approval's own read of the version, after the route's, is
-  const approving = unreachableFrom(registry.db, /FROM registry_versions WHERE id/, 1);
-  const approval = invocation();
-  const approvalAnswered = await post({ ...env, APP_DB: approving.db }, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'read the changes', expectedActiveVersionId: registry.versionId,
-    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-  }, approval.execution, APPROVER);
-  t.equal(approvalAnswered.status, 503, 'and so does an approval');
-  t.equal((await failureOf(approvalAnswered)).details, undefined, 'naming no approval');
-  await Promise.all(approval.tasks);
-  approving.heal();
-
-  // the statements of the write fail as they are prepared, and the database answers nothing after
-  for (const [ what, path, body, token, write ] of [
-    [ 'move', `/registry/v1/admin/versions/${next}/activate`, { reason: 'switch on the new commit', expectedActiveVersionId: registry.versionId },
-      ADMIN_TOKEN, /INSERT INTO registry_activations/ ],
-    [ 'approval', `/registry/v1/admin/versions/${next}/approve`, {
-      reason: 'read the changes', expectedActiveVersionId: registry.versionId,
-      expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-    }, APPROVER, /INSERT INTO registry_approvals/ ],
-  ] as const) {
-    const building = unreachableFrom(registry.db, write);
-    const { execution, tasks } = invocation();
-    const answered = await post({ ...env, APP_DB: building.db }, path, body, execution, token);
-    t.equal(answered.status, 503, `the ${what} whose write failed as it was built answers 503`);
-    t.equal((await failureOf(answered)).details, undefined, 'naming nothing');
-    await Promise.all(tasks);
-    building.heal();
-  }
-
-  t.same(all, [], 'nothing is posted');
-  t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
-  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.equal(status.active?.versionId, registry.versionId, 'nothing went live');
-  t.notOk(status.alerts.includes('notification-failing'), 'and nothing is raised');
-});
-
-/*
- * A command whose write answered that it wrote nothing knows it made nothing:
- * a read after the write that fails answers 503, and leaves nothing to
- * announce, to give up or to raise, though the database does not answer the
- * task's read either.
- */
-t.test('a move or an approval whose write answered that it wrote nothing leaves nothing to raise, whatever fails after it', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const lines = captureLogs(t);
-  const next = await seedNext(registry);
-  const { all } = webhook(t);
-  await approved(registry, next);
-  const env = await envWith(registry);
-  // the read of what is on, which a command makes after a write that took no row
-  const after = /SELECT active_version_id FROM registry_state WHERE singleton_id = 1/;
-
-  // an approval decided against no version on, while one is: its write takes no row
-  const refusing = unreachableFrom(registry.db, after);
-  const approval = invocation();
-  const approvalAnswered = await post({ ...env, APP_DB: refusing.db }, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'read the changes', expectedActiveVersionId: null,
-    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-  }, approval.execution, APPROVER);
-  t.equal(approvalAnswered.status, 503, 'an approval whose write took no row, and whose read after it failed, answers 503');
-  t.equal((await failureOf(approvalAnswered)).details, undefined, 'naming no approval, since it gave none');
-  await Promise.all(approval.tasks);
-  refusing.heal();
-
-  // a move another one overtakes between its read and its write: its write moves nothing
-  const overtaken = unreachableFrom(interleaved(registry.db, /INSERT INTO registry_activations/, async () => {
-    await activateVersion(registry.db, { versionId: next, action: 'activate', actor: 'carol', reason: 'meanwhile' });
-  }), after);
-  const move = invocation();
-  const moveAnswered = await post({ ...env, APP_DB: overtaken.db }, `/registry/v1/admin/versions/${next}/activate`, {
-    reason: 'switch on the new commit', expectedActiveVersionId: registry.versionId,
-  }, move.execution);
-  t.equal(moveAnswered.status, 503, 'and so does a move another one overtook');
-  t.equal((await failureOf(moveAnswered)).details, undefined, 'naming no move, since it made none');
-  await Promise.all(move.tasks);
-  overtaken.heal();
-
-  t.same(all, [], 'nothing is posted');
-  t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
-  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.notOk(status.alerts.includes('notification-failing'), 'nor raised');
 });
 
 t.test('with no webhook set, a move is answered and nothing leaves the worker', async t => {
@@ -621,12 +323,12 @@ t.test('with no webhook set, a move is answered and nothing leaves the worker', 
 });
 
 /*
- * A webhook that refuses or fails is the log's to say, and the status's: the
- * command it follows has answered. Neither may name the webhook, whose URL is
- * a credential, in the spelling it was configured in or the one the runtime
- * parses it to — with every scope and level of the log switched on.
+ * A webhook that refuses or fails is the log's to say: the command it follows
+ * has answered. No line may name the webhook, whose URL is a credential, in
+ * the spelling it was configured in or the one the runtime parses it to —
+ * with every scope and level of the log switched on.
  */
-t.test('a webhook that refuses or fails leaves the move answered, the log without its URL, and the status raised', async t => {
+t.test('a webhook that refuses or fails leaves the move answered, and the log saying so without its URL', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
   const lines = captureLogs(t);
@@ -648,15 +350,10 @@ t.test('a webhook that refuses or fails leaves the move answered, the log withou
   await Promise.all(refused.tasks);
   t.equal(posted.length, 1, 'once');
   t.ok(lines.includes('error: registry notification failed'), 'and the log says it was not announced');
-  t.match(lines[lines.indexOf('error: registry notification failed') + 1], /requestId: '[0-9a-f-]{36}'/,
-    'under a requestId');
-
-  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.ok(status.alerts.includes('notification-failing'), 'the status raises it');
-  t.match(status.notifications, {
-    webhook: 'on',
-    failure: { activationId, approvalId: null, kind: 'activate', versionId: next, status: 404, reason: 'the webhook answered 404' },
-  }, 'naming the move, and what the webhook answered');
+  const refusal = lines[lines.indexOf('error: registry notification failed') + 1]!;
+  t.match(refusal, /requestId: '[0-9a-f-]{36}'/, 'under a requestId');
+  t.ok(refusal.includes(`activationId: '${activationId}'`) && refusal.includes(`versionId: '${next}'`) && refusal.includes('status: 404')
+    && refusal.includes(`reason: 'the webhook answered 404'`), 'naming the move, its version, and what the webhook answered');
 
   answers = async () => { throw new TypeError(`fetch failed: ${WEBHOOK}`); };
   const failed = invocation();
@@ -664,18 +361,8 @@ t.test('a webhook that refuses or fails leaves the move answered, the log withou
     'a move whose request fails is answered as made too');
   await Promise.all(failed.tasks);
   t.equal(posted.length, 2, 'and is not sent again');
-  t.match((await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus).notifications.failure,
-    { kind: 'rollback', status: null, reason: 'the request failed' }, 'and the status names the move given up last');
-
-  answers = async () => new Response('ok');
-  const sent = invocation();
-  await approved(registry, next);
-  t.equal((await post(env, `/registry/v1/admin/versions/${next}/activate`, { reason: 'once more' }, sent.execution)).status, 200,
-    'once the webhook takes messages again');
-  await Promise.all(sent.tasks);
-  const healthy = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.notOk(healthy.alerts.includes('notification-failing'), 'the next move announced clears the alert');
-  t.equal(healthy.notifications.failure, null, 'and the record');
+  t.ok(lines.some(line => line.includes(`kind: 'rollback'`) && line.includes('status: null') && line.includes(`reason: 'the request failed'`)),
+    'and the log names the move given up, and why');
 
   t.notOk(lines.some(line => SECRET.test(line)), 'and no line logged names the webhook, in either spelling, nor its path');
 });
@@ -735,52 +422,6 @@ t.test('an approval is announced once it is given, and the activation names it',
   t.equal(posted.length, 2, 'is not announced');
 });
 
-/*
- * An approval whose message the webhook refuses is raised as a move's is, by
- * the approval: the channel may not have heard of a change before it goes
- * live.
- */
-t.test('an approval the webhook refuses is raised by the approval until a later message is sent', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const lines = captureLogs(t);
-  const next  = await seedNext(registry);
-  const env   = await envWith(registry);
-
-  let answers: () => Promise<Response> = async () => new Response(`<p>no_service: ${WEBHOOK}</p>`, { status: 404 });
-  const { posted } = webhook(t, () => answers());
-
-  const refused = invocation();
-  const answer  = await post(env, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'read the changes', expectedActiveVersionId: registry.versionId,
-    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-  }, refused.execution, APPROVER);
-  t.equal(answer.status, 200, 'an approval the webhook refuses is answered as given');
-  const { approval } = await answer.json() as { approval: { id: string } };
-  await Promise.all(refused.tasks);
-  t.equal(posted.length, 1, 'once');
-
-  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.ok(status.alerts.includes('notification-failing'), 'the status raises it');
-  t.match(status.notifications, {
-    webhook: 'on',
-    failure: { activationId: null, approvalId: approval.id, kind: 'approve', versionId: next, status: 404, reason: 'the webhook answered 404' },
-  }, 'naming the approval, the version it approves, and what the webhook answered');
-
-  answers = async () => new Response('ok');
-  const sent = invocation();
-  t.equal((await post(env, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'read them again', expectedActiveVersionId: registry.versionId,
-    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-  }, sent.execution, APPROVER)).status, 200, 'once the webhook takes messages again');
-  await Promise.all(sent.tasks);
-  const healthy = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.notOk(healthy.alerts.includes('notification-failing'), 'the next approval announced clears the alert');
-  t.equal(healthy.notifications.failure, null, 'and the record');
-
-  t.notOk(lines.some(line => SECRET.test(line)), 'and no line logged names the webhook');
-});
-
 t.test('an approval refused is not announced', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
@@ -815,6 +456,4 @@ t.test('an approval refused is not announced', async t => {
   }
   t.same(all, [], 'and no request leaves the worker');
   t.notOk(lines.includes('error: registry notification failed'), 'nor is any given up');
-  const status = await (await get(env, '/registry/v1/admin/status')).json() as RegistryStatus;
-  t.notOk(status.alerts.includes('notification-failing'), 'nor raised');
 });

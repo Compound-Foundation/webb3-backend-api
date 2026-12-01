@@ -101,10 +101,9 @@ npm run d1:migrate:stage
 npm run d1:migrate:production
 ```
 
-The Comet registry also binds `kv_registry` for its snapshot cache, its last
-check of the chain and the last announcement it gave up, two rate limiters
-for its administrative routes, and an hourly Cron trigger for its resumable
-sync.
+The Comet registry also binds `kv_registry` for its snapshot cache and its
+last check of the chain, two rate limiters for its administrative routes,
+and an hourly Cron trigger for its resumable sync.
 `REGISTRY_ADMIN_AUTH_RATE_LIMITER` counts every request under
 `/registry/v1/admin/` that comes over `https`, or over `http` to a worker
 run on your own machine, before its token is checked, 60 a minute for each
@@ -319,15 +318,16 @@ another rollback, and each is announced. The code holds these rules for
 every move, and migrations `0011` and `0012` hold them in the database too
 from an environment's first approval on.
 
-Every activation and rollback that changes what is served is announced,
-once it has committed, to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
+Every activation and rollback that changes what is served is announced
+once its command has answered — one whose command failed is not, even one
+the database made — to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
 Slack incoming webhook for the team's channel: who switched which version
 on, in place of which, who approved it, which networks and markets that
 added, removed or changed, and last, why ([API.md](./API.md#registry-v1)).
 So is every approval, once it is given. The message is best
 effort, sent once and given up after 5 seconds, and fails no command; the
-audit is the record, and the status raises `notification-failing` when a
-message was given up, until a later one is sent or an admin acknowledges it
+audit is the record, and a message given up is logged as
+`registry notification failed`
 ([Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes)).
 
 ## Bringing a registry up from nothing

@@ -6,18 +6,10 @@ import type { Env } from '../../../entrypoint.js';
 import * as Debug from '../../../lib/debug-log.js';
 import type { ApprovalV1, NetworkV1, RegistryVersionRefV1 } from '../../../lib/model/comet-registry.js';
 import { compareVersions } from '../../../src/registry/changes.js';
-import {
-  FAILURE_KEY,
-  NOTIFICATION_TIMEOUT_MS,
-  RECORD_RETRY_MS,
-  notificationOf,
-  notifyRegistryEvent,
-  readNotificationFailure,
-} from '../../../src/registry/notifications.js';
+import { NOTIFICATION_TIMEOUT_MS, notificationOf, notifyRegistryEvent } from '../../../src/registry/notifications.js';
 import type { NotificationFacts, WebhookBody } from '../../../src/registry/notifications.js';
 import { activateVersion, readVersion } from '../../../src/registry/repository.js';
 
-import { MemoryKv, refusingKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import type { RegistryDatabase } from '../../util/registry-database.js';
 import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
@@ -282,7 +274,7 @@ t.test('with no webhook, or one that is no https URL, nothing is read or sent', 
   for (const value of [ undefined, '', '  ', 'http://hooks.example.test/services/T0/B0/x', 'hooks.example.test/services/T0', 'not a url' ]) {
     // the database is one a Node test cannot reach: any read of it throws, and the notifier would log that
     const env = makeTestEnv(value === undefined ? {} : { COMET_REGISTRY_WEBHOOK_URL: value });
-    await notifyRegistryEvent(env, { activationId: randomUUID() }, {
+    await notifyRegistryEvent(env, { activationId: randomUUID(), versionId: randomUUID() }, {
       debug: logger(env),
       fetch: async url => { asked.push(url); return new Response('ok'); },
     });
@@ -329,17 +321,13 @@ async function moved(t: Test): Promise<{ registry: RegistryDatabase, next: strin
   return { registry, next, activationId: activationId!, approval };
 }
 
-t.test('a move is posted once, as JSON, and a message given up before is forgotten', async t => {
+t.test('a move is posted once, as JSON', async t => {
   const { registry, next, activationId, approval } = await moved(t);
   const lines = capture(t);
   const env   = envOf(registry);
-  await env.kv_registry.put(FAILURE_KEY, JSON.stringify({
-    at: '2026-11-01T00:00:00.000Z', activationId: randomUUID(), kind: 'activate', versionId: randomUUID(),
-    status: 410, reason: 'the webhook answered 410',
-  }));
 
   const posted: Array<{ url: string, init: RequestInit }> = [];
-  await notifyRegistryEvent(env, { activationId }, {
+  await notifyRegistryEvent(env, { activationId, versionId: next }, {
     debug:     logger(env),
     requestId: 'request-1',
     fetch:     async (url, init) => { posted.push({ url, init }); return new Response('ok'); },
@@ -370,7 +358,6 @@ t.test('a move is posted once, as JSON, and a message given up before is forgott
   })), 'and the two versions it names');
   t.same(body.registryEvent.changes, FORWARD, 'with what it changed, read from both versions');
 
-  t.equal(await readNotificationFailure(env.kv_registry), null, 'a message given up before is no longer news');
   t.ok(lines.some(line => line.includes('registryNotification') && line.includes('status: 200') && line.includes('request-1')),
     'the log says it was sent, for the request that made the move');
   t.notOk(lines.some(line => SECRET.test(line)), 'and never where to');
@@ -383,7 +370,7 @@ t.test('an approval is posted from its own audit row, against the version on whe
   const env   = envOf(registry);
 
   const posted: WebhookBody[] = [];
-  await notifyRegistryEvent(env, { approvalId: approval.id }, {
+  await notifyRegistryEvent(env, { approvalId: approval.id, versionId: next }, {
     debug: logger(env),
     fetch: async (_url, init) => { posted.push(JSON.parse(String(init.body))); return new Response('ok'); },
   });
@@ -409,9 +396,8 @@ t.test('an approval is posted from its own audit row, against the version on whe
     debug: logger(env),
     fetch: async () => { throw new Error('nothing is sent for an approval no row records'); },
   });
-  t.match(await readNotificationFailure(env.kv_registry), {
-    activationId: null, approvalId: unknown, kind: null, versionId: registry.versionId, status: null, reason: 'no approval has that id',
-  }, 'one that cannot be read is recorded by its id, under the version its command named');
+  t.ok(lines.some(line => line.includes(`approvalId: '${unknown}'`) && line.includes(`versionId: '${registry.versionId}'`)
+    && line.includes(`reason: 'no approval has that id'`)), 'one no row records is logged by its id, under the version its command named');
   t.notOk(lines.some(line => SECRET.test(line)), 'and no line names the webhook');
 });
 
@@ -427,7 +413,7 @@ function unanswered(_url: string, init: RequestInit): Promise<Response> {
   });
 }
 
-t.test('a webhook that refuses, redirects, fails or does not answer is logged and recorded, never by its URL', async t => {
+t.test('a webhook that refuses, redirects, fails or does not answer is logged, never by its URL', async t => {
   const { registry, next, activationId } = await moved(t);
   const lines = capture(t);
 
@@ -463,13 +449,14 @@ t.test('a webhook that refuses, redirects, fails or does not answer is logged an
     const from = lines.length;
     let asked = 0;
     const counted = (url: string, init: RequestInit) => { asked += 1; return fetch(url, init); };
-    await t.resolves(notifyRegistryEvent(env, { activationId }, { debug: logger(env), fetch: counted, timeoutMs: 20 }), `a webhook that ${name} fails nothing`);
+    await t.resolves(notifyRegistryEvent(env, { activationId, versionId: next }, { debug: logger(env), fetch: counted, timeoutMs: 20 }),
+      `a webhook that ${name} fails nothing`);
     t.equal(asked, 1, 'it is asked once, and never again');
     const logged = lines.slice(from);
     t.ok(logged.includes('error: registry notification failed'), 'it is logged as an error');
-    t.ok(logged.some(line => line.includes(`reason: '${given.reason}'`)), `saying why: ${given.reason}`);
-    t.match(await readNotificationFailure(env.kv_registry), { activationId, kind: 'activate', versionId: next, ...given },
-      'and recorded for the status, naming the move');
+    t.ok(logged.some(line => line.includes(`reason: '${given.reason}'`) && line.includes(`status: ${given.status}`)
+      && line.includes(`activationId: '${activationId}'`) && line.includes(`versionId: '${next}'`) && line.includes(`kind: 'activate'`)),
+      `naming the move, its version and what the webhook answered: ${given.reason}`);
   }
   /*
    * A webhook no test hurries has NOTIFICATION_TIMEOUT_MS, 5 seconds, to
@@ -481,11 +468,11 @@ t.test('a webhook that refuses, redirects, fails or does not answer is logged an
   AbortSignal.timeout = (ms: number) => { deadlines.push(ms); return timeout.call(AbortSignal, 20); };
   t.teardown(() => { AbortSignal.timeout = timeout; });
   const unhurried = envOf(registry);
-  await notifyRegistryEvent(unhurried, { activationId }, { debug: logger(unhurried), fetch: unanswered });
+  await notifyRegistryEvent(unhurried, { activationId, versionId: next }, { debug: logger(unhurried), fetch: unanswered });
   AbortSignal.timeout = timeout;
   t.same(deadlines, [ NOTIFICATION_TIMEOUT_MS ], 'a webhook no test hurries is given the default deadline');
   t.equal(NOTIFICATION_TIMEOUT_MS, 5_000, 'of 5 seconds');
-  t.match(await readNotificationFailure(unhurried.kv_registry), { activationId, status: null, reason: 'did not answer within 5 seconds' },
+  t.ok(lines.some(line => line.includes(`reason: 'did not answer within 5 seconds'`)),
     'and a message it does not answer within them is given up, as the runbook says');
   t.ok(lines.some(line => line.includes(`errorName: 'TypeError'`)), 'a request that failed names its error');
   t.notOk(lines.some(line => SECRET.test(line)), 'and no line names the webhook, in either spelling, nor its path');
@@ -514,16 +501,16 @@ t.test('a webhook that redirects is not followed, and its message is given up', 
       : runtime(elsewhere, init);
   };
 
-  await notifyRegistryEvent(env, { activationId }, { debug: logger(env), fetch: runtime });
+  await notifyRegistryEvent(env, { activationId, versionId: next }, { debug: logger(env), fetch: runtime });
   t.same(reached, [ PARSED ], 'the address the redirect names is sent nothing');
-  t.match(await readNotificationFailure(env.kv_registry), {
-    activationId, kind: 'activate', versionId: next, status: 307, reason: 'the webhook answered 307',
-  }, 'and the message is given up, as a refusal is');
+  t.ok(lines.includes('error: registry notification failed')
+    && lines.some(line => line.includes('status: 307') && line.includes(`reason: 'the webhook answered 307'`)),
+    'and the message is given up, as a refusal is');
   t.notOk(lines.some(line => line.includes('registryNotification')), 'never logged as sent');
   t.notOk(lines.some(line => SECRET.test(line)), 'and no line names the webhook');
 });
 
-t.test('a move no audit row records is not announced, and is recorded by its id', async t => {
+t.test('a move no audit row records is not announced, and is logged by its id', async t => {
   const { registry } = await moved(t);
   const lines = capture(t);
   const env   = envOf(registry);
@@ -537,9 +524,8 @@ t.test('a move no audit row records is not announced, and is recorded by its id'
   });
   t.same(asked, [], 'nothing is sent for a move no audit row records');
   t.ok(lines.includes('error: registry notification failed'), 'which is logged');
-  t.match(await readNotificationFailure(env.kv_registry), {
-    activationId: unknown, kind: null, versionId: registry.versionId, status: null, reason: 'no move has that id',
-  }, 'and recorded, under the version its command named');
+  t.ok(lines.some(line => line.includes(`activationId: '${unknown}'`) && line.includes(`versionId: '${registry.versionId}'`)
+    && line.includes(`reason: 'no move has that id'`)), 'by its id, under the version its command named');
 });
 
 t.test('a move whose changes cannot be read is announced without them', async t => {
@@ -558,7 +544,7 @@ t.test('a move whose changes cannot be read is announced without them', async t 
   const env = envOf(registry, { APP_DB: db });
 
   const posted: WebhookBody[] = [];
-  await notifyRegistryEvent(env, { activationId }, {
+  await notifyRegistryEvent(env, { activationId, versionId: registry.versionId }, {
     debug: logger(env),
     fetch: async (_url, init) => { posted.push(JSON.parse(String(init.body))); return new Response('ok'); },
   });
@@ -568,155 +554,43 @@ t.test('a move whose changes cannot be read is announced without them', async t 
   t.ok(lines.includes('warn: registry notification without changes'), 'and the log warns of');
 });
 
-t.test('a namespace that does not take the record fails nothing', async t => {
-  const { registry, activationId } = await moved(t);
-  const lines  = capture(t);
-  const writes: string[] = [];
-  const env    = envOf(registry, { kv_registry: refusingKv(MemoryKv({}), method => { writes.push(method); return true; }) });
-  const waited: number[] = [];
-  const sleep  = async (ms: number) => { waited.push(ms); };
-
-  await t.resolves(notifyRegistryEvent(env, { activationId }, {
-    debug: logger(env),
-    fetch: async () => new Response('', { status: 500 }),
-    sleep,
-  }), 'the notifier resolves');
-  t.ok(lines.includes('error: registry notification failed'), 'the message given up is logged');
-  t.same(writes, [ 'put', 'put' ], 'its record is written once more, after a refusal');
-  t.same(waited, [ RECORD_RETRY_MS ], 'once');
-  t.ok(RECORD_RETRY_MS > 1_000, 'which waits past KV\'s second');
-  t.ok(lines.includes('warn: registry notification failure not recorded'), 'and the record it could not keep is a warning');
-
-  await t.resolves(notifyRegistryEvent(env, { activationId }, {
-    debug: logger(env),
-    fetch: async () => new Response('ok'),
-    sleep,
-  }), 'and so it does once the webhook takes it');
-  t.same(writes, [ 'put', 'put', 'delete' ], 'whose delete is made once, never again');
-  t.ok(lines.includes('warn: registry notification failure not cleared'), 'with the record it could not clear a warning');
-});
-
 /*
- * KV as it takes writes to one key: one a second, and a write within a second
- * of the last one it took refused with 429. Its clock is the test's, which
- * the notifier's wait before writing once more moves on.
+ * The database fails the read of the audit row, right after the write: the
+ * message is not sent, and the log names the move by its id, under the
+ * version its command named, and why.
  */
-function oneWriteASecond(): { kv: KVNamespace, clock: { now: number }, sleep: (ms: number) => Promise<void> } {
-  const clock = { now: 0 };
-  let last: number | undefined;
-  const kv = refusingKv(MemoryKv({}), (method, [ name ]) => {
-    if ((method !== 'put' && method !== 'delete') || name !== FAILURE_KEY) {
-      return false;
-    }
-    if (last !== undefined && clock.now - last < 1_000) {
-      return `KV ${method.toUpperCase()} failed: 429 Too Many Requests`;
-    }
-    last = clock.now;
-    return false;
-  });
-  return { kv, clock, sleep: async ms => { clock.now += ms; } };
-}
-
-t.test('of two messages given up within a second, the record names the later', async t => {
-  const { registry, next, activationId, approval } = await moved(t);
+t.test('a move whose audit row cannot be read is not announced, and is logged by its id', async t => {
+  const { registry, next, activationId } = await moved(t);
   const lines = capture(t);
-  const { kv, clock, sleep } = oneWriteASecond();
-  const env     = envOf(registry, { kv_registry: kv });
-  const refused = async () => new Response('', { status: 410 });
-
-  await notifyRegistryEvent(env, { approvalId: approval.id }, { debug: logger(env), fetch: refused, sleep });
-  clock.now += 500;
-  await notifyRegistryEvent(env, { activationId }, { debug: logger(env), fetch: refused, sleep });
-
-  t.match(await readNotificationFailure(env.kv_registry), {
-    activationId, approvalId: null, kind: 'activate', versionId: next, status: 410,
-  }, 'KV refused the activation\'s record within its second, and took it once more after');
-  t.equal(lines.filter(line => line === 'error: registry notification failed').length, 2, 'the log names both messages');
-  t.notOk(lines.includes('warn: registry notification failure not recorded'), 'and no record was lost');
-});
-
-t.test('a message given up within a second of one sent is recorded all the same', async t => {
-  const { registry, next, activationId, approval } = await moved(t);
-  const lines = capture(t);
-  const { kv, clock, sleep } = oneWriteASecond();
-  const env = envOf(registry, { kv_registry: kv });
-
-  await notifyRegistryEvent(env, { approvalId: approval.id }, { debug: logger(env), fetch: async () => new Response('ok'), sleep });
-  clock.now += 300;
-  await notifyRegistryEvent(env, { activationId }, { debug: logger(env), fetch: async () => new Response('', { status: 410 }), sleep });
-
-  t.match(await readNotificationFailure(env.kv_registry), { activationId, kind: 'activate', versionId: next, status: 410 },
-    'the sent message deleted the record within that second, and the one given up writes it past it');
-  t.notOk(lines.includes('warn: registry notification failure not recorded'), 'with nothing lost');
-});
-
-/*
- * A delete KV refuses is not made again. Made a second later, it could land
- * after the record of a message given up meanwhile, and clear it: the status
- * would show no failure while the last message was given up, and nothing
- * would be logged. A delete refused leaves the record, and the alert, until a
- * later message is sent.
- */
-t.test('a delete KV refused is not made again, so it clears no message given up after it', async t => {
-  const { registry, activationId, approval } = await moved(t);
-  const lines = capture(t);
-  const { kv, clock, sleep } = oneWriteASecond();
-  const deletes: number[] = [];
-  const env = envOf(registry, {
-    kv_registry: refusingKv(kv, method => { if (method === 'delete') { deletes.push(clock.now); } return false; }),
-  });
-
-  // at 0 s the approval's message is given up, and its record taken
-  await notifyRegistryEvent(env, { approvalId: approval.id }, { debug: logger(env), fetch: async () => new Response('', { status: 500 }), sleep });
-  // at 0.95 s the activation's is sent, and KV refuses its delete; a wait before a second one is held here
-  clock.now = 950;
-  let release!: () => void;
-  const released = new Promise<void>(resolve => { release = resolve; });
-  // the poll ends on the delete, or on what a regression does in its place: a wait to write once more, or nothing
-  let waiting = false;
-  let settled = false;
-  const sent = notifyRegistryEvent(env, { activationId }, {
-    debug: logger(env),
-    fetch: async () => new Response('ok'),
-    sleep: async ms => { waiting = true; await released; clock.now += ms; },
-  }).finally(() => { settled = true; });
-  while (deletes.length === 0 && !waiting && !settled) {
-    await new Promise(resolve => setImmediate(resolve));
-  }
-  // at 1 s the approval's message is given up again, and its record taken
-  clock.now = 1_000;
-  await notifyRegistryEvent(env, { approvalId: approval.id }, { debug: logger(env), fetch: async () => new Response('', { status: 410 }), sleep });
-  release();
-  await sent;
-
-  t.same(deletes, [ 950 ], 'the delete is made once');
-  t.match(await readNotificationFailure(env.kv_registry), { approvalId: approval.id, status: 410 },
-    'and the record names the message given up last');
-  t.ok(lines.includes('warn: registry notification failure not cleared'), 'while the log says the delete was refused');
-});
-
-// the wait the worker itself takes, on the machine's clock
-t.test('a record KV refused is written once more a second or more after, by the clock', async t => {
-  const { registry, activationId } = await moved(t);
-  capture(t);
-  const puts: number[] = [];
-  const env = envOf(registry, {
-    kv_registry: refusingKv(MemoryKv({}), method => {
-      if (method !== 'put') {
-        return false;
+  const db = new Proxy(registry.db, {
+    get(target, property, receiver) {
+      if (property === 'prepare') {
+        return (sql: string) => {
+          if (/FROM registry_activations AS activation/.test(sql)) {
+            throw new Error('D1_ERROR: Network connection lost.');
+          }
+          return target.prepare(sql);
+        };
       }
-      puts.push(performance.now());
-      return puts.length === 1;
-    }),
-  });
+      const value = Reflect.get(target, property, receiver);
+      return typeof(value) === 'function' ? (value as () => unknown).bind(target) : value;
+    },
+  }) as D1Database;
+  const env   = envOf(registry, { APP_DB: db });
+  const asked: string[] = [];
 
-  await notifyRegistryEvent(env, { activationId }, { debug: logger(env), fetch: async () => new Response('', { status: 500 }) });
-  t.equal(puts.length, 2, 'refused once, it is written once more');
-  t.ok(puts[1]! - puts[0]! >= 1_000, 'a second or more after the refusal');
-  t.match(await readNotificationFailure(env.kv_registry), { activationId, status: 500 }, 'and kept');
+  await t.resolves(notifyRegistryEvent(env, { activationId, versionId: next }, {
+    debug: logger(env),
+    fetch: async url => { asked.push(url); return new Response('ok'); },
+  }), 'fails nothing');
+  t.same(asked, [], 'nothing is sent');
+  t.ok(lines.includes('error: registry notification failed'), 'it is logged as an error');
+  t.ok(lines.some(line => line.includes(`activationId: '${activationId}'`) && line.includes(`versionId: '${next}'`)
+    && line.includes(`reason: 'the move could not be read'`)), 'by its id, under the version its command named, saying why');
+  t.notOk(lines.some(line => SECRET.test(line)), 'and no line names the webhook');
 });
 
-t.test('a fault of the notifier\'s own is logged and recorded as an unexpected error, with the version its command named', async t => {
+t.test('a fault of the notifier\'s own is logged as an unexpected error, with the version its command named', async t => {
   const { registry, activationId } = await moved(t);
   const lines = capture(t);
   const env   = envOf(registry);
@@ -727,17 +601,6 @@ t.test('a fault of the notifier\'s own is logged and recorded as an unexpected e
     fetch: async () => ({ body: null, status: 200, get ok(): boolean { throw new Error('a fault'); } }) as unknown as Response,
   }), 'fails nothing');
   t.ok(lines.includes('error: registry notification failed unexpectedly'), 'logged as a fault');
-  t.match(await readNotificationFailure(env.kv_registry), {
-    activationId, kind: null, versionId: registry.versionId, status: null, reason: 'an unexpected error',
-  }, 'and recorded');
-});
-
-t.test('a record of some other shape is no record', async t => {
-  const env = makeTestEnv({});
-  await env.kv_registry.put(FAILURE_KEY, JSON.stringify({ at: 7 }));
-  t.equal(await readNotificationFailure(env.kv_registry), null);
-  await env.kv_registry.put(FAILURE_KEY, JSON.stringify('given up'));
-  t.equal(await readNotificationFailure(env.kv_registry), null);
-  await env.kv_registry.put(FAILURE_KEY, JSON.stringify({ at: '2026-11-01T00:00:00.000Z', reason: 'the webhook answered 410' }));
-  t.equal(await readNotificationFailure(env.kv_registry), null, 'nor is one that names neither a move nor an approval');
+  t.ok(lines.some(line => line.includes(`activationId: '${activationId}'`) && line.includes(`versionId: '${registry.versionId}'`)),
+    'by its id, under the version its command named');
 });

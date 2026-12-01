@@ -64,29 +64,6 @@ function isRegistryError(error: unknown): error is RegistryError {
 }
 
 /*
- * A move or an approval whose write was sent and failed without the database
- * saying whether it committed, as when D1 loses its answer. It may have been
- * made, so it is answered as the failure underneath (`cause`) is, naming the
- * id the write was made under: the version's detail lists that id if it was
- * made, and whoever sent the command looks there before sending it again,
- * since a move sent again once another has switched its target off is a move
- * of its own.
- */
-class UnconfirmedWrite extends Error {
-  readonly written: { activationId: string } | { approvalId: string };
-
-  constructor(written: { activationId: string } | { approvalId: string }, cause: unknown) {
-    super(`the write of ${'activationId' in written ? `activation ${written.activationId}` : `approval ${written.approvalId}`} was not confirmed`, { cause });
-    this.name    = 'UnconfirmedWrite';
-    this.written = written;
-  }
-}
-
-function isUnconfirmedWrite(error: unknown): error is UnconfirmedWrite {
-  return error instanceof UnconfirmedWrite;
-}
-
-/*
  * Whether a failure is about the way the work was carried out rather than
  * about the thing being worked on.
  *
@@ -129,4 +106,4 @@ function isTransportFailure(error: unknown): boolean {
 }
 
 export type { RegistryErrorCode };
-export { RegistryError, UnconfirmedWrite, isRegistryError, isTransportFailure, isUnconfirmedWrite };
+export { RegistryError, isRegistryError, isTransportFailure };
