@@ -63,9 +63,12 @@ const PARALLEL_BATCH_SIZE = 10;
  * whatever the budget, and more only while it has loaded fewer than this. A
  * stream is read on toward its next item however long it has been quiet, so
  * a quiet history costs ranges, not items, and this is what bounds them. A
- * range costs at most one KV read, two calls to the node and one KV write, so
- * a page stays inside the KV operations an invocation may make, with its
- * enrichment beside it (README, "Workers Plan"). It also covers every stream
+ * range costs at most one KV read and one KV write, so a page stays inside
+ * the KV operations an invocation may make, with its enrichment beside it,
+ * and two calls to the node, but for a call the node provider proxy answers
+ * with `response too large`: that one is read again in halves, at most
+ * 1 + 2 × 32 calls in its place (ethGetLogs, MAX_REFUSALS), which this budget
+ * does not count (README, "Workers Plan"). It also covers every stream
  * served in November 2026 read back to its first block, about 130 to 145
  * ranges, which grow by about 60 a year: until about the end of 2027, the
  * first page of an account without history is done. An environment may lower

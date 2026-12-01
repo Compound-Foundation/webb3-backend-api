@@ -5,6 +5,7 @@ import { defaultAbiCoder } from '@ethersproject/abi';
 import C3Api, { Env } from '../../../entrypoint.js';
 
 import * as Eth from '../../../lib/eth-constants.js';
+import * as jsonRpc from '../../../lib/json-rpc.js';
 import * as cometModel from '../../../lib/model/comet.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 
@@ -72,8 +73,10 @@ type Item = { network: Network, block: number, n?: number, from?: string, logs?:
 type History = {
   latest: Partial<Record<Network, number>>,
   items:  Item[],
-  // the most logs the node answers at once; more and it refuses the call, as a provider does and as the proxy masks it
+  // the most logs the node answers at once; more and it refuses the call, as a provider does and as the proxy reports it
   cap?:   number,
+  // what the node refuses such a call with: the proxy's RESPONSE_TOO_LARGE, unless named
+  refusal?: jsonRpc.Error,
   // what the node was asked, by the page that asked it
   asked:  Map<number, Array<{ network: Network, method: string, fromBlock?: number, toBlock?: number }>>,
 };
@@ -156,7 +159,7 @@ function answer(history: History, network: Network, { method, params }: Call): o
           && topics.every((condition, index) => matches(condition, log.topics[index]))
         );
       return history.cap !== undefined && logs.length > history.cap
-        ? { error: { code: -32000, message: 'upstream error' } }
+        ? { error: history.refusal ?? jsonRpc.RESPONSE_TOO_LARGE }
         : { result: logs };
     }
     // getAllProxies: the account has no DeFi Saver proxy
@@ -281,7 +284,7 @@ t.test('a history older than ten ranges of 50,000 blocks is answered, and done o
 /*
  * A very active account: forty Base items in the newest range, where the node
  * answers at most six logs at once and refuses a call for more, as providers
- * refuse a range too full for one answer and as the proxy masks it. Every
+ * refuse a range too full for one answer and as the proxy reports it. Every
  * call for a whole range of ten million blocks is refused. Before, the page
  * failed with 503 UPSTREAM_UNAVAILABLE, whatever its filter.
  */
@@ -295,6 +298,24 @@ t.test('a very active account, whose ranges hold more logs than the node answers
   t.equal(pages[pages.length - 1]!.done, true, 'the last one done');
   const based = rangesAsked(asked, 1, 'base-mainnet');
   t.ok(based.some(([ from, to ]) => to - from + 1 <= 9_000_000 / 8), 'Base was read in parts of its newest range', { ranges: based.length });
+});
+
+/*
+ * The same account, from a node that fails a call for more than six logs with
+ * another error: the proxy's mask of a rate limit, or of a provider that
+ * failed the call. Such an error says nothing of the range, so the range is
+ * not read in parts, and the page fails as it did before.
+ */
+t.test('a range the node fails with another error is not read in parts, and fails the page', async t => {
+  const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
+  const items: Item[] = Array.from({ length: 40 }, (_, index) => ({ network: 'base-mainnet' as const, block: latest - 100_000 * (index + 1) }));
+  const refusal = { code: -32000, message: 'upstream error' };
+  const { pages, asked } = await walk(t, 'masked', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items, cap: 6, refusal }, 'limit=50');
+
+  t.same(pages.map(page => page.status), [ 503 ], 'the first page fails');
+  t.match(pages[0]!.items[0], /"code":"UPSTREAM_UNAVAILABLE"/, 'as a node that did not serve it');
+  const based = rangesAsked(asked, 1, 'base-mainnet');
+  t.ok(based.length > 0 && based.every(([ from, to ]) => to - from + 1 >= 9_000_000), 'and Base was read in whole ranges only', { ranges: based });
 });
 
 /*

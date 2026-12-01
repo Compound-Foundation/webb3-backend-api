@@ -205,12 +205,21 @@ across its markets, whether KV holds them or not.
 `TRANSACTION_HISTORY_RANGES_PER_PAGE` lowers that for one Worker, but a page
 reads one range of each group of markets it reads whatever it is set to:
 markets that share a rewards contract are read together. A range
-costs at most one KV read, two calls to the proxy and one KV write. An item
-the page enriches costs at most a KV read and a KV write, a call for its
-block, and two calls for each supply, withdrawal or absorbed debt in it. A
-page enriches at most 51 items, with up to ten more in flight for each
-rewards contract it reads, so it makes at most about 650 KV operations, and
-its calls keep it far inside 10,000 subrequests. Cloudflare's KV limits page
+costs at most one KV read, two calls to the proxy and one KV write. A call
+the proxy answers with `response too large`, because the range holds more
+of the account's logs than a provider answers at once, is read again in
+halves: at most 1 + 2 × 32 calls in its place, which only a very active
+account's ranges cost. The logs of its halves are held until the range's
+items are built, about 700 bytes a log, so such a range also takes tens of
+MB of the 128 MB an isolate has, and a page reads up to ten ranges of a
+stream at once: the busiest accounts can exceed it, and Cloudflare then
+ends the request rather than the API answering it. An item the page
+enriches costs at most a KV read and a KV write, a call for its block, and
+two calls for each supply, withdrawal or absorbed debt in it. A page
+enriches at most 51 items, with up to ten more in flight for each rewards
+contract it reads, so it makes at most about 650 KV operations, and its
+calls, but for ranges read in halves, keep it far inside 10,000
+subrequests. Cloudflare's KV limits page
 allows an invocation, on either plan, "up to 1,000 operations to external
 services (for example, 500 Workers KV reads and 500 R2 reads)", fewer than
 the 10,000 subrequests its Workers limits page gives the Paid plan; the
@@ -656,8 +665,9 @@ NOTE that the node endpoint for the network _must_ support all of the
 `lib/computations/evm`. For example, `lib/computations/evm/eth-call.ts`
 requires `eth_call` support; `lib/computations/evm/eth-get-logs.ts`
 requires `eth_getLogs` support, with block ranges of any size; a range
-the node refuses, as providers refuse one whose logs do not fit a single
-answer, is read again in halves; and so on.
+whose logs do not fit a single answer, which the node provider proxy
+answers with `response too large` when a provider refuses it so, is read
+again in halves; and so on.
 
 1. Adding a network description
 

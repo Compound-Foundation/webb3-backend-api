@@ -122,6 +122,8 @@ function makeTestEnv({ storage }: {
       retryWithActiveFallback: false,
       // do not retry only failed RPCs from a batch on behalf of the test
       retryIndividualFailedRpcs: false,
+      // answer logs too many for one answer as any other error
+      reportResponseTooLarge: false,
     },
   };
 }
@@ -747,6 +749,140 @@ test('a failed rpc is still answered when no provider can retry it', async () =>
     jsonrpc: '2.0',
     error: { code: -32000, message: 'upstream error' },
   }));
+});
+
+/*
+ * An eth_getLogs as c3-api asks it, a batch of one call, which the proxy sends
+ * upstream as the call alone (`body`), and the answer upstream gives it: the
+ * error a provider refuses the range with. c3-api reads the reply as a batch,
+ * and refuses one that does not hold exactly one answer.
+ */
+function refusedLogs(network: string, error: jsonRpc.Error) {
+  const endpoint = `http://node-provider.test.local/${network}`;
+  const call: jsonRpc.Call = {
+    method: 'eth_getLogs',
+    params: [{
+      address:   [ '0xc3d688b66703497daa19211eedff47f25384cdc3' ],
+      topics:    [ '0xfa56f7b24f17183d81894d3ac2ee654e3c26388d17a28dbd9549b8114304e1f4' ],
+      fromBlock: '0xe9f082',
+      toBlock:   '0xedd8ae',
+    }],
+  };
+  return {
+    request:  jsonRpc.preparePostBatch({ calls: [ call ], endpoint }),
+    body:     { type: 'json', value: { id: 0, jsonrpc: '2.0', ...call } } as const,
+    response: { id: 0, jsonrpc: '2.0', error } as jsonRpc.Response,
+  };
+}
+
+// as Alchemy refuses an eth_getLogs whose logs do not fit one answer
+const ALCHEMY_TOO_LARGE = {
+  code:    -32602,
+  message: 'Log response size exceeded. You can make eth_getLogs requests with up to a 2K block range and no limit on the response size, or you can request any block range with a cap of 10K logs in the response.',
+};
+
+// as Infura refuses one
+const INFURA_TOO_LARGE = { code: -32005, message: 'query returned more than 10000 results' };
+
+const MASKED = { code: -32000, message: 'upstream error' };
+
+// production-v3-api's settings, which c3-api's proxy runs with
+function v3ApiSettings(env: Env): Env['settings'] {
+  return { ...env.settings, retryIndividualFailedRpcs: true, reportResponseTooLarge: true };
+}
+
+test('a provider refusing logs too many for one answer is answered as such, and not retried', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const { request, body, response: refused } = refusedLogs('ethereum-mainnet', ALCHEMY_TOO_LARGE);
+  const endpoints = providers.instantiate(env);
+  // one upstream call: the fallback provider is not asked
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
+});
+
+test('a refusal worded as Infura words it is answered so too, where no provider could retry it', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  // base has a single provider
+  const { request, body, response: refused } = refusedLogs('base-mainnet', INFURA_TOO_LARGE);
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['base-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
+});
+
+test('with retries off, as the local default runs, a refusal is answered as such once', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...env.settings, reportResponseTooLarge: true };
+  const { request, body, response: refused } = refusedLogs('ethereum-mainnet', ALCHEMY_TOO_LARGE);
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
+});
+
+test('the fallback provider refusing logs too many for one answer is answered as such', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const { request, body, response: failed } = refusedLogs('ethereum-mainnet', { code: -32000, message: 'header not found' });
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+  fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify({ ...failed, error: INFURA_TOO_LARGE }));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...failed, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
+});
+
+// a rate limit, as Alchemy words it, and as Infura does with the code the proxy's own error has
+for (const rateLimited of [
+  { code: 429,    message: 'Your app has exceeded its compute units per second capacity.' },
+  { code: -32005, message: 'daily request count exceeded, request rate limited' },
+]) {
+  test(`any other error of an eth_getLogs is retried and masked as before (${rateLimited.code})`, async () => {
+    const env = makeTestEnv({});
+    env.settings = v3ApiSettings(env);
+    const { request, body, response: failed } = refusedLogs('ethereum-mainnet', rateLimited);
+    const endpoints = providers.instantiate(env);
+    fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+    fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+    const response = await Api.fetch(request, env);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), JSON.stringify([ { ...failed, error: MASKED } ]));
+  });
+}
+
+test('without reportResponseTooLarge, a refusal of logs too many for one answer is retried and masked', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...env.settings, retryIndividualFailedRpcs: true };
+  const { request, body, response: refused } = refusedLogs('ethereum-mainnet', ALCHEMY_TOO_LARGE);
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: MASKED } ]));
+});
+
+/*
+ * An error answered with an id that names no call, as JSON-RPC allows when a
+ * server cannot read the id, refuses nothing the proxy knows of: with the
+ * local default's settings it is passed through as it was before the setting.
+ */
+test('an error whose id names no call is passed through, whatever reportResponseTooLarge says', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...env.settings, maskUpstreamErrors: false, reportResponseTooLarge: true };
+  const { request, body } = refusedLogs('ethereum-mainnet', ALCHEMY_TOO_LARGE);
+  const unnamed = { jsonrpc: '2.0', id: null, error: { code: 429, message: 'Your app has exceeded its compute units per second capacity.' } };
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(unnamed));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ unnamed ]));
 });
 
 // fallback tests
