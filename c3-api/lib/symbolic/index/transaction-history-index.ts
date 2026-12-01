@@ -30,8 +30,8 @@ function firstBlockOf({ marketContracts, rewardsContract }: {
  * The blocks one range of a network's history spans: about three to four
  * weeks, or more where a network had a larger range already. The size sets
  * what reading a history costs: a page reads a bounded number of ranges, the
- * newest range is read from the node again on every page, since it is never
- * cached, and a node refuses a range that holds too many logs.
+ * newest range is read from the node again on every first page, which does
+ * not cache it, and a node refuses a range that holds too many logs.
  *
  * The sizes are written out, not computed from block times: the ranges are a
  * grid that cached ranges and cursors are kept against, while block times
@@ -72,18 +72,45 @@ function strideOf(network: KnownNetwork.Name): number {
   return STRIDES[network];
 }
 
+/*
+ * The blocks a range of a network's history spans at a level: its stride at
+ * level 0, and a tenth of it at each level below, so every range end of a
+ * level is a range end of the levels below it too, and ten ranges of a level
+ * span one range of the level above. A range the node refuses because its
+ * logs do not fit one answer, or whose answer is longer than its reader
+ * takes, is read again as the ten of the level below (the transaction
+ * history's reader). A provider answers a range of up to 2,000 blocks
+ * whatever it holds (Alchemy), so the finest level a network has is the first
+ * whose ranges are no longer than that: one refused there fails the page.
+ */
+const UNCAPPED_BLOCKS = 2_000;
+
+function strideAt(network: KnownNetwork.Name, level: number): number {
+  return strideOf(network) / 10 ** level;
+}
+
+function finestLevelOf(network: KnownNetwork.Name): number {
+  let level = 0;
+  while (strideAt(network, level) > UNCAPPED_BLOCKS && Number.isInteger(strideAt(network, level + 1))) {
+    level += 1;
+  }
+  return level;
+}
+
 type TransactionHistoryContext = {
   accountAddress: Eth.Address,
   network: KnownNetwork.Name,
   blockNumber: Eth.BlockNumber,
   marketContracts: Eth.Contract[],
   rewardsContract: Eth.Contract,
+  // the blocks the range spans, when it is a finer one (strideAt): the network's stride otherwise
+  stride?: number | undefined,
 };
 
 // Index helper for getting transaction history
 const TransactionHistoryIndex = Index.BlockNumberRange<TransactionHistoryContext>({
   start: firstBlockOf,
-  stride: ({ network }) => strideOf(network),
+  stride: ({ network, stride }) => stride ?? strideOf(network),
 });
 
 /*
@@ -110,4 +137,72 @@ function rangeStartOf(context: TransactionHistoryContext): Eth.BlockNumber {
   return below === null ? firstBlockOf(context) : below + 1;
 }
 
-export { TransactionHistoryIndex, firstBlockOf, precedingRangeEnd, rangeStartOf, strideOf };
+/*
+ * Whether a block ends a range at a level, as counted from the first block:
+ * a reader of finer ranges goes back to the level above at such a block.
+ */
+function endsRangeAt(context: Omit<TransactionHistoryContext, 'stride'>, level: number): boolean {
+  return TransactionHistoryIndex.includes({ ...context, stride: strideAt(context.network, level) });
+}
+
+/*
+ * A place in a stream's history, read from the newest range down: the range
+ * to read next, by the block it ends at and its level (strideAt).
+ */
+type RangePosition = { blockNumber: Eth.BlockNumber, level: number };
+
+/*
+ * The range read after the one at a position: the range below it at the
+ * same level, and at the level above once that range ends a range of the
+ * level above, since the finer ranges a range was read as end where it
+ * starts; null once the range at the position starts at the first block.
+ */
+function precedingPosition(
+  context: Omit<TransactionHistoryContext, 'blockNumber' | 'stride'>,
+  { blockNumber, level }: RangePosition,
+): RangePosition | null {
+  const below = precedingRangeEnd({ ...context, blockNumber, stride: strideAt(context.network, level) });
+  if (below === null) {
+    return null;
+  }
+  let above = level;
+  while (above > 0 && endsRangeAt({ ...context, blockNumber: below }, above - 1)) {
+    above -= 1;
+  }
+  return { blockNumber: below, level: above };
+}
+
+/*
+ * The level a refused range is read at next, from the same block: the first
+ * level below it whose range there starts later, and so spans fewer blocks.
+ * A range younger than the finer stride spans the same blocks at the level
+ * below, which would be refused the same way, and is skipped. Null when no
+ * level down to the finest spans fewer blocks.
+ */
+function refinedLevel(
+  context: Omit<TransactionHistoryContext, 'blockNumber' | 'stride'>,
+  { blockNumber, level }: RangePosition,
+): number | null {
+  const start = rangeStartOf({ ...context, blockNumber, stride: strideAt(context.network, level) });
+  for (let finer = level + 1; finer <= finestLevelOf(context.network); finer += 1) {
+    if (rangeStartOf({ ...context, blockNumber, stride: strideAt(context.network, finer) }) > start) {
+      return finer;
+    }
+  }
+  return null;
+}
+
+export type { RangePosition };
+
+export {
+  TransactionHistoryIndex,
+  endsRangeAt,
+  finestLevelOf,
+  firstBlockOf,
+  precedingPosition,
+  precedingRangeEnd,
+  rangeStartOf,
+  refinedLevel,
+  strideAt,
+  strideOf,
+};

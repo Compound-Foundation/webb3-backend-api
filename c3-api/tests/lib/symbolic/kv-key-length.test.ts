@@ -179,8 +179,8 @@ for (const [ markets, proxies, what ] of [
       return evaluate(pull1({ rawTransactionHistoryItems: context }));
     };
 
-    t.same(await read(), [], 'the window is computed');
-    t.same(await read(), [], 'and read again');
+    t.same(await read(), { items: [], logs: 0 }, 'the window is computed');
+    t.same(await read(), { items: [], logs: 0 }, 'and read again');
     t.equal(node.asked(), 2, 'by its two reads of logs, once: the second time it is read from KV');
 
     const stored = (await kv.list()).keys.map(key => key.name);

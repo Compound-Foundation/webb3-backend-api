@@ -272,6 +272,44 @@ t.test('an answer that breaks off is a request the node did not serve', async t 
 });
 
 /*
+ * A reader that takes at most `maxBytes` of an answer stops there: a longer
+ * answer fails as BodyTooLarge, a request the node did not serve in a size
+ * the reader holds, and the rest of it is cancelled, unread. An answer within
+ * the limit is the answer, read across its chunks.
+ */
+t.test('an answer longer than maxBytes fails as BodyTooLarge, and the rest is not read', async t => {
+  const endpoint = 'https://node-provider.test.local/base-mainnet/node-proxy-key';
+  const call: JsonRpc.Call = { method: 'eth_getLogs', params: [ {} ] };
+  const hashes = Array.from({ length: 1_000 }, (_, index) => `0x${index.toString(16).padStart(64, '0')}`);
+  const bytes  = new TextEncoder().encode(JSON.stringify([ { jsonrpc: '2.0', id: 0, result: hashes } ]));
+  for (const maxBytes of [ bytes.length, 2_000 ]) {
+    let pulled = 0;
+    let cancelled = false;
+    const chunked = JsonRpc.configure({
+      fetch: async () => new Response(new ReadableStream({
+        pull(controller) {
+          if (pulled >= bytes.length) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(bytes.slice(pulled, pulled + 1_000));
+          pulled += 1_000;
+        },
+        cancel() { cancelled = true; },
+      })),
+    });
+    const outcome = await chunked.postBatch({ endpoint, calls: [ call ], maxBytes }).then(answer => answer, (error: unknown) => error);
+    if (maxBytes === bytes.length) {
+      t.same((outcome as JsonRpc.Response[]).map(response => response.result), [ hashes ], `an answer of ${maxBytes} bytes, its limit, is read whole across its chunks`);
+    } else {
+      t.ok(JsonRpc.isBodyTooLarge(outcome), `a longer one fails as BodyTooLarge (${bytes.length} bytes, ${maxBytes} taken)`);
+      t.ok(JsonRpc.isNotServed(outcome), 'which is a request the node did not serve, for a caller that reads no smaller parts');
+      t.ok(cancelled && pulled <= maxBytes + 2_000, 'and the rest of it is cancelled, unread', { pulled });
+    }
+  }
+});
+
+/*
  * An error status is the node's answer only with a JSON-RPC body. JSON of
  * another kind — an error object of the server's own, or one JSON-RPC error
  * for a whole batch — answers none of the calls, so the request was not
