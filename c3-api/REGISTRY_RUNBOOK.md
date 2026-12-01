@@ -13,51 +13,221 @@ and every route in [API.md](./API.md#registry-v1).
 The registry is the list of markets the API serves under `/registry/v1` —
 their addresses, tokens, prices, names, and which features each one has. A
 new list is never edited in place. It is built as a **draft** (a "candidate
-version"), checked, and only then **switched on** ("activated"). Until the
-switch, users see no change at all, and after it, one command switches back.
+version"), checked, **approved** by one person, and only then **switched on**
+("activated") by another. Until the switch, users see no change at all.
+After it, one command switches back to the version it replaced, when that
+one is older; any other way back is another switch, approved like the
+first.
 
 ## Before you start
 
+The commands are for a POSIX shell, zsh or bash, on macOS or Linux; on
+Windows, run them in WSL. Everything here works on one environment at a
+time, which you choose once, before anything else: set `ENVIRONMENT` to the
+environment's name in `wrangler.toml`, as `export ENVIRONMENT=production`
+does for production. Nothing in this runbook sets it again: every command
+below that reaches an environment takes it, and stops while it is not set.
+
+Log in to Cloudflare in the checkout's `c3-api`, with its dependencies
+installed ([Getting Started](./README.md#getting-started)), after the
+address read, which needs no login and stops while one of the variables
+below points Wrangler elsewhere:
+`npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null && npx wrangler login`,
+which may do everything this runbook does. Or set a `CLOUDFLARE_API_TOKEN`
+that may read Workers KV, the environment's zone and its Workers routes
+(Zone Read and Workers Routes Read), and edit Workers scripts. Then read the
+environment's address, `API`, in `c3-api`:
+
+```sh
+unset API; npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-routing.js && API="$(node dist/scripts/environment-address.js)" && export API && echo "API=$API"
+```
+
+It prints the https address of the environment's custom domain once it has
+checked how Cloudflare routes it, or stops, leaving `API` empty, so that no
+token goes there:
+
+- while `ENVIRONMENT` names no environment deployed to one custom domain of
+  its own. That is the one address `wrangler.toml` gives: Cloudflare creates
+  the custom domain's DNS record, which points to the Worker, and its
+  certificate. A route of a zone is no such address: it runs the Worker only
+  for the requests the zone's DNS sends through Cloudflare, and a route
+  written with `http://` only for plain http;
+- while Cloudflare routes the domain otherwise, which `wrangler.toml` cannot
+  show. The check reads, with your login, the zone of the host, whose account
+  must hold the environment's `kv_mainnet`, the Worker the custom domain is
+  attached to, which must be the environment's, and the zone's Workers
+  routes, of which none may run another Worker on the host: a route runs
+  before a custom domain, and would take every request, its token too. One
+  that a more specific route without a Worker would negate is refused all
+  the same, since Cloudflare lists exceptions to its route specificity among
+  its known issues: no route of another Worker may cover the host. A login
+  that may not read the zone or its routes stops the check at
+  `no active zone that this login reads …`, or at a `403` for the routes;
+- while this machine's clock is more than an hour from Cloudflare's, which
+  its answers carry: step 4 counts a rotation's 30 days by it;
+- while a variable that points Wrangler elsewhere than Cloudflare's own API
+  is set, in the shell or in a `.env` file of `c3-api` that Wrangler reads
+  for the environment (`.env`, `.env.local`, `.env.<environment>` and
+  `.env.<environment>.local`): `CLOUDFLARE_API_BASE_URL` or its old name
+  `CF_API_BASE_URL`, `WRANGLER_API_ENVIRONMENT`, `CLOUDFLARE_COMPLIANCE_REGION`,
+  or the login's `WRANGLER_AUTH_DOMAIN`, `WRANGLER_AUTH_URL`,
+  `WRANGLER_TOKEN_URL` and `WRANGLER_REVOKE_URL`. With one of the first
+  four, Wrangler can send its requests there, your login and the secrets
+  the commands below put among them, and with one of the login's, your
+  login, while the check reads Cloudflare's own API. Unset it, or remove it
+  from the file. `DOTENV_KEY` too, with which Wrangler reads each of those
+  files from the encrypted `.vault` beside it, such as `.env.vault`, where
+  the check cannot look. The
+  address read alone stops on all of them, which is why it comes before
+  the login.
+
+For a worker you run on your own machine, such as the preflight's, `API` is
+`http://localhost:8787` instead, which the check passes without reading
+anything: the token does not leave the machine.
+
+Wrangler puts or deletes a secret in the Worker `wrangler.toml` names for the
+environment, in the account it uses: the one `CLOUDFLARE_ACCOUNT_ID` names,
+in the shell or in a `.env` file of `c3-api`, which Wrangler reads too
+(`wrangler.toml` sets no `account_id`, which would come first), else the one
+it remembers from an earlier run in this checkout, in
+`node_modules/.cache/wrangler`, else the only one you can reach, and through
+the API it uses, another than Cloudflare's own while one of the variables
+above points it elsewhere. So every command below that puts or deletes a
+secret first reads the environment's address, in the same command,
+`node dist/scripts/environment-address.js > /dev/null`, which stops while
+one of them is set and needs neither a login nor a deploy, and then checks
+the account: it lists the keys of the environment's `kv_mainnet` that start
+with
+`account-check`, of which there are none, by the namespace id `wrangler.toml`
+gives it, with
+`npx wrangler kv key list --binding kv_mainnet --env "$ENVIRONMENT" --remote --prefix account-check`.
+That id pins the account: only the environment's account holds the
+namespace, which its deployed Worker already reads, so in any other account
+the list fails, and the command stops before it writes. Read the address and
+check the account the same way, in the same command, before you create the
+environment's database or namespaces, as `wrangler.toml` asks. The
+migrations need no account check: they write to the environment's database
+by its id, which no other account holds. They read the address first all
+the same, since one of the variables above would send them, and your login,
+elsewhere.
+
+The account check never asks, so it also stops while you can reach several
+accounts and none is chosen, and while you are not logged in.
+`Authentication error [code: 10000]` is a login or token that cannot read
+the environment's account. When it stops for another account, run
+`export CLOUDFLARE_ACCOUNT_ID=<its account ID>` with the account the
+environment runs in, one of those `npx wrangler whoami` lists, and run the
+whole command again: set for the check alone, it would not reach the
+commands after it.
+
 - The environment's database has every migration applied, and this happened
   **before** the worker release that needs it:
-  `npm run d1:migrate:stage` or `npm run d1:migrate:production`.
+  `npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null && npm run "d1:migrate:$ENVIRONMENT"`.
 - The worker is deployed, and it reaches the node provider proxy.
-- The environment has `COMET_REGISTRY_ADMIN_TOKEN_HASH` set, and you have the
-  admin token itself — not its hash. See
-  [The admin token](#the-admin-token) if the environment has none yet.
-- Stage and production have `COMET_GITHUB_TOKEN` set. Without a token GitHub
+- The environment has admin tokens, and you hold one of your own with the
+  role `admin` — the token itself, not its hash. See
+  [The admin tokens](#the-admin-tokens) if the environment has none yet, or
+  none for you.
+- A second person with an `admin` token of their own approves what you switch
+  on (step 5 of the bring-up). Each of their requests runs the routing check
+  too, so they also need a checkout and a `CLOUDFLARE_API_TOKEN` with which
+  it passes. Give them one that may only read — Zone Read, Workers Routes
+  Read, Workers Scripts Read and Workers KV Storage Read: a login, or a token
+  that may edit Workers scripts, could put the environment's secrets, its
+  list of admin tokens among them, and so give one person two names. As
+  [The admin tokens](#the-admin-tokens) says, whoever can put that secret
+  can make a token of any name, so the rule holds only against those who
+  cannot put it. A version is switched on by two people, and two tokens of
+  one name are one person. So the environment's list names two admins at
+  least before the release with approvals reaches it
+  ([The admin tokens](#the-admin-tokens)); with one, nobody there can switch
+  a version on.
+- The release with approvals is deployed to all of the environment's traffic
+  at once, never beside the release before it in a gradual deployment, and
+  every Worker bound to the environment's database runs it before anyone
+  approves there — a second Worker of another branch on the same database
+  too. Once an approval exists, the database refuses an older release's
+  activations, and its rollbacks but the one step back, which then answer
+  `500`: from then on a bad release is fixed by rolling forward, never by
+  deploying an older one again. Until then, an older release still switches
+  versions on without an approval. Its migrations, `0011` and `0012`, are
+  applied before it, as every migration is.
+- The environment has `COMET_GITHUB_TOKEN` set. Without a token GitHub
   allows the import 60 API requests an hour per address, which the Worker
   shares with every other Worker leaving Cloudflare through it, and an import
   fails with `SOURCE_REQUEST_FAILED`, "its rate limit is used up". A
   fine-grained GitHub token with read-only access to public repositories, and
-  no other permission, is enough; Wrangler prompts for it:
+  no other permission, is enough; Wrangler prompts for it once the account
+  is checked, run in `c3-api`:
 
   ```sh
-  npx wrangler secret put COMET_GITHUB_TOKEN --env stage
-  npx wrangler secret put COMET_GITHUB_TOKEN --env production
+  npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null \
+    && npx wrangler kv key list --binding kv_mainnet --env "${ENVIRONMENT:?export it first}" --remote --prefix account-check > /dev/null \
+    && npx wrangler secret put COMET_GITHUB_TOKEN --env "$ENVIRONMENT"
   ```
 
 - [The preflight](#the-preflight) has passed on the commit being deployed.
 
-Nothing runs on your machine but the requests: the Worker being deployed
-imports the source, and checks the decisions you send it against the source
-and the chain. Those decisions are the seed of the commit being deployed,
-[`c3-api/registry/seed/production.json`](./registry/seed/README.md), so run
-the terminal commands from the root of a checkout of that commit, with `jq`
-installed, after:
+Nothing of the bring-up runs on your machine but the requests and the
+address read above: the Worker being deployed imports the source, and checks
+the decisions you send it against the source and the chain. Those decisions
+are the seed of the commit being deployed,
+[`c3-api/registry/seed/production.json`](./registry/seed/README.md), so send
+the requests to `API` from the root of a checkout of that commit, with `jq`
+installed, after setting your token:
 
 ```sh
-export API=https://v3-api-stage.compound.xyz        # the environment you work on
-export TOKEN='<admin token>'
+export TOKEN='<your admin token>'
 ```
+
+Once the environment lists your token, the status names the environment that
+answers at `API`, which must be `$ENVIRONMENT`; any other answer is one step 5
+of [The admin tokens](#the-admin-tokens) explains. Read it in `c3-api`, the
+routing checked again right before it, as every request that carries a
+token is: a route can change between one command and the next, and the
+check stops the request when it has:
+
+```sh
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq -r '.environment // .error.code'
+```
+
+Every command below that sends your token runs the same check first, in
+the same command: from the root of the checkout,
+`(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable …`,
+and in step 5 of [The admin tokens](#the-admin-tokens), which runs in
+`c3-api`, `API="$API" node dist/scripts/environment-routing.js && curl --disable …`.
+Send every request that carries your token this way, those this runbook
+names only in prose too. A route that has moved since, while you waited for
+an import or after a deploy, stops the command before the token goes out,
+and running it again checks again. `API="$API"` hands the check the address
+`curl` uses, exported or not. A worker on your own machine passes the check
+at once. These commands also pass `--disable` first, so that curl reads no
+`.curlrc`, whose `url` or `header` lines would send the request, the token
+with it, somewhere the check never looked, and `--noproxy` for the loopback
+addresses, so no proxy set for plain http sees a token sent to such a worker.
+
+Run every other `npm run`, `npx` and `node` command in the checkout's `c3-api`,
+which holds the Worker's configuration and the Wrangler it is built with:
+from the root, npm finds no such script, and Wrangler no Worker.
 
 Every step shows the terminal command, and beside it the same request for
 Postman, written as the request itself: the method and URL on the first line,
-then the headers, then the body. To use them:
+then the headers, then the body. Postman is for a worker you run on your own
+machine alone. It runs no routing check, and nothing ties a check run in a
+terminal to the request it then sends, so send a token to a deployed
+environment from the terminal only, where every command runs the check first,
+in the same command. To use them:
 
-- Create a Postman environment with the variables `API` (the environment's
-  address, e.g. `https://v3-api-stage.compound.xyz`, or `http://localhost:8787`),
-  `TOKEN` (the admin token) and `V` (the draft's id, filled in step 1).
+- Create a Postman environment with the variables `API`,
+  `http://localhost:8787`; `TOKEN`, the admin token your worker's list in
+  `.dev.vars` takes, as its current value alone, its initial value left empty,
+  since Postman shares an initial value with your team along with the
+  environment; and `V`, the draft's id, filled in step 1. Send from the
+  Postman desktop app, or on the web through the Desktop Agent: the Cloud
+  Agent sends each request from Postman's servers, which do not reach your
+  machine. Add `localhost`, `127.0.0.1` and `::1` to the proxy bypass of
+  **Settings → Proxy**, or turn the proxy off, so the token in plain http goes
+  to no proxy.
 - Send every administrative request with `Authorization: Bearer {{TOKEN}}` —
   or set **Authorization → Bearer Token → `{{TOKEN}}`** once on the collection
   and let the requests inherit it.
@@ -65,70 +235,274 @@ then the headers, then the body. To use them:
   `Content-Type: application/json` itself.
 - Postman shows the whole answer; each step says which fields to look at.
 
-### The admin token
+### The admin tokens
 
-Every administrative route takes one bearer token per environment, and the
-worker keeps only its SHA-256: what is configured cannot be used as the
-token. Issue the token once, keep it in the team's password manager, and put
-the hash — never the token — into the environment.
+Every administrative route takes a bearer token. Each person who works on
+the registry, and each monitor, has a token of their own, with a name and a
+role. The name is who holds the token: every change it makes is recorded
+under that name, but for a validation, which decides nothing and records
+only its checks. The role is what it may call, and each role may call
+everything the one before it may:
 
-**1. Make a token.** 32 random bytes are plenty:
+| Role | May call | For |
+|---|---|---|
+| `monitor` | `GET /admin/status` | a monitor that polls the status |
+| `reader` | every `GET` under `/admin` | someone who reads drafts and versions |
+| `operator` | besides, imports, cancelling a run, and overlay writes | someone who reviews drafts |
+| `admin` | besides, validate, approve, activate and rollback | someone who decides what is served |
+
+An import not held for review validates its draft by itself once it
+completes, so an `operator` can import a version that validates; switching
+it on takes two `admin`s of two names, one who approves it and another who
+activates it. So an environment needs two people with the role `admin`, each
+holding a token of their own, and one person never holds two names: the
+names are what the registry tells people apart by.
+
+The worker keeps only the SHA-256 of each token: what is configured cannot
+be used as a token. Tokens go to their holders through the team's password
+manager, and their hashes — never the tokens — into the environment, as one
+secret: the list `COMET_REGISTRY_ADMIN_TOKENS`. Whoever can put that secret
+can make a token of any name and role, so leave it to the environment's
+owner. Each environment has tokens and a list of its own: a token is made
+for one environment and listed in no other.
+
+The steps below work on the environment `ENVIRONMENT` names, as
+[Before you start](#before-you-start) sets it; set it there first if you came
+here directly. The environment's list is the file
+`~/tokens.$ENVIRONMENT.json`. Step 4 puts it with `--env "$ENVIRONMENT"`, and
+reads the environment's address into `API` again, where step 5 checks the
+token.
+
+A worker you run on your own machine, such as the preflight's, takes its
+list from `.dev.vars` instead. Make its token and write its list as steps 1
+to 3 say, as `~/tokens.local.json`, the entries of each new token's holder
+checked with the command step 3 gives for it; put it into `.dev.vars` as the
+end of step 4 says, never with Wrangler, before the worker starts; and check
+it as step 5 says, after `export API=http://localhost:8787`, where the
+status names `local`.
+
+**1. Make a token** for its holder. 32 random bytes are plenty:
 
 ```sh
-export TOKEN="$(openssl rand -hex 32)"
+export NEW_TOKEN="$(openssl rand -hex 32)"
 ```
 
 **2. Hash it.** Use `printf`, not `echo`: `echo` adds a newline, the newline
 would be part of what is hashed, and the token you then send would not match.
 
 ```sh
-printf '%s' "$TOKEN" | shasum -a 256 | cut -d ' ' -f 1
+printf '%s' "$NEW_TOKEN" | shasum -a 256 | cut -d ' ' -f 1
 ```
 
 On Linux `sha256sum` takes the place of `shasum -a 256`, and OpenSSL works
 anywhere. Keep the `cut` with either: each prints more than the hash — `  -`
-or ` *stdin` after it — and the environment takes the 64 hex digits alone.
+or ` *stdin` after it — and the list takes the 64 hex digits alone.
 
 ```sh
-printf '%s' "$TOKEN" | openssl dgst -sha256 -r | cut -d ' ' -f 1
+printf '%s' "$NEW_TOKEN" | openssl dgst -sha256 -r | cut -d ' ' -f 1
 ```
 
-**3. Put the hash into the environment.** Wrangler prompts for the value and
-stores it as a secret, so it never reaches the repository:
+**3. Write the list**, `~/tokens.$ENVIRONMENT.json`, with an entry for each
+token. Keep it outside the checkout, where git would not ignore it:
+
+```json
+[
+  { "name": "alice",          "sha256": "<the hash from step 2>", "role": "admin",    "notAfter": null },
+  { "name": "bob",            "sha256": "<his token's hash>",     "role": "admin",    "notAfter": null },
+  { "name": "olga",           "sha256": "<her token's hash>",     "role": "operator", "notAfter": null },
+  { "name": "status-monitor", "sha256": "<the monitor's hash>",   "role": "monitor",  "notAfter": null }
+]
+```
+
+Each entry has these four, and nothing else:
+
+- `name` — who holds the token: 1 to 64 lowercase letters, digits, `.`,
+  `_`, `@` or `-`, the first a letter or a digit. Two entries share a name
+  only while their holder rotates a token, and then the token it replaces has
+  a `notAfter` within 30 days: step 4 refuses a list with two tokens of one
+  name that both last longer, which would leave the old one taken for good,
+  and the worker one past 31 days, a day more by its own clock, so that a
+  clock a little off never has it refuse a list step 4 put.
+- `sha256` — the hash from step 2. A token is listed once.
+- `role` — `monitor`, `reader`, `operator` or `admin`.
+- `notAfter` — `null`, or the last instant the token is taken at, in UTC,
+  such as `2027-05-01T00:00:00Z`.
+
+Cloudflare stores a secret of at most 5 KB, which is about thirty entries,
+so drop the entries of expired tokens whenever you put the list again. It
+never shows a secret again either: keep the file, which holds hashes and no
+token, where the next change will start from, such as the password manager.
+Each environment's list has one owner, and each change starts from that file
+as the last put left it, one change at a time: step 4 replaces the secret
+whole, so a list made from an older copy would put back a token dropped
+since.
+
+Check the entry the file gives each new token, and in a rotation its
+holder's other entry, before you put the list:
+the worker records every change under that name, and allows what that role
+allows, so a hash in the entry of another holder of the same role would
+pass every check below, and the worker would record that holder's name.
+With the token in `NEW_TOKEN`, this prints every entry of its holder, its
+own marked `"new":true`:
 
 ```sh
-npx wrangler secret put COMET_REGISTRY_ADMIN_TOKEN_HASH --env stage
-npx wrangler secret put COMET_REGISTRY_ADMIN_TOKEN_HASH --env production
+: "${NEW_TOKEN:?make it first, as step 1 does}" && jq -c --arg sha "$(printf '%s' "$NEW_TOKEN" | shasum -a 256 | cut -d ' ' -f 1)" '[.[] | select((.sha256 | strings | ascii_downcase) == $sha) | .name] as $holders | [.[] | select(.name as $n | any($holders[]; . == $n)) | {name, role, notAfter, new: (((.sha256 | strings | ascii_downcase) == $sha) // false)}]' "$HOME/tokens.${ENVIRONMENT:?export it first}.json"
 ```
 
-For a worker you run on your own machine, the same line goes into `.dev.vars`,
-which git ignores:
-
-```
-COMET_REGISTRY_ADMIN_TOKEN_HASH=<the hash from step 2>
-```
-
-**4. Check it** with any administrative read — an unknown version id is
-enough, because reaching a `404` means the token was accepted:
+On Linux `sha256sum` takes the place of `shasum -a 256`, as in step 2.
+There must be one entry marked `"new":true`, with its holder's name and
+role, and the `notAfter` you meant: `null`, or the instant the token is to
+stop being taken. For a new holder it is the only entry: one marked
+`"new":false` is someone else's, whose name the new entry took. In a
+rotation there is one more, `"new":false`, the token being replaced, which
+must have the cutoff you gave it, a few days ahead, never `null`; a rotation
+that prints no such entry has lost the old entry, or has the new one under
+another name than the old one's. Any further `"new":false` entry is an older
+token of the holder's, which must have a cutoff too, and goes once that has
+passed. `[]` is a token the file does not list, or one hashed with `echo`;
+two entries marked `"new":true`, or another name, role or `notAfter`, a hash
+in the wrong entry. Correct the file and check again. For a worker you run
+on your own machine, check its list, `~/tokens.local.json`:
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' \
-  "$API/registry/v1/admin/versions/00000000-0000-4000-8000-000000000000" \
-  -H "Authorization: Bearer $TOKEN"
+: "${NEW_TOKEN:?make it first, as step 1 does}" && jq -c --arg sha "$(printf '%s' "$NEW_TOKEN" | shasum -a 256 | cut -d ' ' -f 1)" '[.[] | select((.sha256 | strings | ascii_downcase) == $sha) | .name] as $holders | [.[] | select(.name as $n | any($holders[]; . == $n)) | {name, role, notAfter, new: (((.sha256 | strings | ascii_downcase) == $sha) // false)}]' "$HOME/tokens.local.json"
 ```
 
-`404` is what you want. `401` means the hash in the environment is not this
-token's: one made with `echo`, another token's, or the token itself, stored
-in place of its hash. `403` means the environment has no hash it can use:
-none at all — an unconfigured admin API is a closed one — or a value that is
-not 64 hex digits, such as a hash copied with the `  -` or ` *stdin` printed
-after it. The answer's message says which; run the command again without
-`-o /dev/null` to see it. Either way, put the hash in again (steps 2 and 3).
+**4. Put the list into the environment**, from `c3-api`. The command builds
+the scripts it runs, and reads the environment's address into `API` again,
+its routing checked first, as [Before you start](#before-you-start) does,
+and prints it: step 5 checks the token there. A list the worker cannot read
+closes the administrative API to every token, the owner's too, so it then
+reads the file exactly as the worker will read the secret, with the worker's
+own code (`scripts/admin-tokens.ts`), and puts nothing the worker would
+refuse. It then checks the account Wrangler uses, as
+[Before you start](#before-you-start) says, and makes sure the environment's
+Worker exists in it: put into a Worker that is not there, Wrangler creates
+one by that name, without asking when it reads from a pipe. Wrangler reads
+the secret from the pipe, and it takes effect without a deploy:
 
-**Rotating.** Repeat steps 1–3. The previous token stops working the moment
-the secret is updated, without a deploy, so replace it in the password
-manager first and tell whoever else holds it. There is one token per
-environment: a stage token is not a production one.
+```sh
+unset API; npx tsc -p tsconfig.scripts.json \
+  && node dist/scripts/environment-routing.js \
+  && API="$(node dist/scripts/environment-address.js)" && export API && echo "API=$API" \
+  && LIST="$(node dist/scripts/admin-tokens.js "$HOME/tokens.${ENVIRONMENT:?export it first}.json")" \
+  && npx wrangler kv key list --binding kv_mainnet --env "$ENVIRONMENT" --remote --prefix account-check > /dev/null \
+  && npx wrangler secret list --env "$ENVIRONMENT" > /dev/null \
+  && printf '%s\n' "$LIST" | npx wrangler secret put COMET_REGISTRY_ADMIN_TOKENS --env "$ENVIRONMENT"
+```
+
+Wherever the address read of [Before you start](#before-you-start) would
+stop, the command stops too, and puts nothing, leaving `API` empty.
+
+When the worker would refuse the list, the check prints what the worker
+would log, such as `COMET_REGISTRY_ADMIN_TOKENS[1].sha256 must be 64 hex
+digits` for a hash not yet filled in, or `COMET_REGISTRY_ADMIN_TOKENS[0]
+names notAfter twice` for a field written twice, which JSON alone would read
+by its last value, or `… are two tokens of … that last more than 30 days`
+for a rotation in which neither token stops within 30 days.
+`cannot read …` is a file that is not there, and `… is empty` an empty one.
+An error from `kv key list` is the account check stopping, for one of the
+reasons [Before you start](#before-you-start) gives, and
+`Worker "…" (env: …) not found` an environment whose Worker is not deployed
+yet. In each case nothing is put: correct it and run the command again. A
+list of no token, `[]`, is put, with a word that it closes the
+administrative API to every request.
+
+For a worker you run on your own machine, write its list as
+`~/tokens.local.json` and run the check alone, from `c3-api`:
+
+```sh
+npx tsc -p tsconfig.scripts.json && node dist/scripts/admin-tokens.js "$HOME/tokens.local.json"
+```
+
+and put the line it prints into `.dev.vars`, which git ignores, in single
+quotes — with two `admin` tokens of your own under two names, since a
+version is switched on by two:
+
+```
+COMET_REGISTRY_ADMIN_TOKENS='[{"name":"local-admin","sha256":"<the hash from step 2>","role":"admin","notAfter":null},{"name":"local-approver","sha256":"<the hash of a second token>","role":"admin","notAfter":null}]'
+```
+
+**5. Check each token** with two requests that change nothing. The first is
+a validation of a version that does not exist, with a body the worker
+refuses, `[]` in place of an object: the role is checked before the body is
+read, so the answer says whether the token is taken, and with which role.
+The second reads the status, which names the environment that takes the
+token at `API`. Each goes out, from `c3-api`, only once the routing of `API`
+is checked again right before it, the check of
+[Before you start](#before-you-start), since a route can change after step
+4, a deploy among the things in between, or between the two. In another
+shell, read `API` again first, as Before you start does. For a worker on
+your own machine, `API` is `http://localhost:8787`, which the check passes:
+the token never leaves the machine, and `--noproxy` keeps it off any proxy
+set for plain http.
+
+```sh
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/00000000-0000-4000-8000-000000000000/validate" \
+  -H "Authorization: Bearer $NEW_TOKEN" -H 'Content-Type: application/json' -d '[]' | jq -c .error
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $NEW_TOKEN" | jq -r '.environment // .error.code'
+```
+
+- `"code":"BAD_REQUEST"`, "the request body must be a JSON object": the
+  token is an `admin`'s. The body is refused before any version is looked
+  up, so nothing is validated, whatever the id.
+- `"code":"FORBIDDEN"` with `"details":{"role":"…","requiredRole":"admin"}`:
+  the token is taken, with the role `details.role` names, which must be the
+  role its entry lists.
+- The status prints the environment's name, which must be `$ENVIRONMENT`, or
+  `local` for a worker you run on your own machine. A token is listed in its
+  own environment alone, so another environment never names itself here: it
+  refuses the token, as below.
+
+`API is empty`, from the check, is an `API` this shell has not read. Where
+step 4 stopped before reading it, it also put nothing: run step 4 again once
+what stopped it is fixed. Otherwise read `API` again, as
+[Before you start](#before-you-start) says, or, for a worker on your own
+machine, run `export API=http://localhost:8787`. A `curl: (N) …` line is a
+request that did not reach the API, the host down or out of reach: wait for
+the host. Either way nothing was checked: run the block again. If `jq`
+reports a parse error, that answer is not JSON: run its line again, its
+check with it, without its `| jq …` to see it. Any other answer to the first
+request names its `code` and `message`, and the second prints that `code`:
+
+- `UNAUTHORIZED` (`401`), "a bearer token is required": `NEW_TOKEN` is empty
+  in this shell.
+- `UNAUTHORIZED` (`401`), "the bearer token is not valid": the environment at
+  `API` has no entry for this token. Either `API` is not `$ENVIRONMENT`'s
+  address, and another environment answered, or the list has no entry for
+  it: a hash made with `echo`, another token's, or the token itself, listed
+  in place of its hash. Read `API` again first, as
+  [Before you start](#before-you-start) says, then hash the token again
+  (step 2) and put the list again. If step 4 put a list into an environment
+  you did not mean, put that environment's own list back the same way.
+- `UNAUTHORIZED` (`401`), "the bearer token has expired": its `notAfter` has
+  passed.
+- `FORBIDDEN` (`403`), "… COMET_REGISTRY_ADMIN_TOKENS is malformed": the
+  worker cannot read the list, such as one with a hash copied with the `  -`
+  or ` *stdin` printed after it, or an entry that names a field twice, and
+  refuses every token until it can. Step 4 puts no such list, so it came
+  another way. The worker's log line `registry route refused`, under the
+  answer's `requestId`, names the entry and what is wrong with it; correct
+  the file and put it again (step 4).
+- `FORBIDDEN` (`403`), "… is not configured in this environment": the
+  environment at `API` has no list, or one with no entry, and an unconfigured
+  admin API is a closed one. Put the list (step 4), or, if you did, read
+  `API` again, as [Before you start](#before-you-start) says.
+
+**Rotating a token.** Make a new token for the same holder (steps 1 and 2),
+add its entry under the same name and role, give the old entry a `notAfter`
+a few days ahead, check the holder's entries as the end of step 3 does, and
+put the list (step 4). Step 4 refuses the list while both entries last more
+than 30 days, but it cannot tell which is the old one, and it takes a list
+whose new token is meant to stop within 30 days while the old one never
+does. Step 3's check tells them apart: the old token's entry,
+`"new":false`, must show the cutoff you gave it. Both tokens are taken until
+then: the holder switches, and after it the old one is refused as expired.
+Drop its entry the next time you put the list. A token that may have leaked
+is not rotated: drop its entry and put the list, which refuses it. Step 5
+with that token then answers "the bearer token is not valid"; run that
+check again after the next put, since a list made from an older copy would
+put the token back (step 3).
 
 ### The preflight
 
@@ -141,13 +515,15 @@ on your machine, on a database of its own, against the real chain. Nothing of
 it reaches any environment.
 
 **Set it up.** In `c3-api` of a checkout of the commit being deployed, put
-into `.dev.vars` the hash of an admin token of your own
-(`COMET_REGISTRY_ADMIN_TOKEN_HASH`, see [The admin token](#the-admin-token)),
-a `COMET_GITHUB_TOKEN`, and the `NODE_PROXY_HOST` and `NODE_PROXY_KEY` of a
-deployed node provider proxy whose providers keep archive state: the creation
-blocks are read at past blocks. The local source is the one stage and
-production import, `Compound-Foundation/comet` at `main`. Then start the
-worker on an empty database, kept apart from your usual local one:
+into `.dev.vars` a `COMET_REGISTRY_ADMIN_TOKENS` that lists two admin tokens
+of your own under two names (see [The admin tokens](#the-admin-tokens)) —
+step 5 approves the version with one, and step 6 switches it on with the
+other — a `COMET_GITHUB_TOKEN`, and the `NODE_PROXY_HOST` and
+`NODE_PROXY_KEY` of a deployed node provider proxy whose providers keep
+archive state: the creation blocks are read at past blocks.
+The local source is the one production imports,
+`Compound-Foundation/comet` at `main`. Then start the worker on an empty
+database, kept apart from your usual local one:
 
 ```sh
 cd c3-api
@@ -163,9 +539,13 @@ proxy, in `../node-provider-proxy/.dev.vars`, the keys of providers that keep
 archive state, and add `-c wrangler.local-proxy.toml` to both commands.
 
 **Bring it up.** In another terminal, from the root of the checkout, with
-`export API=http://localhost:8787` and your token in `TOKEN`, run steps 1 to 6
-of [the first bring-up](#bringing-an-environment-up-for-the-first-time), and
-time them.
+`export API=http://localhost:8787` and your first token in `TOKEN`, with
+`export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`,
+which keeps the token off any proxy set for plain http, and with the
+scripts built, `(cd c3-api && npx tsc -p tsconfig.scripts.json)`, since
+each request runs the routing check first, run steps 1 to 7
+of [the first bring-up](#bringing-an-environment-up-for-the-first-time),
+step 5 with your second token in `TOKEN`, and time them.
 
 **You should see** each step answer as it says. Step 2 prints its
 `compared:` line alone, or above it only markets the source has added, in
@@ -173,7 +553,7 @@ its second column. Step 3 answers `"changed": true`, with nothing unreviewed
 but those; to check the file it asks the node 10 `eth_blockNumber`, 58
 `eth_getCode` at past blocks — each Comet at its creation block and at the
 block before — and the decimals of up to 19 feeds. Step 4 answers
-`validated`, and step 6 serves every market. Then compare
+`validated`, and step 7 serves every market. Then compare
 `GET $API/registry/v1/active` with the markets the frontend lists today:
 every one is there, under the same display name, base asset name, slug, and
 default and institutional flags.
@@ -194,12 +574,12 @@ once you are done, too.
 ### 1. Import — take a snapshot of the source
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{}' | jq
 export V=<registryVersionId from the answer>
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/sync
@@ -305,13 +685,14 @@ After either `idle` answer, take the draft from the status, which also says
 how the job's import went:
 
 ```sh
-curl -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" \
   | jq '{draft: .candidates.importing, lastRun: .sync.lastRun}'
 export V=<the versionId listed under draft>
 ```
 
-In Postman, `GET {{API}}/registry/v1/admin/status` with the token: the
-`versionId` under `candidates.importing`, and `sync.lastRun`;
+In Postman, for a worker on your own machine,
+`GET {{API}}/registry/v1/admin/status` with the token: the `versionId`
+under `candidates.importing`, and `sync.lastRun`;
 `GET /registry/v1/admin/versions?status=importing` lists the same draft.
 
 Use the draft only if the job imported every market: in `sync.lastRun`,
@@ -330,13 +711,13 @@ closes the incomplete one.
 ```sh
 set -o pipefail
 jq -r 'to_entries[] | "\(.key) \(.value)"' c3-api/registry/seed/production.comets.json | LC_ALL=C sort > seed-markets.txt &&
-curl -sS "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > changes.json &&
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > changes.json &&
 jq -r '.markets.added[] | "\(.scope) \(.market.contracts.comet)"' changes.json | LC_ALL=C sort > draft-markets.txt &&
 LC_ALL=C comm -3 seed-markets.txt draft-markets.txt &&
 echo "compared: $(wc -l < draft-markets.txt | tr -d ' ') markets in the draft"
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/changes
@@ -380,19 +761,21 @@ the Comet of one line of the file.
 - `jq: error … Cannot iterate over null` means the request was refused, and
   nothing was compared: `jq .error changes.json` says why
   ([When something goes wrong](#when-something-goes-wrong)).
-- A `curl: (N) …` line means the request did not reach the API — `API`
-  unset, or the host down or out of reach — and nothing was compared. Set
-  `API`, or wait for the host, and run the block again.
+- `API is empty`, from the check, is an `API` this shell has not read, and a
+  `curl: (N) …` line a request that did not reach the API, the host down or
+  out of reach; either way nothing was compared. Read `API` again, as
+  [Before you start](#before-you-start) says, or wait for the host, and run
+  the block again.
 
 ### 3. Send the seed
 
 ```sh
-curl -s -X PUT "$API/registry/v1/admin/versions/$V/overlays" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/overlays" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @c3-api/registry/seed/production.json | jq '.error // {changed, unreviewed}'
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 PUT {{API}}/registry/v1/admin/versions/{{V}}/overlays
@@ -441,11 +824,11 @@ Any other answer is in [When something goes wrong](#when-something-goes-wrong).
 ### 4. Let the registry check the draft
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/versions/$V/validate" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/validate" \
   -H "Authorization: Bearer $TOKEN" | jq '.error // {status: .version.status}'
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/versions/{{V}}/validate
@@ -466,10 +849,10 @@ website. A draft that passes is **frozen**: nothing can change it any more.
 them to a developer:
 
 ```sh
-curl -s "$API/registry/v1/admin/versions/$V" -H "Authorization: Bearer $TOKEN" | jq .validation
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V" -H "Authorization: Bearer $TOKEN" | jq .validation
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}
@@ -487,15 +870,112 @@ wrong is changed, with the overlay routes as in step 5 of
 a newer commit, because the source has moved on since, keeps nothing: send it
 the seed as steps 2 and 3 say.
 
-### 5. Switch it on
+### 5. Have it approved
+
+This step is another admin's, not yours: someone with an `admin` token of
+their own, under another name, who reads what the version would change and
+approves exactly that. They run it from the root of their own checkout, with
+their own token in `TOKEN`, the id of the version to approve in `V`
+(`export V=<the versionId you give them>`), a `CLOUDFLARE_API_TOKEN` that
+may only read in place of a Cloudflare login, as the bullet on the second
+person in [Before you start](#before-you-start) says, and `API` read as that
+section says, each request behind its own routing check.
+
+First they read the changes, which the command keeps in a file in their home
+directory and prints in full:
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/versions/$V/activate" \
+rm -f "$HOME/changes.${V:?export it first}.json" && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > "$HOME/changes.$V.json" && jq . "$HOME/changes.$V.json"
+```
+
+They read all of it: the networks and markets it adds, removes and changes,
+against `comparedWith`, the version on — `null` here, since nothing is on
+yet. A network it adds is listed whole, with its price exceptions, which
+replace a market's price feed: check each against the decision that made
+it. That is what the approval covers, by `snapshotChecksum`, the checksum of
+the version's snapshot, which a version has once it is validated. A refusal
+or a `curl: (N) …` line is no reading of the changes: they read them again
+before going on. A `snapshotChecksum` of `null` is a version not validated
+yet, as its `status` says: step 4 first.
+
+Then they approve what they read, from that file:
+
+```sh
+SUM="$(jq -r '.snapshotChecksum // empty' "$HOME/changes.$V.json")" && : "${SUM:?the changes were not read: read them again}" \
+  && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/approve" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d "$(jq -c '{reason: "read the changes of \(.versionId) against \(.comparedWith // "no version on")", expectedActiveVersionId: .comparedWith, expectedSnapshotChecksum: .snapshotChecksum}' "$HOME/changes.$V.json")" | jq '.error // .approval'
+```
+
+Postman, for a worker on your own machine, with the approver's token as
+`TOKEN`: first the changes, then the approval, with the `snapshotChecksum`
+of those changes.
+
+```http
+GET {{API}}/registry/v1/admin/versions/{{V}}/changes
+Authorization: Bearer {{TOKEN}}
+```
+
+```http
+POST {{API}}/registry/v1/admin/versions/{{V}}/approve
+Authorization: Bearer {{TOKEN}}
+Content-Type: application/json
+
+{"reason": "read the changes of <V> against no version on", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}
+```
+
+Every approval names what its giver read: the version the changes were read
+against, `expectedActiveVersionId` — `comparedWith` in their answer, `null`
+here, and later the version that is on — and the snapshot they were of,
+`expectedSnapshotChecksum`. The command takes both from the changes it kept,
+so the approval covers those changes and no others. In its answer, look at
+`usable` and `expiresAt`.
+
+**Why.** A version is switched on by two people: one who approves it, and
+another who switches it on. The approval covers exactly the snapshot read,
+which can no longer change, against what is on now, and lets one switch
+through. It cannot be taken back: one given by mistake, or with a token that
+may have leaked, stays usable by any other admin until it expires, is used,
+or a move switches its version on. Another version going on only suspends
+it: a move back to the version it was given against, a rollback among them,
+makes it usable again. Tell the other admins, so that nobody uses it before
+its `expiresAt`.
+
+**You should see** `"usable": true`, and an `expiresAt` a day ahead
+(`COMET_REGISTRY_APPROVAL_TTL_S`): step 6 has until then. Once it has
+expired unused, step 5 is done again.
+
+**If not.**
+- "SUM: the changes were not read": the file holds no changes of a validated
+  version. Read them again; with a `snapshotChecksum` of `null`, step 4
+  first.
+- `jq: error: Could not open file …changes…`: the first command did not read
+  the changes for this `V`, in this shell or at all; run it.
+- `jq: parse error`: the answer was not the API's, such as an error page;
+  read the changes again.
+- `400`, "expectedActiveVersionId is required", "expectedSnapshotChecksum is
+  required" or "expectedSnapshotChecksum must be the 64 lowercase hex
+  characters …": the body does not say what was read, or not in that form;
+  send it as above.
+- `409`, "only a validated version can be approved": step 4 first.
+- `409`, "… has the snapshot …, not … as this approval expected": the
+  checksum sent is not this version's, from another version's changes or
+  copied wrong; read this version's changes and approve from them.
+- `409`, "the active version is …, not … as this approval expected": a
+  version is on that was not when you read the changes; read them again,
+  against it, and approve from them.
+
+### 6. Switch it on
+
+Back to you, with your own token in `TOKEN` — not the approver's:
+
+```sh
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/activate" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"reason":"first registry version", "expectedActiveVersionId":null}' | jq
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/versions/{{V}}/activate
@@ -514,17 +994,28 @@ while you are deciding, your switch is refused with `409` instead of quietly
 undoing theirs.
 
 **Why.** The registry moves to the new list in one step, and `/registry/v1`
-serves it from then on. It is recorded with your reason, and can be undone —
-see [Switching back](#switching-back).
+serves it from then on. It is recorded with your reason and the approval it
+used. A rollback undoes a switch when the version it replaced is older
+([Switching back](#switching-back)). This first switch replaced nothing, and
+a switch to an older version replaces a newer one, so neither is undone that
+way: what follows either is another switch, approved as in step 5.
 
-### 6. Check that it is on
+**You should see** `"changed": true` and an `approvalId`.
+
+**If not.** `409` with `details.code` `APPROVAL_REQUIRED`: there is no
+approval you may use. The message says against which version one is needed.
+Step 5 was not done, was done with your own token or another of your name,
+has expired, was used, or was given while another version was on: have it
+done again.
+
+### 7. Check that it is on
 
 ```sh
 curl -s "$API/registry/v1/active" | jq '[.networks[].markets | length] | add'
 curl -si "$API/registry/v1/active" | grep -i x-registry-version
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/active
@@ -554,14 +1045,16 @@ commit ends as a version that is `validated` and waiting to be switched on,
 or `invalid`, with the checks it failed. The status names the one waiting:
 
 ```sh
-curl -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq '.candidates.validated, .alerts'
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq '.candidates.validated, .alerts'
 export V=<the first versionId listed>
 ```
 
 `candidates.validated` lists, newest first, the validated versions newer than
 any ever switched on, and `alerts` has `candidate-awaiting-activation` while
-it is not empty. Take the first; never take a version listed below the one
-that is on, which would switch the registry back to an older commit.
+it is not empty, and `candidate-awaiting-approval` while the first has no
+approval anybody could switch it on with; its `approval` names one once it
+is given. Take the first; never take a version listed below the one that is
+on, which would switch the registry back to an older commit.
 
 When the list is empty, nothing is waiting: the newest version
 (`GET /registry/v1/admin/versions?limit=1`) is either still `importing` — the
@@ -574,10 +1067,10 @@ itself, because it would fail the same way.
 Every version there is, newest first, with the one that is on named:
 
 ```sh
-curl -s "$API/registry/v1/admin/versions" -H "Authorization: Bearer $TOKEN" | jq
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions" -H "Authorization: Bearer $TOKEN" | jq
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions
@@ -595,12 +1088,12 @@ imported, the answer names the draft in `registryVersionId` — set `V` from it
 only when the answer is `completed` with `imported`:
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{}' | jq '.error // {status, outcome, registryVersionId, reason}'
 export V=<registryVersionId>
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/sync
@@ -620,13 +1113,13 @@ it answers with that commit's draft, importing it first if there is none.
 ### 2. See what switching it on would change
 
 ```sh
-curl -s "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" \
   | jq '{status, comparedWith, added: [.markets.added[] | {scope, reviewed}], removed: .markets.removed,
          unserved: .markets.unserved,
          changed: [.markets.changed[] | "\(.scope) \(.field): \(.before) -> \(.after)"], networks}'
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/changes
@@ -673,9 +1166,10 @@ lose, and every field that differs on the others.
 
 ### 3. Switch it on
 
-Steps 5 and 6 above for the version — validated first, if it was a held
-draft — with `"expectedActiveVersionId"` in the body of step 5 naming the
-version that is on: `comparedWith` in the answer of step 2.
+Steps 5, 6 and 7 above for the version — validated first, if it was a held
+draft. Step 5 takes the version that is on from the changes it reads, its
+`comparedWith`; step 6's body names it as `"expectedActiveVersionId"`:
+`comparedWith` in the answer of step 2.
 
 ## Describing a new market
 
@@ -689,13 +1183,13 @@ The scheduled job's draft of a commit is checked and frozen as soon as it is
 imported, so describing a market needs a new attempt of that commit, held open:
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"forceNewAttempt": true, "holdForReview": true, "reason": "describe <chainId>/<deploymentKey>"}' | jq
 export V=<registryVersionId>
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/sync
@@ -723,11 +1217,11 @@ described before (step 5).
 ### 2. See what the import read about it
 
 ```sh
-curl -s "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" \
   | jq '.markets.added[] | select(.reviewed | not)'
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/changes
@@ -748,11 +1242,11 @@ most decisions — the reward feed, the quote unit, the USD feed. Read its
 document:
 
 ```sh
-curl -s "$API/registry/v1/admin/versions/$V/markets/<chainId>/<similar deploymentKey>/overlay" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/markets/<chainId>/<similar deploymentKey>/overlay" \
   -H "Authorization: Bearer $TOKEN" | jq .overlay
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/markets/<chainId>/<similar deploymentKey>/overlay
@@ -792,12 +1286,12 @@ as soon as it is sent.
 ### 5. Send it, then check and switch on
 
 ```sh
-curl -s -X PUT "$API/registry/v1/admin/versions/$V/markets/<chainId>/<deploymentKey>/overlay" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/markets/<chainId>/<deploymentKey>/overlay" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"reason": "describe <chainId>/<deploymentKey>", "overlay": { ... }}' | jq
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 PUT {{API}}/registry/v1/admin/versions/{{V}}/markets/<chainId>/<deploymentKey>/overlay
@@ -834,14 +1328,14 @@ none. `"expectedDigest": null` says it is decided against a network nobody
 has reviewed, so a description somebody else sent first is not overwritten:
 
 ```sh
-curl -s -X PUT "$API/registry/v1/admin/versions/$V/networks/<chainId>/overlay" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/networks/<chainId>/overlay" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"reason": "describe <chainId>", "overlay": {"displayName": "<the name the website shows>",
        "assetDisplayOverrides": [], "unwrappedCollateralAssets": [], "priceExceptions": []},
        "expectedDigest": null}' | jq
 ```
 
-Then steps 4, 5 and 6 of the first bring-up, and step 2 above for what the
+Then steps 4 to 7 of the first bring-up, and step 2 above for what the
 draft changes. The new market is under `added`, now with `"reviewed": true`.
 
 ## A market that changed on chain
@@ -859,7 +1353,7 @@ or switched on by itself: that is yours to do.
 ### 1. Read what changed
 
 ```sh
-curl -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq '.chainCheck'
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq '.chainCheck'
 ```
 
 Each entry of `drifts` names the network, the market (`chainId/deploymentKey`)
@@ -879,13 +1373,13 @@ registry's feeds would use.
 ### 2. Import the commit again
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"forceNewAttempt": true, "reason": "read the chain again: 130/weth changed the feed of rsETH"}' | jq
 export V=<registryVersionId from the answer>
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/sync
@@ -953,12 +1447,12 @@ stores what drifted keeps it raised.
 ## Switching back
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/versions/<previous version id>/rollback" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/<previous version id>/rollback" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"reason":"why", "expectedActiveVersionId":"<the version that is on>"}' | jq
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/versions/<previous version id>/rollback
@@ -972,6 +1466,15 @@ The body names the version you are undoing as `expectedActiveVersionId`. If
 somebody has switched another version on since you looked, the rollback is
 refused with `409` naming it, rather than undoing their switch: read the
 status again and decide again.
+
+A rollback needs nobody's approval: undoing a bad version takes one person,
+with any `admin` token. It goes back one step: to the version the one on
+replaced when it was last activated, if that is older. To go further back,
+roll back again from the version you restored. Anything else is refused with
+`409` and `details.code` `ROLLBACK_TARGET_INVALID`, whose message names the
+version a rollback may restore now, or says that none may: a version two
+steps back, one never on, or one newer than the one on is switched on as
+steps 5 to 7 of the first bring-up do, with another admin's approval.
 
 Every import after this starts from the version you went back to, a new
 attempt of the commit you switched off included: what was reviewed for the
@@ -990,16 +1493,39 @@ changes against the version you went back to
 step 3 of [A market that changed on chain](#3-see-what-it-changes-and-switch-it-on)
 says.
 
-The id is the version to go **back to**, which must have been validated. It
-is the `previousVersionId` in the answer of the activation you are undoing.
-The history of the version that is on has it too:
+The id is the version to go **back to**: the one the version on replaced
+when it was last activated. It is the `previousVersionId` in the answer of
+the activation you are undoing. The history of the version that is on has it
+too, under the newest `activate` onto it:
 
 ```sh
-curl -s "$API/registry/v1/admin/versions/<the version that is on>" -H "Authorization: Bearer $TOKEN" \
-  | jq '.version.id as $on | first(.activations[] | select(.targetVersionId == $on)) | .previousVersionId'
+export ON=<the version that is on>
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/${ON:?export it first}" -H "Authorization: Bearer $TOKEN" \
+  | jq -rn '(try input catch error("no answer from the API: run it again")) | if .error then error(if .error.code == "NOT_FOUND" then "not a version" else "refused: \(.error.code), \(.error.message)" end) elif .version == null then error("no answer from the API: run it again") else .version.id as $on | first(.activations[] | select(.targetVersionId == $on and .action == "activate")) | .previousVersionId end'
 ```
 
-Postman:
+If it prints `null`, or nothing, with neither a refusal of the routing check
+nor an error line before it, a rollback has nothing to go back to: stop
+there. `not a version` is an `ON` that names no version. A `curl: (N) …`
+line is a request that did not reach the API, and `no answer from the API`,
+or a `jq: parse error`, one answered with nothing or with something else
+than the API's answer, such as an error page: run it again. A
+`refused: <code>, <message>` line is a request the API refused, as it
+refuses an expired token or a spent budget: look it up by its code and its
+message in [When something goes wrong](#when-something-goes-wrong).
+Otherwise check that the version it printed is older than the version on,
+which prints `true`; an id that names no version stops the check with
+`not a version`, a refused request with `refused: …`, and a request the
+routing check stopped, or one that did not reach the API, with
+`a request did not go out`:
+
+```sh
+export BACK=<the id it printed>
+for id in "$BACK" "$ON"; do (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$id" -H "Authorization: Bearer $TOKEN"; done \
+  | jq -s 'if length != 2 then error("a request did not go out: run it again") else map(.version // error(if .error.code == "NOT_FOUND" or .error == null then "not a version" else "refused: \(.error.code), \(.error.message)" end) | [ .createdAt, .attempt, .id ]) | .[0] < .[1] end'
+```
+
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/<the version that is on>
@@ -1007,20 +1533,31 @@ Authorization: Bearer {{TOKEN}}
 ```
 
 `activations` lists the moves that switched the version on or off, newest
-first. The first one whose `targetVersionId` is the version that is on is the
-move that switched it on, and its `previousVersionId` is the version to go
-back to. `null` there means nothing was on before it: there is nothing to go
-back to.
+first, as the database recorded them. The first `activate` whose
+`targetVersionId` is the version that is on
+is the activation that last switched it on, and its `previousVersionId` is
+the version to go back to. Not a `rollback` onto it: that one names the
+newer version it was rolled back from. `null` there — nothing was on before
+it — or no such `activate` means a rollback has nothing to go back to. To
+check the version to go back to, open it as well: it is older when its
+`version.createdAt` is earlier, or the same with a lower `version.attempt`,
+or both the same with a lower `version.id` — the order
+`GET /registry/v1/admin/versions` lists them in, newest first. One
+that is newer — `false` above — means the version on was switched on in
+place of a newer one: a rollback restores nothing from it, and only an
+activation, approved by another admin, switches another version on. To go
+further back, roll back again from the version you restored: the newest
+`activate` onto it names the step before.
 
 ## Keeping an eye on it
 
 One request tells you whether the registry is well:
 
 ```sh
-curl -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/status
@@ -1028,7 +1565,8 @@ Authorization: Bearer {{TOKEN}}
 ```
 
 **You should see** `"alerts": []`. Everything else in the answer is context:
-which version is on and who switched it on, whether its data is cached, when
+which version is on, who switched it on and who approved that, whether its
+data is cached, when
 the source was last checked, how the last import went, which drafts are
 still open, and when the chain was last read again, and for which version
 (`chainCheck`).
@@ -1037,10 +1575,11 @@ When `alerts` is not empty, each name says what to do:
 
 | Alert | What it means | What to do |
 |---|---|---|
-| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, and a read takes the default in its place | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit |
+| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, and a read takes the default in its place — an approval given meanwhile lasts the default day | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit |
 | `no-active-version` | Nothing is switched on, so the registry's public reads answer `503` | Bring a version up — [Bringing an environment up for the first time](#bringing-an-environment-up-for-the-first-time) |
 | `candidate-awaiting-review` | A draft is held for review and no import is running | Review it, then validate it (step 4 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `candidate-awaiting-activation` | A new commit was imported and validated, and is waiting to be switched on; `candidates.validated` names it | [When the source changes](#when-the-source-changes). The alert holds until a version at least that new is switched on: one you decide not to switch on keeps it raised until a newer commit's version is |
+| `candidate-awaiting-approval` | The newest version waiting to be switched on has no approval anybody could switch it on with: none was given, or the one given expired, was used, or was given while another version was on | An admin reads what it changes and approves it (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time), with the version's id and the version on as `expectedActiveVersionId`). The alert clears then, and comes back if the approval expires unused or another version goes on first; its `approval` in `candidates.validated` names it while it holds |
 | `candidate-drops-markets` | A version waiting to be switched on would stop serving markets the version on serves; its `unserved` in `candidates.validated` names them, by their keys in the version on. Nothing holds it back | Step 2 of [When the source changes](#when-the-source-changes): `markets.unserved` says where each Comet went. Confirm every one with a developer before switching it on, and describe a renamed one under its new key first. The alert holds until a version at least that new is switched on |
 | `commit-rejected` | The newest commit imported completely but did not validate, and the scheduled job will not import it again by itself; `sync.rejectedCommit` names it | Read why it failed (`GET /registry/v1/admin/versions/<versionId>`). If a decision was wrong, hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)), correct it there and validate; otherwise the alert clears when the source moves on |
 | `chain-drift` | The version on stores a price feed or a collateral asset its market's Comet no longer answers with: governance changed the market on chain after the import, and the source did not move. `chainCheck.drifts` names each, with what the version stores and what the chain answers | [A market that changed on chain](#a-market-that-changed-on-chain): import the commit again with `forceNewAttempt`, check what it changes and switch it on. The alert clears once the next hourly invocation has checked the version on and found it agrees with the chain, within the hour of the switch |
@@ -1051,32 +1590,35 @@ When `alerts` is not empty, each name says what to do:
 | `snapshot-not-cached` | The active version is not in the cache | Harmless by itself — the next request refills it. If it persists, the KV namespace is misconfigured for this environment |
 | `cache-unreadable` | The KV namespace itself did not answer | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails |
 
-This is the request to point a monitor at: poll it every few minutes and
-alert when `alerts` is not empty, or when the request itself fails.
+A monitor sends this request alone, `GET $API/registry/v1/admin/status`,
+every few minutes, with a `monitor` token of its own, and alerts when
+`alerts` is not empty, or when the request fails. It runs no routing check,
+so give it no other token: its role reads the status and nothing else.
 
 ## What the registry keeps
 
 The registry never deletes a version. Every attempt at importing a commit
 is a version with all its rows — about 1,500 for the source today, some 400
 of them the results of one validation — and a version, its checks, its
-overlay events and the activations are kept by the schema: triggers refuse
-to delete them, and the rows of a version that has been decided cannot
-change. A version is written only when the source has a new commit, or an
-attempt at one is retried or forced, so the database grows with the
-source's commits, which stays far below D1's limits for years. Keeping them
-is what makes a rollback to any earlier version possible, and what keeps the
-audit trail whole. A version names who asked for the import that created it
-(`createdBy`): the operator for one an administrative sync created, whatever
-the request asked for, and `registry-cron:<environment>` for one the hourly
-job created — the same as its run's `requestedBy`.
+overlay events, its approvals and the activations are kept by the schema:
+triggers refuse to delete them, and the rows of a version that has been
+decided cannot change. A version is written only when the source has a new
+commit, or an attempt at one is retried or forced, so the database grows
+with the source's commits, which stays far below D1's limits for years.
+Keeping them is what makes switching back possible — a rollback one step at
+a time, or an approved activation of any earlier version — and what keeps
+the audit trail whole. A version names who asked for the import that
+created it (`createdBy`): the operator for one an administrative sync
+created, whatever the request asked for, and `registry-cron:<environment>`
+for one the hourly job created — the same as its run's `requestedBy`.
 
 The foreign keys from a version's snapshot rows and checks to it say
 `ON DELETE CASCADE`, but no cascade ever runs while those triggers refuse the
-delete; its overlay events and activations say `RESTRICT`. The cascades are
-there for a retention job that does not exist yet: one that removes old
-versions has to replace those triggers in a migration of its own, keep the
-active version and the ones a rollback may still need, and keep the audit
-rows of every version it removes elsewhere.
+delete; its overlay events, approvals and activations say `RESTRICT`. The
+cascades are there for a retention job that does not exist yet: one that
+removes old versions has to replace those triggers in a migration of its
+own, keep the active version and the ones a rollback may still need, and
+keep the audit rows of every version it removes elsewhere.
 
 ## When something goes wrong
 
@@ -1092,9 +1634,9 @@ whose reasons are in the draft it names.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `INTERNAL` from the import, with a `requestId` | A fault rather than a service being down — most often the environment's database has no migrations applied. The worker's log has the error under `registry sync failed unexpectedly` | Apply the migrations (`npm run d1:migrate:<env>`), then import again; anything else is a bug to report with the log line |
+| `INTERNAL` from the import, with a `requestId` | A fault rather than a service being down — most often the environment's database has no migrations applied. The worker's log has the error under `registry sync failed unexpectedly` | Apply the migrations (`node dist/scripts/environment-address.js > /dev/null && npm run "d1:migrate:$ENVIRONMENT"`, in `c3-api`), then import again; anything else is a bug to report with the log line |
 | `UPSTREAM_UNAVAILABLE: the import was interrupted by a service that did not answer` | The database did not answer, or was restarted under the request; the log line `registry sync failed` has its message | Import again; if it persists, check the database |
-| `503 UPSTREAM_UNAVAILABLE`, `details.code` `SOURCE_REQUEST_FAILED` | GitHub did not answer, or not within 20 seconds, or answered with an error status. "its rate limit is used up until …" is its hourly allowance spent, and "too many requests at once" its limit on bursts | Import again — after the time the message names, if it names one. Without `COMET_GITHUB_TOKEN` the allowance is 60 API requests an hour: set it ([Before you start](#before-you-start)) |
+| `503 UPSTREAM_UNAVAILABLE`, `details.code` `SOURCE_REQUEST_FAILED` | GitHub did not answer, or not within 20 seconds, or answered with an error status. "its rate limit is used up until …" is its hourly allowance spent, and "too many requests at once" its limit on bursts | Import again — after the time the message names, if it names one. Without `COMET_GITHUB_TOKEN` the allowance is 60 API requests an hour: set it, in `c3-api` ([Before you start](#before-you-start)) |
 | `422`, `details.code` `SOURCE_CONFIGURATION_INVALID`, from the import | A setting the import reads is not what it takes, and the message names it; `/admin/status` raises `configuration-invalid` | Correct the value in `wrangler.toml` and deploy |
 | `422`, `details.code` `SOURCE_TREE_TRUNCATED`, `SOURCE_CONTENT_TOO_LARGE` or `SOURCE_RESPONSE_INVALID` | GitHub answered, but with something the import cannot use, and would answer the same way again | Report it to a developer with the message; importing again does not help |
 | `422`, "validation failed", from the import, with `details.syncRunId` and `details.registryVersionId` | The import finished and its draft failed a check: the draft is `invalid`, and can no longer change. `/admin/status` raises `last-sync-failed`, and `commit-rejected` as well when every root imported | Read the draft's checks: `GET /registry/v1/admin/versions/<registryVersionId>`, under `validation`. If `all-roots-imported` failed, `GET /registry/v1/admin/sync-runs/<syncRunId>` names the roots the run gave up, and why. Otherwise correct the decisions in a held attempt (step 1 of [Describing a new market](#describing-a-new-market)) and validate it, or wait for a new commit |
@@ -1103,18 +1645,27 @@ whose reasons are in the draft it names.
 | A network under `chainCheck.unreadable` in `/admin/status` | The check of the chain could not read that network, for the reason it names — most often `CHAIN_REQUEST_FAILED`, as in the row above. Nothing new is known about its markets: it raises no `chain-drift` of its own and clears none, since a drift found there before stays, with the `seenAt` of the last read that found it. The warning `registry chain not read` in the worker's log has the cause | Fix the proxy for that network. The check reads it again at the next hourly invocation, until it has read every network |
 | `chain-drift` in `/admin/status` | The chain answers a market's feed or collateral otherwise than the version on stores it | [A market that changed on chain](#a-market-that-changed-on-chain) |
 | `422`, `details.code` `OVERLAY_CREATION_BLOCK_WRONG`, writing an overlay, the seed among them | A `creationBlock` the document changes is not the block the market's Comet was deployed in; the message says whether it is before the deployment, after it, or past the latest block. Nothing was written | Send the block the chain's explorer gives as the Comet's "Contract Creation" (step 4 of [Describing a new market](#describing-a-new-market)). From the seed, the file's block is wrong, or the key now names another Comet: see step 3 of [the first bring-up](#3-send-the-seed) |
-| `401` | The token is wrong, or is the hash | Use the admin token itself |
+| `401`, "the bearer token is not valid" | The token is not one the environment lists: a wrong one, or its hash in its place | Use the token itself; check it as step 5 of [The admin tokens](#the-admin-tokens) says |
+| `401`, "the bearer token has expired" | Your token's `notAfter` has passed: it was rotated out | Use the token that replaced it, or ask the environment's owner for one |
+| `403`, "the token … has the role …, and this route needs …" | Your token's role does not reach the route; `details.requiredRole` names the role that does | Ask for a token with that role, or ask its holder to make the change |
+| `403`, "the administrative API is misconfigured in this environment: …", or "… is not configured …" | The environment has no token in its list, or a list the worker cannot read, so every token is refused | Step 5 of [The admin tokens](#the-admin-tokens) says what each message means and what to do |
 | `413` | The request body is larger than the route takes | Send less: a directory of overlays in several requests |
 | `429`, "too many administrative requests from this address" | More than 60 administrative requests in a minute from your address — over IPv6, from your /64 — whatever they were: every request under `/registry/v1/admin/` is counted by address before its token is checked, a wrong token or a path no route takes included, and the right token is refused too once the address has spent its budget | Wait the seconds its `Retry-After` names — a minute at most. A script in a loop, or a monitor sharing your address, is what spends it |
-| `429`, "too many … requests with this token" | More than 30 administrative requests in a minute with your token, counted per family of routes. Reads count too, and every read shares one budget — a monitor polling `/admin/status` with your token spends it with you — while each kind of command has its own | Wait the seconds its `Retry-After` names. The environment has one token, so a monitor polls the status every few minutes, not in a loop |
+| `429`, "too many … requests with this token" | More than 30 administrative requests in a minute with your token, counted per family of routes. Reads count too, and every read shares one budget, while each kind of command has its own; anyone using your token spends it with you | Wait the seconds its `Retry-After` names. A monitor polls with a `monitor` token of its own, which spends nothing of yours |
 | `422`, `details.code` `OVERLAY_FEED_UNREADABLE`, writing an overlay | A feed the overlay names does not answer its decimals on that chain: it reverts, or nothing is deployed at that address there — most often a feed of another chain | Check the address against the chain's feed; a `503` instead is the node provider not answering, and worth trying again |
 | `409` writing overlays, "… registry version cannot be changed" or "is no longer importing" | The draft is no longer open: it was validated, switched on, or replaced by a newer attempt of its commit (`GET /registry/v1/admin/versions/<id>` says which) | Look for the newest open draft first (`GET /registry/v1/admin/versions?status=importing`) and continue there; start a new attempt (step 1 with `forceNewAttempt`) only if there is none |
 | `409` on validate, "the import … is still running" | The import has not finished | Send step 1 again until it completes |
 | `409` on validate, "the candidate changed while it was being validated" | An overlay was written to the draft while it was being checked, so the checks no longer described it and none was kept | Validate it again |
 | `409` writing an overlay, "is no longer the one this was decided against" or "changed while this overlay was being written" | Somebody changed the draft between your read and your write | Read the overlay again — `GET …/markets/<chainId>/<deploymentKey>/overlay` or `GET …/networks/<chainId>/overlay`, whose answer has its `digest` — redo your change on it, and send it with that digest as `expectedDigest`, or under the document's key in `expectedDigests` of a `PUT …/overlays` |
 | `409` writing an overlay, "already has that slug", "is already the default" or "cannot carry a reward price feed" | The document conflicts with the rest of the draft: another market of the network keeps that slug, another market is the default, or the market's rewards contract names no reward token. The draft is open, and nothing was written | Change the document, not the draft. Choose another slug, or move it with both markets in one `PUT …/overlays`; move the default the same way, both markets in one request. Read both first, and send each one's `digest` under its key in `expectedDigests` (`{"1/usdc": "<digest>", "1/weth": "<digest>"}`), so a change made to either since is not undone. A market without a reward token takes `"rewardPriceFeed": null` and both rewards capabilities `false` |
-| `409` on activate or rollback, "the active version is …" | Somebody switched another version on after you looked | Read the status again and decide again |
-| A version is `invalid` with the failed check `served-network-reviewed` | It serves a market of a network nobody has described — a chain no version had before | An `invalid` version can no longer be changed. Hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)), which keeps what was reviewed in this one; describe the network there (step 5), then validate it and switch it on (steps 4, 5 and 6 of the first bring-up) |
+| `409` on activate, rollback or approve, "the active version is …", "the active version changed to … while this … was decided" or "other moves were written while this … was decided" | Somebody switched another version on after you looked, or while your request was deciding, or switched one on and back. Nothing of yours was recorded | Read the status again and decide again |
+| `409` on activate, `details.code` `APPROVAL_REQUIRED` | No approval of the version you may switch it on with: none was given, or it was given by you or another token of your name, has expired, was used, or was given while another version was on — the message names the version an approval is needed against. "Was no longer in force when it was written" is an approval that expired between the check of your request and its write | Have another admin approve it again, against the version on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)), then switch it on |
+| `409` on rollback, `details.code` `ROLLBACK_TARGET_INVALID` | A rollback goes back one step only, to the version the one on replaced when it was last activated, if that is older. This one is another — two steps back or more, never on, or newer — or nothing is on, or the version on was switched on in place of a newer one. The message names the version a rollback may restore now, or says that none may | Roll back to the version the message names, one step at a time, as [Switching back](#switching-back) says. To switch on any other version, approve it and activate it (steps 5 to 7 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
+| `400` on approve, "expectedActiveVersionId is required" | The approval does not say which version on its changes were read against | Read the changes, and send the version on as `expectedActiveVersionId` — `comparedWith` in their answer, or `null` when nothing is on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
+| `400` on approve, "expectedSnapshotChecksum is required" or "must be the 64 lowercase hex characters" | The approval does not name the snapshot whose changes were read, or names it in another form | Read the changes, and approve from them as step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) does, which sends their `snapshotChecksum` as `expectedSnapshotChecksum` |
+| `409` on approve, "… has the snapshot …, not … as this approval expected" | The checksum sent is not this version's: it came from another version's changes, or was copied wrong | Read this version's changes and approve from them (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
+| `409` on approve, "is on already" | The version is the one on: there is no change to approve | Nothing |
+| A version is `invalid` with the failed check `served-network-reviewed` | It serves a market of a network nobody has described — a chain no version had before | An `invalid` version can no longer be changed. Hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)), which keeps what was reviewed in this one; describe the network there (step 5), then validate it and switch it on (steps 4 to 7 of the first bring-up) |
 | A root failed with `OVERLAY_INVALID`, "is the default market by the decisions it inherits, but … already is the default" | The draft holds another default than the one its import inherits: the draft's default was moved to a market it holds before the import reached the market that opened by default, or a version that names another default was switched on while the import was running | If the draft's default was moved, the draft is still importing, and the root has attempts left (`attempts` below five in `GET /registry/v1/admin/sync-runs/<id>`): move the default back, import the rest, then move the default with both markets in one `PUT …/overlays`, with their digests under `expectedDigests` as in the row on a slug above. Otherwise continue the import until it ends — each request spends one of the root's five attempts — and hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)): it inherits the default the draft moved, or the one switched on, and imports both markets |
 | `idle` from import, "attempt … of this commit imported every root and is invalid" | The commit was imported completely and did not validate; another attempt would fail the same way, so the scheduled job does not make one | Read why it failed (`GET /registry/v1/admin/versions/<registryVersionId>`). Correct the decisions in a held attempt (step 1 of [Describing a new market](#describing-a-new-market)) and validate it, or wait for a new commit |
 | `idle` from import, "attempt … did not import every root; it is tried again after …" | Roots of the last attempt did not import — a chain that did not answer, or contracts the source names before they are deployed | Nothing: the scheduled job tries again then. To try now, force a new attempt |
@@ -1125,5 +1676,5 @@ whose reasons are in the draft it names.
 | `409 CONFLICT`, `details.code` `SYNC_ALREADY_RUNNING` | An import is in progress — the hourly one, a request you already sent, or one you are asking to change with `forceNewAttempt`, `holdForReview` or `sourceCommitSha`. Such a request that failed, with a `503` say, may have started its run first: sent again as it was, it is refused. "another invocation is importing right now" means an invocation holds the run this very moment. A request that failed gave it back as it failed, unless the database was still not answering then (`registry lease not released` in the worker's log); that one, like one stopped without an answer — by a deploy, or past the time or CPU a Worker is given — holds it until its lease runs out, at most 15 minutes | Continue it with an empty body until it says `completed`, sending it again a little later while another invocation is importing; only then ask for a new attempt. A run that every request fails on the same way never says `completed`: cancel it, as `sync-stalled` in [Keeping an eye on it](#keeping-an-eye-on-it) says |
 | Answers carry `X-Registry-Stale: <seconds>`, and the log has the error `registry database unreachable; answering from the version it last named` | The database could not be reached, so the API is answering from the version it last saw, and saying how old it is. Each isolate logs the error once a minute while this lasts | Check the database's health; the API recovers by itself once D1 answers, and starts returning `503` if the outage outlasts the configured window |
 | `503 UPSTREAM_UNAVAILABLE` from the registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from | Check the database's health; nothing in the registry needs changing |
-| `500 INTERNAL` from the registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug. The worker's log line `registry route failed` with the answer's `requestId` has the error | Apply the migrations if they are missing; otherwise report the log line |
+| `500 INTERNAL` from the registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug. The worker's log line `registry route failed` with the answer's `requestId` has the error. On an activation or a rollback, with "an activation requires an approval", "a rollback restores only the older version …" or "the active registry version moves only with its activation", it is a release from before approvals answering, after the environment's first approval: deployed again, or beside the release with approvals | Apply the migrations if they are missing; deploy the release with approvals, or a later one, to all traffic if an older one answers; otherwise report the log line |
 | The worker's log has the warning `computation cache unreadable` or `computation cache unwritable`, with what KV answered | KV refused a call to the namespace computed values are cached in, `kv_mainnet` or `kv_testnet`: `429` is a value written twice in a second, `503` KV not answering. The request was answered without the cache — a value it could not read was computed again from the chain, and one it could not write was not kept — so it was slower, and asked the node provider more. Each isolate says each once a minute while it lasts | Nothing for a `429` now and then. A `503` that keeps coming back is KV not answering: every request reads the chain while it lasts, and transaction history fails, so check Cloudflare's status and the node provider proxy |
