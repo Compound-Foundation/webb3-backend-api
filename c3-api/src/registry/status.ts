@@ -5,6 +5,7 @@ import { marketKey } from '../../lib/model/comet-registry.js';
 import { cacheStatus } from './cache.js';
 import type { CacheDeps } from './cache.js';
 import { registryConfig } from './config.js';
+import type { RegistryConfig } from './config.js';
 import { readChainCheck } from './drift.js';
 import type { ChainCheck, ChainDrift, UnreadNetwork } from './drift.js';
 import { approvalUsable } from './repository.js';
@@ -119,6 +120,14 @@ type RegistryStatus = {
     drifts:     ChainDrift[],
     unreadable: UnreadNetwork[],
   } | null,
+  /*
+   * Whether a version switched on or approved is announced (notifications.ts):
+   * whether a webhook is set, never where. A message given up is the log's to
+   * say, as `registry notification failed`.
+   */
+  notifications: {
+    webhook: RegistryConfig['webhook'],
+  },
   alerts: Alert[],
 };
 
@@ -589,6 +598,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
     },
     candidates: { importing: unreviewed, validated: awaiting, invalid: invalidCount },
     chainCheck,
+    notifications: { webhook: config.webhook },
     alerts,
   };
 }
