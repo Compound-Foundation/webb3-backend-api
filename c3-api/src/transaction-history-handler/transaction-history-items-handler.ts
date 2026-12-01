@@ -63,9 +63,12 @@ const PARALLEL_BATCH_SIZE = 10;
  * whatever the budget, and more only while it has loaded fewer than this. A
  * stream is read on toward its next item however long it has been quiet, so
  * a quiet history costs ranges, not items, and this is what bounds them. A
- * range costs at most one KV read, two calls to the node and one KV write, so
- * a page stays inside the KV operations an invocation may make, with its
- * enrichment beside it (README, "Workers Plan"). It also covers every stream
+ * range costs at most one KV read and one KV write, so a page stays inside
+ * the KV operations an invocation may make, with its enrichment beside it,
+ * and two calls to the node, but for a call the node provider proxy answers
+ * with `response too large`: that one is read again in halves, at most
+ * 1 + 2 × 32 calls in its place (ethGetLogs, MAX_REFUSALS), which this budget
+ * does not count (README, "Workers Plan"). It also covers every stream
  * served in November 2026 read back to its first block, about 130 to 145
  * ranges, which grow by about 60 a year: until about the end of 2027, the
  * first page of an account without history is done. An environment may lower
@@ -97,6 +100,20 @@ type LoadingRange = { end: Eth.BlockNumber, rawItems: Promise<RawTransactionHist
 
 // An item of a stream, with the block that ends the range it was read in
 type InRange<Item> = { rangeEnd: Eth.BlockNumber, item: Item };
+
+/*
+ * A promise a page starts ahead of what it answers, observed from the start:
+ * a page loads ranges, enriches items and reads latest blocks before it
+ * needs them, and returns once it holds `limit` items, or fails at the first
+ * one it awaits that failed. One it never awaits must not reject unobserved,
+ * while one it awaits still fails the page through the route's error
+ * handling: the promise returned is the one given, not the catch's. The
+ * evaluator observes its cache reads so (lib/symbolic/evaluator/workingset.ts).
+ */
+function observed<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => {});
+  return promise;
+}
 
 interface Cursor {
   network: KnownNetwork.Name;
@@ -414,7 +431,7 @@ async function getTransactionHistory(
         if (end === null) {
           break;
         }
-        rawItemsLoadingBatch[streamId].push({ end, rawItems: loadRange(stream, end) });
+        rawItemsLoadingBatch[streamId].push({ end, rawItems: observed(loadRange(stream, end)) });
         nextRangeEnd[streamId] = precedingEnd(stream, end);
         rangesLoaded += 1;
       }
@@ -496,7 +513,7 @@ async function getTransactionHistory(
       // Initialize and populate the first loading batch job to include the offset settings from query
       rawItemsLoadingBatch[streamId].push({
         end: startBlockNumber,
-        rawItems: loadRange(stream, startBlockNumber).then((rawItems) => {
+        rawItems: observed(loadRange(stream, startBlockNumber).then((rawItems) => {
           // Hash offset
           const offset = rawItems.findIndex(item => (
             item.transactionHash === cursor.transactionHash
@@ -507,7 +524,7 @@ async function getTransactionHistory(
           } else {
             return rawItems;
           }
-        }),
+        })),
       });
       rangesLoaded += 1;
       nextRangeEnd[streamId] = precedingEnd(stream, startBlockNumber);
@@ -550,7 +567,7 @@ async function getTransactionHistory(
             if (filterRawTransactionHistoryItem(networks, contractAddresses, rawItem)) {
               enrichingBatch[streamId].push({
                 rangeEnd,
-                item: enrichRawTransactionHistoryItem(accountAddress, network, rawItem),
+                item: observed(enrichRawTransactionHistoryItem(accountAddress, network, rawItem)),
               });
             }
           }
@@ -885,7 +902,7 @@ async function getTransactionHistory(
       };
       // one latest block per network the page reads a stream of, however many streams it has
       if (filterCanKeepItemsOf(networks, contractAddresses, m)) {
-        latestBlocks[m.network] ??= evaluate(pull1({ ethGetBlock: { apiHost, nodeHost, nodeKey, blockReference: 'latest', network: m.network } }));
+        latestBlocks[m.network] ??= observed(evaluate(pull1({ ethGetBlock: { apiHost, nodeHost, nodeKey, blockReference: 'latest', network: m.network } })));
       }
     });
 
