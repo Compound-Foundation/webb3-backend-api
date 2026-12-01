@@ -2,6 +2,7 @@ import t from 'tap';
 
 import * as Eth      from '../../../../lib/eth-constants.js';
 import * as Debug    from '../../../../lib/debug-log.js';
+import * as jsonRpc  from '../../../../lib/json-rpc.js';
 import * as Flags    from '../../../../lib/flags.js';
 import { BigNumber } from '../../../../lib/bignumber.js';
 import { BigFixnum } from '../../../../lib/bigfixnum.js';
@@ -16,10 +17,11 @@ import '../../../../shim/node-self.js';
 
 /*
  * A node provider refuses an eth_getLogs whose logs do not fit one answer,
- * and the node provider proxy masks the refusal as "upstream error". The
- * node here refuses a range that holds more than `cap` of the account's
- * logs, one log for each entry of `blocks`, so a block named twice holds
- * two. It records every range it is asked for.
+ * and the node provider proxy answers the refusal with its own error,
+ * RESPONSE_TOO_LARGE. The node here refuses a range that holds more than
+ * `cap` of the account's logs, one log for each entry of `blocks`, so a
+ * block named twice holds two, with that error, or with `error` when one is
+ * named. It records every range it is asked for.
  */
 const flags = Flags.parseWithDefaults(process.env);
 const debug = Debug.MakeLogger([]).configure(process.env);
@@ -27,7 +29,7 @@ const debug = Debug.MakeLogger([]).configure(process.env);
 const CONTRACT = '0x784efeb622244d2348d4f2522f8860b96fbece89';
 const TOPIC    = '0xfa56f7b24f17183d81894d3ac2ee654e3c26388d17a28dbd9549b8114304e1f4';
 
-type Node = { cap: number, blocks: number[], asked: Array<[ number, number ]> };
+type Node = { cap: number, blocks: number[], asked: Array<[ number, number ]>, error?: jsonRpc.Error };
 
 function logAt(block: number, index: number) {
   return {
@@ -63,7 +65,7 @@ function serve(node: Node): void {
         .filter(({ block }) => block >= from && block <= to)
         .map(({ block, index }) => logAt(block, index));
       return logs.length > node.cap
-        ? { jsonrpc: '2.0', id, error: { code: -32000, message: 'upstream error' } }
+        ? { jsonrpc: '2.0', id, error: node.error ?? jsonRpc.RESPONSE_TOO_LARGE }
         : { jsonrpc: '2.0', id, result: logs };
     });
     return new Response(JSON.stringify(body instanceof Array ? responses : responses[0]));
@@ -119,6 +121,19 @@ t.test('a node that refuses every range fails it after at most 1 + 2 × MAX_REFU
   t.ok(node.asked.length > 1 && node.asked.length <= 1 + 2 * MAX_REFUSALS,
     `${node.asked.length} calls, at most ${1 + 2 * MAX_REFUSALS}`);
 });
+
+/*
+ * Any other error says nothing of the range: the proxy's mask of a rate limit
+ * or of a provider that failed the call, and a provider's own -32005, which
+ * Infura answers a rate limit with too, when the proxy does not mask it.
+ */
+for (const error of [ { code: -32000, message: 'upstream error' }, { code: -32005, message: 'daily request count exceeded, request rate limited' } ]) {
+  t.test(`a range the node fails with another error is not split, and fails on its first call (${error.message})`, async t => {
+    const node: Node = { cap: -1, blocks: [], asked: [], error };
+    await t.rejects(logsOf(node, [ 0, 9_999_999 ]), /call error/, 'the range fails as the node did not serve it');
+    t.same(node.asked, [ [ 0, 9_999_999 ] ], 'after one call');
+  });
+}
 
 t.test('a single block with more logs than one answer holds fails', async t => {
   const node: Node = { cap: 8, blocks: Array.from({ length: 20 }, () => 7), asked: [] };
