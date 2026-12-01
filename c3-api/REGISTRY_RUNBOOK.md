@@ -1139,18 +1139,19 @@ expired unused, step 5 is done again.
   against it, and approve from them.
 - `503`, `500`, or no answer: the approval may have been given all the
   same. After a `503` or a `500` it is then not announced; with no answer at
-  all it may have been. An approval asked again is another one, so look
-  first: one under `approvals` in `GET /registry/v1/admin/versions/$V` by
-  your name (`actor`) from within five minutes of when you sent the
-  request, by the worker's clock, may be it, or another of yours. Make sure
-  the channel has heard of each such approval, telling it of one whose
-  message is not there, and do not ask again; if none was given after all,
-  the switch of step 6 is refused with `APPROVAL_REQUIRED`, and you ask
-  then. Ask again only while `$V` has not been switched on since you
-  asked: its `activations` there list no move from five minutes before you
-  sent the request on. One that has been, even one rolled back since, is
-  somebody's decision, made after yours, which an approval asked again would
-  let through once more: read its changes again and decide again.
+  all it may have been. Look first: one under `approvals` in
+  `GET /registry/v1/admin/versions/$V` by your name (`actor`) from within
+  five minutes of when you sent the request, by the worker's clock, may be
+  it, or another of yours. Make sure the channel has heard of each such
+  approval, telling it of one whose message is not there, and do not ask
+  again. With none there, ask again, but only while `$V` has not been
+  switched on since you asked: its `activations` there list no move from
+  five minutes before you sent the request on. One that has been, even one
+  rolled back since, is somebody's decision, made after yours, which an
+  approval asked again would let through once more: read its changes again
+  and decide again. Asked again when the first was given after all, it is a
+  second approval, announced as well: the switch that uses one of them
+  overtakes the other.
 
 ### 6. Switch it on
 
@@ -1686,14 +1687,11 @@ now: a rollback from that version (`previousVersionId`, its id) by your
 name, from five minutes before you sent the request on, by the worker's
 clock, may be this request's, or another of yours. Make sure the channel
 has heard of each such rollback, telling it of one whose message is not
-there, and do not send the request again. With none there, send it again
-only while nothing has moved since you sent it: that version is still on
-(`activeVersionId` in `GET /registry/v1/admin/versions`), and its
-`activations` list no move from five minutes before you sent the request
-on. A move there is somebody's decision, made after yours, even one that
-switched that version off and on again, which a rollback sent again would
-undo, or one too close to tell, your own step back before this one among
-them: read the status and decide again.
+there, and do not send the request again. With none there, do not send it
+again as it was either: read the status and decide again, as a new rollback,
+from what is on and the moves its version lists then. A rollback sent again
+on what you read before could undo a switch made since, even one that
+switched that version off and on again.
 
 A rollback needs nobody's approval: undoing a bad version takes one person,
 with any `admin` token. It goes back one step: to the version the one on
