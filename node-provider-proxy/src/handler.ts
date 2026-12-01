@@ -356,11 +356,7 @@ export async function handleRequest(
       maskedResponses.push(response);
       continue;
     }
-    if (!settings.retryIndividualFailedRpcs) {
-      erroredResponses.push(response);
-    }
     const rpc = rpcs.find(({ id }) => id === response.id)!;
-    erroredRpcs.push(rpc);
     logRpcError({
       app,
       rpc,
@@ -368,6 +364,15 @@ export async function handleRequest(
       network: canonicalName,
       endpoint: nodeEndpoint,
     });
+    // logs too many for one answer, which the client can read in parts: answered as such, not retried
+    if (settings.reportResponseTooLarge && isRefusalForSize(rpc, response.error)) {
+      maskedResponses.push({ ...response, error: { ...jsonRpc.RESPONSE_TOO_LARGE } });
+      continue;
+    }
+    if (!settings.retryIndividualFailedRpcs) {
+      erroredResponses.push(response);
+    }
+    erroredRpcs.push(rpc);
   }
 
   /*
@@ -411,7 +416,6 @@ export async function handleRequest(
           maskedResponses.push(response);
           continue;
         }
-        erroredResponses.push(response);
         logRpcError({
           app,
           rpc,
@@ -419,6 +423,11 @@ export async function handleRequest(
           network: canonicalName,
           endpoint: fallback,
         });
+        if (settings.reportResponseTooLarge && isRefusalForSize(rpc, response.error)) {
+          maskedResponses.push({ ...response, error: { ...jsonRpc.RESPONSE_TOO_LARGE } });
+          continue;
+        }
+        erroredResponses.push(response);
       }
     } else {
       // with no other provider to ask, the errors are the answer
@@ -461,6 +470,20 @@ export async function handleRequest(
  */
 function isFailure(response: jsonRpc.Response): response is jsonRpc.Response & { error: NonNullable<jsonRpc.Response['error']> } {
   return response.error !== undefined && !jsonRpc.isExecutionReverted(response.error);
+}
+
+/*
+ * A provider's refusal of an eth_getLogs whose logs do not fit one answer, as
+ * Alchemy words it — "Log response size exceeded", over 10,000 logs — and as
+ * Infura does: "query returned more than 10000 results". The same range asked
+ * in parts is answered. Where the settings say so, the proxy answers it with
+ * its own error rather than retry it at the fallback, which answers an
+ * eth_getLogs in ranges of at most 10,000 blocks, and mask it. An answer whose
+ * id names no call refuses nothing the proxy knows of.
+ */
+function isRefusalForSize(rpc: jsonRpc.Request | undefined, error: jsonRpc.Error): boolean {
+  return rpc?.method === 'eth_getLogs'
+    && /log response size exceeded|query returned more than \d+ results/i.test(error.message);
 }
 
 function findMatchingEndpoint(

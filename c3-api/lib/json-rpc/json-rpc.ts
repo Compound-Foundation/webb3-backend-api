@@ -37,6 +37,8 @@ function configure<FetchFailure>({
     configure,
     formatError,
     isExecutionReverted,
+    RESPONSE_TOO_LARGE,
+    isResponseTooLarge,
     NotServed,
     isNotServed,
     expectBatch,
@@ -369,6 +371,20 @@ function isExecutionReverted(error: JsonRpcError): boolean {
 }
 
 /*
+ * The error the node provider proxy answers an eth_getLogs with when the
+ * provider refused it because its logs do not fit one answer, where the
+ * proxy reports that (node-provider-proxy, reportResponseTooLarge). -32005
+ * is the code EIP-1474 gives a request over a limit. The proxy masks every
+ * other error of a provider, so this one alone says something of the range:
+ * read in parts, it holds fewer logs in each.
+ */
+const RESPONSE_TOO_LARGE = { code: -32005, message: 'response too large' } as const;
+
+function isResponseTooLarge(error: JsonRpcError): boolean {
+  return error.code === RESPONSE_TOO_LARGE.code && error.message === RESPONSE_TOO_LARGE.message;
+}
+
+/*
  * assert that a given HTTP Request object contains JSON-RPC requests.
  *
  * it may contain one request as the body, or an array of requests in the
@@ -616,6 +632,9 @@ export {
   postBatch,
   formatError,
   isExecutionReverted,
+  // the node provider proxy's answer to logs that do not fit one answer
+  RESPONSE_TOO_LARGE,
+  isResponseTooLarge,
   // a request the node did not serve
   NotServed,
   isNotServed,

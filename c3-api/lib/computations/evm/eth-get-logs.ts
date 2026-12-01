@@ -32,7 +32,7 @@ type EthGetLogs = Compute.Spec<{
  */
 const { implement, pipe1, join } = Compute.Functor<EthGetLogs>({});
 
-// the refused calls one range may split before it fails (compute)
+// the calls refused for their size that one range may split before it fails (compute)
 const MAX_REFUSALS = 32;
 
 /*
@@ -88,24 +88,27 @@ const ethGetLogs = implement({
     };
     logsDebug.log(`eth_getLogs`, debugPayload);
     /*
-     * A range the node answers with an error is read again in two halves,
-     * and so is each half the node refuses in turn, down to a single block;
-     * the logs of the halves, in block order, are the range's.
+     * A range the node refuses because its logs do not fit one answer is
+     * read again in two halves, and so is each half it refuses in turn, down
+     * to a single block; the logs of the halves, in block order, are the
+     * range's.
      *
-     * Node providers refuse a range whose logs do not fit one answer: they
-     * cap eth_getLogs at a number of logs, about 10,000, or at a size. The
-     * node provider proxy masks every such refusal as "upstream error"
-     * (node-provider-proxy/src/handler.ts), so the refusal cannot be told
-     * from another error, and any error splits the range. The ranges of a
-     * very active account's history, which span many days of blocks, are
-     * refused this way.
+     * Node providers cap the logs of one eth_getLogs answer, at about 10,000
+     * or at a size. The node provider proxy answers a provider's refusal of a
+     * range over the cap with an error of its own, jsonRpc.RESPONSE_TOO_LARGE
+     * (node-provider-proxy/src/handler.ts), and masks every other error. The
+     * ranges of a very active account's history, which span many days of
+     * blocks, are refused this way. Any other error says nothing of the
+     * range and fails it on its first call: a rate limit, or a provider
+     * that is down, is not asked again in parts.
      *
-     * The splits of one range share MAX_REFUSALS: an error that every half
-     * repeats, which is not about size, fails the range after at most
-     * 1 + 2 × MAX_REFUSALS calls, rather than reading it block by block. A
-     * request the proxy fails as a whole, because no provider answered it,
-     * is not split: it fails before an answer reaches this point
-     * (json-rpc.ts, postBatch).
+     * The splits of one range share MAX_REFUSALS: a range refused in more
+     * parts fails after at most 1 + 2 × MAX_REFUSALS calls, rather than being
+     * read block by block. The logs of its halves are all held until they are
+     * joined, so a range read in many parts costs memory as well as calls
+     * (README, "Workers Plan"). A request the proxy fails as a whole, because
+     * no provider answered it, is not split either: it fails before an answer
+     * reaches this point (json-rpc.ts, postBatch).
      */
     let refusals = 0;
     const read = (from: Eth.BlockNumber, to: Eth.BlockNumber): Redex<EvmRpc, EthGetLogs['returns']> => {
@@ -126,12 +129,12 @@ const ethGetLogs = implement({
           }
           refusals++;
           const where = `ethGetLogs(${addresses} on ${network} from ${from} to ${to})`;
-          if (from >= to || refusals > MAX_REFUSALS) {
+          if (!jsonRpc.isResponseTooLarge(error) || from >= to || refusals > MAX_REFUSALS) {
             logsDebug.error(`eth_getLogs`, { error, refusals }, { ...debugPayload, blockRange: [ from, to ] });
             throw notServed(where, error);
           }
           const middle = from + Math.floor((to - from) / 2);
-          logsDebug.warn(`${where} refused; reading it in two halves`, { error, refusals });
+          logsDebug.warn(`${where} refused for its size; reading it in two halves`, { error, refusals });
           return join([
             [ read(from, middle), read(middle + 1, to) ],
             ([ older, newer ]) => [ ...older, ...newer ],
