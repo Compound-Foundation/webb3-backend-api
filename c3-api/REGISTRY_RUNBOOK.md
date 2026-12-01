@@ -166,6 +166,10 @@ commands after it.
     && npx wrangler secret put COMET_GITHUB_TOKEN --env "$ENVIRONMENT"
   ```
 
+- The environment announces every approval, and every version switched on or
+  rolled back to, in the team's channel:
+  [Announcing changes](#announcing-changes) sets that up, once. Without it
+  nothing is announced.
 - [The preflight](#the-preflight) has passed on the commit being deployed.
 
 Nothing of the bring-up runs on your machine but the requests and the
@@ -179,6 +183,41 @@ installed, after setting your token:
 ```sh
 export TOKEN='<your admin token>'
 ```
+
+Keep the `https://`. The address read gives it, and the routing check below
+refuses any other `API` before a token goes out, so no command here sends
+your token over plain `http`; send none that way by other means either. The
+admin API refuses a request sent over plain `http` (`403`, `details.code`
+`HTTPS_REQUIRED`) without reading its token, but the token has crossed the
+network in clear text by then: drop it, as
+[The admin tokens](#the-admin-tokens) says of a token that may have leaked.
+Only a worker on your own machine is reached over `http`, as in
+[the preflight](#the-preflight).
+
+That refusal is the worker's. On a custom domain, such as production's, a
+request over plain `http` reaches the worker only if the domain's Cloudflare
+zone does not redirect `http` to `https` first, as its Always Use HTTPS
+setting or a redirect rule does
+([Workers with Page Rules](https://developers.cloudflare.com/workers/configuration/workers-with-page-rules/#always-use-https),
+last updated Apr 23, 2026, lists Always Use HTTPS as respected from a client
+to a Worker). A redirect answers before the worker runs: the token crosses
+the network in clear text all the same, and a client that follows the
+redirect and keeps its `Authorization` header goes on working. Check once on
+each custom domain, with no token, so that nothing is sent in clear text:
+
+```sh
+: "${API:?read it first, as above}" && curl --disable -sS -o /dev/null -w '%{http_code}\n' "http://${API#https://}/registry/v1/admin/status"
+```
+
+`403` is the worker's refusal. A `301`, or another redirect, is the zone's,
+and it can stay: it keeps every other route on `https`, and a token sent to
+an `http://` address is dropped all the same, though nothing refused its
+request. Only a zone that redirects with a rule of its own can leave
+`/registry/v1/admin/` out of it, for the worker to refuse such a request;
+Always Use HTTPS redirects every request, on every host of the zone. A
+`curl: (N) …` line, with `000`, is a request that did not reach the domain:
+run it again. Any other code is neither the worker's refusal nor the zone's
+redirect: run it without `-o /dev/null` to see the answer.
 
 Once the environment lists your token, the status names the environment that
 answers at `API`, which must be `$ENVIRONMENT`; any other answer is one step 5
@@ -194,8 +233,9 @@ API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --nopr
 Every command below that sends your token runs the same check first, in
 the same command: from the root of the checkout,
 `(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable …`,
-and in step 5 of [The admin tokens](#the-admin-tokens), which runs in
-`c3-api`, `API="$API" node dist/scripts/environment-routing.js && curl --disable …`.
+and in step 5 of [The admin tokens](#the-admin-tokens) and step 3 of
+[Announcing changes](#announcing-changes), which run in `c3-api`,
+`API="$API" node dist/scripts/environment-routing.js && curl --disable …`.
 Send every request that carries your token this way, those this runbook
 names only in prose too. A route that has moved since, while you waited for
 an import or after a deploy, stops the command before the token goes out,
@@ -458,12 +498,15 @@ API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --nopr
 step 4 stopped before reading it, it also put nothing: run step 4 again once
 what stopped it is fixed. Otherwise read `API` again, as
 [Before you start](#before-you-start) says, or, for a worker on your own
-machine, run `export API=http://localhost:8787`. A `curl: (N) …` line is a
-request that did not reach the API, the host down or out of reach: wait for
-the host. Either way nothing was checked: run the block again. If `jq`
-reports a parse error, that answer is not JSON: run its line again, its
-check with it, without its `| jq …` to see it. Any other answer to the first
-request names its `code` and `message`, and the second prints that `code`:
+machine, run `export API=http://localhost:8787`. The check's
+`API is …, and the environment …'s address is …` is an `API` set by hand,
+such as an `http://` one: nothing was sent; read `API` again the same way. A
+`curl: (N) …` line is a request that did not reach the API, the host down or
+out of reach: wait for the host. Either way nothing was checked: run the
+block again. If `jq` reports a parse error, that answer is not JSON: run its
+line again, its check with it, without its `| jq …` to see it. Any other
+answer to the first request names its `code` and `message`, and the second
+prints that `code`:
 
 - `UNAUTHORIZED` (`401`), "a bearer token is required": `NEW_TOKEN` is empty
   in this shell.
@@ -499,10 +542,136 @@ does. Step 3's check tells them apart: the old token's entry,
 `"new":false`, must show the cutoff you gave it. Both tokens are taken until
 then: the holder switches, and after it the old one is refused as expired.
 Drop its entry the next time you put the list. A token that may have leaked
-is not rotated: drop its entry and put the list, which refuses it. Step 5
-with that token then answers "the bearer token is not valid"; run that
+is not rotated: drop its entry and put the list, which refuses it from then
+on. One sent over plain `http` may have: the worker refused the request
+(`403`, `HTTPS_REQUIRED`), but the token crossed the network in clear text to
+get there.
+Step 5 with that token then answers "the bearer token is not valid"; run that
 check again after the next put, since a list made from an older copy would
 put the token back (step 3).
+
+### Announcing changes
+
+Every move that changes what the registry serves — switching a version on,
+or rolling back to one — is posted to the team's channel once it is made, so
+the people who answer for the markets hear of it, whoever made it. So is
+every approval, once it is given, so the channel most often hears of a
+version about to go on before it does; nothing holds the switch back until
+it has. Messages go in no promised order, an approval's after that of the
+switch that used it among them, so each says when its move was made, or its
+approval given. Nothing else is posted: not an import, a
+validation or a review, nor a move that changed nothing, nor a move or an
+approval that was refused. The channel reads:
+
+> [production] bob approved registry version c0d77dad-… (commit a34d9b5)
+> at 2026-11-04T11:00:00.000Z until 2026-11-05T11:00:00.000Z, against
+> d9698ddd-…. Markets: 1 added, 0 removed, 2 changed, 0 no longer served;
+> networks: 1 added, 0 removed, 0 changed. Reason: "read the changes"
+>
+> [production] alice activated registry version c0d77dad-… (commit a34d9b5)
+> at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob.
+> Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks:
+> 1 added, 0 removed, 0 changed. Reason: "switch on the new commit"
+
+The message carries the same facts for a program to read as well
+(`registryEvent`, [API.md](./API.md#registry-v1)).
+
+**1. Make a webhook** in Slack for the team's channel: an app with
+Incoming Webhooks switched on, added to that channel. Its URL,
+`https://hooks.slack.com/services/…`, is the credential: whoever holds it can
+post to the channel. Keep it in the team's password manager, never in a
+ticket, a chat or the repository.
+
+**2. Test it** with a message of the shape the worker sends. The command
+asks for the URL without echoing it, so it stays out of the shell's history,
+and hands it to curl on its standard input, as its configuration, rather
+than in its arguments, which other processes on the machine can read:
+
+```sh
+printf 'The webhook URL: ' && read -rs WEBHOOK && echo && printf 'url = "%s"\n' "$WEBHOOK" \
+  | curl --disable -sS --proto '=https' -K - -X POST -H 'Content-Type: application/json' -d '{
+  "text": "[production] a test of the registry webhook: nothing was switched on",
+  "unfurl_links": false,
+  "unfurl_media": false,
+  "registryEvent": {
+    "kind": "activate", "environment": "production", "at": "2026-11-04T12:00:00.000Z",
+    "actor": "alice", "reason": "a test of the webhook",
+    "version": {
+      "id": "00000000-0000-4000-8000-000000000000", "sourceRepository": "compound-foundation/comet",
+      "sourceCommitSha": "0000000000000000000000000000000000000000",
+      "checksum": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "previousVersion": null, "activationId": "00000000-0000-4000-8000-000000000001", "approval": null, "changes": null
+  }
+}'; unset WEBHOOK
+```
+
+**You should see** `ok`, and the text in the channel. Anything else is what
+Slack says is wrong: `no_service` or `invalid_token` is a webhook removed or
+mistyped, `channel_not_found` or `channel_is_archived` its channel gone, and
+`invalid_payload` a body it did not take. A `curl: (N) …` line is a request
+that did not reach Slack, such as a URL copied wrong, one that is not
+`https`, or no network: check it and run it again.
+
+**3. Put it into the environment**, in `c3-api`. The command reads the
+environment's address and checks the account first, as
+[Before you start](#before-you-start) says of every secret; Wrangler then
+prompts for the URL, and it takes effect without a deploy, or, put before
+this release is deployed, with its deploy:
+
+```sh
+npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null \
+  && npx wrangler kv key list --binding kv_mainnet --env "${ENVIRONMENT:?export it first}" --remote --prefix account-check > /dev/null \
+  && npx wrangler secret put COMET_REGISTRY_WEBHOOK_URL --env "$ENVIRONMENT"
+```
+
+Where the address read or the account check stops, nothing is put:
+[Before you start](#before-you-start) says why each stops. Then check it,
+still in `c3-api`, the routing checked first, as every request that carries
+your token is:
+
+```sh
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq -r '.notifications.webhook // .error.code'
+```
+
+**You should see** `on`. `invalid` is a value that is not an `https` URL, or
+one with a username or a password in it, which raises `configuration-invalid`
+as well and is never posted to: put it again. `off` is no value at all. `null` is a release from before
+announcements answering, and a `jq: parse error` an answer that is not JSON,
+such as that of a release from before the registry: the secret is put all
+the same and takes effect with this release, so check again once it is
+deployed, or run the line again, its check with it, without its `| jq …` to
+see the answer. A `curl: (N) …` line is a request that did not reach the
+API: run it again. Any other word is an error code, which
+[When something goes wrong](#when-something-goes-wrong) explains.
+
+**It is best effort.** A message is sent once the move is made or the
+approval given, and given up when the webhook has not answered in 5 seconds,
+or answers with a redirect, which is never followed: a message goes to the
+webhook's URL alone. It never fails or delays the command. What was approved
+and switched on, by whom and why is recorded either way:
+`GET /registry/v1/admin/versions/<id>` lists every move of a version under
+`activations`, and every approval of it under `approvals`. A message given
+up is in the worker's log as `registry notification failed`, never with the
+webhook's URL ([When something goes wrong](#when-something-goes-wrong)). A
+move or an approval whose command failed is not announced, even one the
+database made but whose answer it lost: steps 5 and 6 of
+[the first bring-up](#bringing-an-environment-up-for-the-first-time), and
+[Switching back](#switching-back) for a rollback, say how to tell.
+
+**To replace the webhook**, make the new one, test it and put it (steps 1 to
+3), then remove the old one in Slack. **To stop announcing**, delete the
+secret, in `c3-api`, the address read and the account checked first as in
+step 3:
+
+```sh
+npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null \
+  && npx wrangler kv key list --binding kv_mainnet --env "${ENVIRONMENT:?export it first}" --remote --prefix account-check > /dev/null \
+  && npx wrangler secret delete COMET_REGISTRY_WEBHOOK_URL --env "$ENVIRONMENT"
+```
+
+A worker you run on your own machine announces too when `.dev.vars` sets the
+webhook: use a channel of your own there, never the team's.
 
 ### The preflight
 
@@ -521,6 +690,8 @@ step 5 approves the version with one, and step 6 switches it on with the
 other — a `COMET_GITHUB_TOKEN`, and the `NODE_PROXY_HOST` and
 `NODE_PROXY_KEY` of a deployed node provider proxy whose providers keep
 archive state: the creation blocks are read at past blocks.
+Leave `COMET_REGISTRY_WEBHOOK_URL` out, or name a channel of your own:
+steps 5 and 6 approve a version and switch it on, which is announced.
 The local source is the one production imports,
 `Compound-Foundation/comet` at `main`. Then start the worker on an empty
 database, kept apart from your usual local one:
@@ -934,12 +1105,14 @@ so the approval covers those changes and no others. In its answer, look at
 **Why.** A version is switched on by two people: one who approves it, and
 another who switches it on. The approval covers exactly the snapshot read,
 which can no longer change, against what is on now, and lets one switch
-through. It cannot be taken back: one given by mistake, or with a token that
-may have leaked, stays usable by any other admin until it expires, is used,
-or a move switches its version on. Another version going on only suspends
-it: a move back to the version it was given against, a rollback among them,
-makes it usable again. Tell the other admins, so that nobody uses it before
-its `expiresAt`.
+through. It is announced in the team's channel
+([Announcing changes](#announcing-changes)). It cannot be taken back: one
+given by mistake, or with a token that may have leaked, stays usable by any
+other admin until it expires, is used, or a move switches its version on.
+Another version going on only suspends it: a move back to the version it was
+given against, a rollback among them, makes it usable again. Tell the other
+admins, so that nobody uses it before its `expiresAt`, and the channel too,
+where its message may not have reached.
 
 **You should see** `"usable": true`, and an `expiresAt` a day ahead
 (`COMET_REGISTRY_APPROVAL_TTL_S`): step 6 has until then. Once it has
@@ -964,6 +1137,20 @@ expired unused, step 5 is done again.
 - `409`, "the active version is …, not … as this approval expected": a
   version is on that was not when you read the changes; read them again,
   against it, and approve from them.
+- `503`, `500`, or no answer: the approval may have been given all the
+  same. After a `503` or a `500` it is then not announced; with no answer at
+  all it may have been. Look first: one under `approvals` in
+  `GET /registry/v1/admin/versions/$V` by your name (`actor`) from within
+  five minutes of when you sent the request, by the worker's clock, may be
+  it, or another of yours. Make sure the channel has heard of each such
+  approval, telling it of one whose message is not there, and do not ask
+  again. With none there, do not send it again as it was: start this step
+  again, from the changes read against what is on then, and approve from
+  them if you still mean to. An approval asked again on what you read before
+  could let a version through once more after a switch and a rollback made
+  since. One given anew when the first was given after all is a second
+  approval, announced as well: the switch that uses one of them overtakes
+  the other.
 
 ### 6. Switch it on
 
@@ -995,10 +1182,12 @@ undoing theirs.
 
 **Why.** The registry moves to the new list in one step, and `/registry/v1`
 serves it from then on. It is recorded with your reason and the approval it
-used. A rollback undoes a switch when the version it replaced is older
-([Switching back](#switching-back)). This first switch replaced nothing, and
-a switch to an older version replaces a newer one, so neither is undone that
-way: what follows either is another switch, approved as in step 5.
+used, announced in the team's channel
+([Announcing changes](#announcing-changes)). A rollback undoes a switch when
+the version it replaced is older ([Switching back](#switching-back)). This
+first switch replaced nothing, and a switch to an older version replaces a
+newer one, so neither is undone that way: what follows either is another
+switch, approved as in step 5.
 
 **You should see** `"changed": true` and an `approvalId`.
 
@@ -1007,6 +1196,22 @@ approval you may use. The message says against which version one is needed.
 Step 5 was not done, was done with your own token or another of your name,
 has expired, was used, or was given while another version was on: have it
 done again.
+
+`503`, `500`, or no answer: the switch may have been made all the same.
+After a `503` or a `500` it is then not announced; with no answer at all it
+may have been. Do not send it again before you know: sent once somebody has
+switched `$V` off, it would switch it on again, as a move of its own. Give
+it a minute, then look at two things. First, whatever is on now, under
+`activations` in `GET /registry/v1/admin/versions/$V`: a switch onto `$V`
+by your name from five minutes before you sent the request on, by the
+worker's clock, which yours need not match, may be this request's, or
+another of yours. Make sure the channel has heard of each such switch,
+telling it of one whose message is not there, and do not send the request
+again. With none there, do not send it again as it was either: read what is
+on (`activeVersionId` in `GET /registry/v1/admin/versions`) and the moves
+its version lists then, and decide again, with an approval in force against
+what is on (step 5). A switch sent again on what you read before could undo
+a move made since, even one that brought that version back.
 
 ### 7. Check that it is on
 
@@ -1465,16 +1670,34 @@ Content-Type: application/json
 The body names the version you are undoing as `expectedActiveVersionId`. If
 somebody has switched another version on since you looked, the rollback is
 refused with `409` naming it, rather than undoing their switch: read the
-status again and decide again.
+status again and decide again. A rollback is announced in the team's channel
+as one, with the version it went back to and the one it left.
+
+A rollback answered `503` or `500`, or not answered, may have been made all
+the same. After a `503` or a `500` it is then not announced; with no answer
+at all it may have been. Do not send it again before you know: give it a
+minute, then look at two things, both under `activations` in
+`GET /registry/v1/admin/versions/<that id>` of the version you are undoing,
+the one the body named as `expectedActiveVersionId`. First, whatever is on
+now: a rollback from that version (`previousVersionId`, its id) by your
+name, from five minutes before you sent the request on, by the worker's
+clock, may be this request's, or another of yours. Make sure the channel
+has heard of each such rollback, telling it of one whose message is not
+there, and do not send the request again. With none there, do not send it
+again as it was either: read the status and decide again, as a new rollback,
+from what is on and the moves its version lists then. A rollback sent again
+on what you read before could undo a switch made since, even one that
+switched that version off and on again.
 
 A rollback needs nobody's approval: undoing a bad version takes one person,
 with any `admin` token. It goes back one step: to the version the one on
 replaced when it was last activated, if that is older. To go further back,
-roll back again from the version you restored. Anything else is refused with
-`409` and `details.code` `ROLLBACK_TARGET_INVALID`, whose message names the
-version a rollback may restore now, or says that none may: a version two
-steps back, one never on, or one newer than the one on is switched on as
-steps 5 to 7 of the first bring-up do, with another admin's approval.
+roll back again from the version you restored; each step is announced on its
+own. Anything else is refused with `409` and `details.code`
+`ROLLBACK_TARGET_INVALID`, whose message names the version a rollback may
+restore now, or says that none may: a version two steps back, one never on,
+or one newer than the one on is switched on as steps 5 to 7 of the first
+bring-up do, with another admin's approval.
 
 Every import after this starts from the version you went back to, a new
 attempt of the commit you switched off included: what was reviewed for the
@@ -1568,14 +1791,15 @@ Authorization: Bearer {{TOKEN}}
 which version is on, who switched it on and who approved that, whether its
 data is cached, when
 the source was last checked, how the last import went, which drafts are
-still open, and when the chain was last read again, and for which version
-(`chainCheck`).
+still open, when the chain was last read again, and for which version
+(`chainCheck`), and whether moves and approvals are announced
+(`notifications`).
 
 When `alerts` is not empty, each name says what to do:
 
 | Alert | What it means | What to do |
 |---|---|---|
-| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, and a read takes the default in its place — an approval given meanwhile lasts the default day | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit |
+| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place — an approval given meanwhile lasts the default day — and nothing is announced to a webhook that is not an `https` URL, or carries a username or a password | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit. `COMET_REGISTRY_WEBHOOK_URL` is a secret instead: put it again, as the `https` URL of the webhook (step 3 of [Announcing changes](#announcing-changes)), or delete it (**To stop announcing** there) |
 | `no-active-version` | Nothing is switched on, so the registry's public reads answer `503` | Bring a version up — [Bringing an environment up for the first time](#bringing-an-environment-up-for-the-first-time) |
 | `candidate-awaiting-review` | A draft is held for review and no import is running | Review it, then validate it (step 4 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `candidate-awaiting-activation` | A new commit was imported and validated, and is waiting to be switched on; `candidates.validated` names it | [When the source changes](#when-the-source-changes). The alert holds until a version at least that new is switched on: one you decide not to switch on keeps it raised until a newer commit's version is |
@@ -1590,10 +1814,11 @@ When `alerts` is not empty, each name says what to do:
 | `snapshot-not-cached` | The active version is not in the cache | Harmless by itself — the next request refills it. If it persists, the KV namespace is misconfigured for this environment |
 | `cache-unreadable` | The KV namespace itself did not answer | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails |
 
-A monitor sends this request alone, `GET $API/registry/v1/admin/status`,
-every few minutes, with a `monitor` token of its own, and alerts when
-`alerts` is not empty, or when the request fails. It runs no routing check,
-so give it no other token: its role reads the status and nothing else.
+A monitor sends this request alone, `GET $API/registry/v1/admin/status` at
+the environment's `https://` address, every few minutes, with a `monitor`
+token of its own, and alerts when `alerts` is not empty, or when the request
+fails. It runs no routing check, so give it no other token: its role reads
+the status and nothing else.
 
 ## What the registry keeps
 
@@ -1649,9 +1874,10 @@ whose reasons are in the draft it names.
 | `401`, "the bearer token has expired" | Your token's `notAfter` has passed: it was rotated out | Use the token that replaced it, or ask the environment's owner for one |
 | `403`, "the token … has the role …, and this route needs …" | Your token's role does not reach the route; `details.requiredRole` names the role that does | Ask for a token with that role, or ask its holder to make the change |
 | `403`, "the administrative API is misconfigured in this environment: …", or "… is not configured …" | The environment has no token in its list, or a list the worker cannot read, so every token is refused | Step 5 of [The admin tokens](#the-admin-tokens) says what each message means and what to do |
+| `403`, `details.code` `HTTPS_REQUIRED`, "the administrative API takes requests over https only", or a `301` to the `https://` address | The request was sent to an `http://` address. The worker refused it without reading its token — or, on a custom domain whose zone redirects `http` itself, Cloudflare redirected it before the worker ran — but the token crossed the network in clear text to get there | Send it to the `https://` address ([Before you start](#before-you-start)), and drop the token as one that may have leaked ([The admin tokens](#the-admin-tokens)): its holder is given a new one. A redirect is the zone's, and may stay ([Before you start](#before-you-start)) |
 | `413` | The request body is larger than the route takes | Send less: a directory of overlays in several requests |
-| `429`, "too many administrative requests from this address" | More than 60 administrative requests in a minute from your address — over IPv6, from your /64 — whatever they were: every request under `/registry/v1/admin/` is counted by address before its token is checked, a wrong token or a path no route takes included, and the right token is refused too once the address has spent its budget | Wait the seconds its `Retry-After` names — a minute at most. A script in a loop, or a monitor sharing your address, is what spends it |
-| `429`, "too many … requests with this token" | More than 30 administrative requests in a minute with your token, counted per family of routes. Reads count too, and every read shares one budget, while each kind of command has its own; anyone using your token spends it with you | Wait the seconds its `Retry-After` names. A monitor polls with a `monitor` token of its own, which spends nothing of yours |
+| `429`, "too many administrative requests from this address" | More than 60 administrative requests in a minute from your address — over IPv6, from your /64 — whatever they were: every request under `/registry/v1/admin/` that comes over `https`, or over `http` to a worker on your own machine, is counted by address before its token is checked, a wrong token or a path no route takes included, and the right token is refused too once the address has spent its budget. The count is approximate ([API.md](./API.md#registry-v1)): a fast burst can get about twice the budget through before the first `429`, and until the counts settle a `401` can still follow a `429` | Wait the seconds its `Retry-After` names — a minute at most — from the first `429`, whatever is answered after it. A script in a loop, or a monitor sharing your address, is what spends it |
+| `429`, "too many … requests with this token" | More than 30 administrative requests in a minute with your token, counted per family of routes. Reads count too, and every read shares one budget, while each kind of command has its own; anyone using your token spends it with you. The count is approximate, as the address's is | Wait the seconds its `Retry-After` names. A monitor polls with a `monitor` token of its own, which spends nothing of yours |
 | `422`, `details.code` `OVERLAY_FEED_UNREADABLE`, writing an overlay | A feed the overlay names does not answer its decimals on that chain: it reverts, or nothing is deployed at that address there — most often a feed of another chain | Check the address against the chain's feed; a `503` instead is the node provider not answering, and worth trying again |
 | `409` writing overlays, "… registry version cannot be changed" or "is no longer importing" | The draft is no longer open: it was validated, switched on, or replaced by a newer attempt of its commit (`GET /registry/v1/admin/versions/<id>` says which) | Look for the newest open draft first (`GET /registry/v1/admin/versions?status=importing`) and continue there; start a new attempt (step 1 with `forceNewAttempt`) only if there is none |
 | `409` on validate, "the import … is still running" | The import has not finished | Send step 1 again until it completes |
@@ -1675,6 +1901,7 @@ whose reasons are in the draft it names.
 | `/admin/status` keeps listing a draft of an older commit | The source moved to a newer commit while that draft was open; drafts are only replaced by attempts of their own commit, because reviews do not carry across commits | Finish it (validate it — that also closes it), or, if the newer commit's version has taken its place, validate it anyway to close it |
 | `409 CONFLICT`, `details.code` `SYNC_ALREADY_RUNNING` | An import is in progress — the hourly one, a request you already sent, or one you are asking to change with `forceNewAttempt`, `holdForReview` or `sourceCommitSha`. Such a request that failed, with a `503` say, may have started its run first: sent again as it was, it is refused. "another invocation is importing right now" means an invocation holds the run this very moment. A request that failed gave it back as it failed, unless the database was still not answering then (`registry lease not released` in the worker's log); that one, like one stopped without an answer — by a deploy, or past the time or CPU a Worker is given — holds it until its lease runs out, at most 15 minutes | Continue it with an empty body until it says `completed`, sending it again a little later while another invocation is importing; only then ask for a new attempt. A run that every request fails on the same way never says `completed`: cancel it, as `sync-stalled` in [Keeping an eye on it](#keeping-an-eye-on-it) says |
 | Answers carry `X-Registry-Stale: <seconds>`, and the log has the error `registry database unreachable; answering from the version it last named` | The database could not be reached, so the API is answering from the version it last saw, and saying how old it is. Each isolate logs the error once a minute while this lasts | Check the database's health; the API recovers by itself once D1 answers, and starts returning `503` if the outage outlasts the configured window |
-| `503 UPSTREAM_UNAVAILABLE` from the registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from | Check the database's health; nothing in the registry needs changing |
-| `500 INTERNAL` from the registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug. The worker's log line `registry route failed` with the answer's `requestId` has the error. On an activation or a rollback, with "an activation requires an approval", "a rollback restores only the older version …" or "the active registry version moves only with its activation", it is a release from before approvals answering, after the environment's first approval: deployed again, or beside the release with approvals | Apply the migrations if they are missing; deploy the release with approvals, or a later one, to all traffic if an older one answers; otherwise report the log line |
+| `503 UPSTREAM_UNAVAILABLE` from the registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from | Check the database's health; nothing in the registry needs changing. A move or an approval answered so may have been made, and is then not announced: look for it before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
+| `500 INTERNAL` from the registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug. The worker's log line `registry route failed` with the answer's `requestId` has the error. On an activation or a rollback, with "an activation requires an approval", "a rollback restores only the older version …" or "the active registry version moves only with its activation", it is a release from before approvals answering, after the environment's first approval: deployed again, or beside the release with approvals | Apply the migrations if they are missing; deploy the release with approvals, or a later one, to all traffic if an older one answers; otherwise report the log line. A move or an approval answered so may have been made, and is then not announced: look for it before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
+| The worker's log has the error `registry notification failed`, under the `requestId` of an approval, an activation or a rollback | The approval or the move was made, and its message to the channel was given up. The line names the move (`activationId`) or the approval (`approvalId`), the version (`versionId`), and, once its audit row was read, its `kind`. `status` is what the webhook answered; without one, `reason` says why: `did not answer within 5 seconds`, `the request failed` with the error's name (`errorName`), `the move could not be read` or `the approval could not be read`, the database failing right after the write, or `no move has that id` or `no approval has that id`, a fault to report. The line never has the webhook's URL. `registry notification without changes` is a message sent without its counts, which the database did not give, and `registry notification failed unexpectedly` a fault of the worker's, logged with its error | Tell the channel what happened, unless the message is there: one with a `kind` and no `status` may have arrived all the same. `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations` and the approval under `approvals`, by the id the line names. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). A `3xx` is a URL that is not the webhook's own: put the URL Slack gives it (step 3 there). A `429` is Slack refusing a burst of messages, a `5xx` Slack failing, and no `status` beside a `kind` Slack, or the way to it, not answering: nothing to fix if it happened once. A `400` is a body Slack did not take: report it with the log line. A line without a `kind` was never sent: `the move could not be read` or `the approval could not be read` is the database failing, nothing to fix if it happened once, and `no move has that id`, `no approval has that id` and `registry notification failed unexpectedly` are faults: report them with the log line |
 | The worker's log has the warning `computation cache unreadable` or `computation cache unwritable`, with what KV answered | KV refused a call to the namespace computed values are cached in, `kv_mainnet` or `kv_testnet`: `429` is a value written twice in a second, `503` KV not answering. The request was answered without the cache — a value it could not read was computed again from the chain, and one it could not write was not kept — so it was slower, and asked the node provider more. Each isolate says each once a minute while it lasts | Nothing for a `429` now and then. A `503` that keeps coming back is KV not answering: every request reads the chain while it lasts, and transaction history fails, so check Cloudflare's status and the node provider proxy |
