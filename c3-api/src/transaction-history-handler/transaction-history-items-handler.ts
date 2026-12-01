@@ -101,6 +101,20 @@ type LoadingRange = { end: Eth.BlockNumber, rawItems: Promise<RawTransactionHist
 // An item of a stream, with the block that ends the range it was read in
 type InRange<Item> = { rangeEnd: Eth.BlockNumber, item: Item };
 
+/*
+ * A promise a page starts ahead of what it answers, observed from the start:
+ * a page loads ranges, enriches items and reads latest blocks before it
+ * needs them, and returns once it holds `limit` items, or fails at the first
+ * one it awaits that failed. One it never awaits must not reject unobserved,
+ * while one it awaits still fails the page through the route's error
+ * handling: the promise returned is the one given, not the catch's. The
+ * evaluator observes its cache reads so (lib/symbolic/evaluator/workingset.ts).
+ */
+function observed<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => {});
+  return promise;
+}
+
 interface Cursor {
   network: KnownNetwork.Name;
   blockNumber: number;
@@ -408,7 +422,7 @@ async function getTransactionHistory(
         if (end === null) {
           break;
         }
-        rawItemsLoadingBatch[streamId].push({ end, rawItems: loadRange(stream, end) });
+        rawItemsLoadingBatch[streamId].push({ end, rawItems: observed(loadRange(stream, end)) });
         nextRangeEnd[streamId] = precedingEnd(stream, end);
         rangesLoaded += 1;
       }
@@ -490,7 +504,7 @@ async function getTransactionHistory(
       // Initialize and populate the first loading batch job to include the offset settings from query
       rawItemsLoadingBatch[streamId].push({
         end: startBlockNumber,
-        rawItems: loadRange(stream, startBlockNumber).then((rawItems) => {
+        rawItems: observed(loadRange(stream, startBlockNumber).then((rawItems) => {
           // Hash offset
           const offset = rawItems.findIndex(item => (
             item.transactionHash === cursor.transactionHash
@@ -501,7 +515,7 @@ async function getTransactionHistory(
           } else {
             return rawItems;
           }
-        }),
+        })),
       });
       rangesLoaded += 1;
       nextRangeEnd[streamId] = precedingEnd(stream, startBlockNumber);
@@ -544,7 +558,7 @@ async function getTransactionHistory(
             if (filterRawTransactionHistoryItem(networks, contractAddresses, rawItem)) {
               enrichingBatch[streamId].push({
                 rangeEnd,
-                item: enrichRawTransactionHistoryItem(accountAddress, network, rawItem),
+                item: observed(enrichRawTransactionHistoryItem(accountAddress, network, rawItem)),
               });
             }
           }
@@ -879,7 +893,7 @@ async function getTransactionHistory(
       };
       // one latest block per network the page reads a stream of, however many streams it has
       if (filterCanKeepItemsOf(networks, contractAddresses, m)) {
-        latestBlocks[m.network] ??= evaluate(pull1({ ethGetBlock: { apiHost, nodeHost, nodeKey, blockReference: 'latest', network: m.network } }));
+        latestBlocks[m.network] ??= observed(evaluate(pull1({ ethGetBlock: { apiHost, nodeHost, nodeKey, blockReference: 'latest', network: m.network } })));
       }
     });
 

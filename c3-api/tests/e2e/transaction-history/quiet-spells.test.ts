@@ -77,6 +77,8 @@ type History = {
   cap?:   number,
   // what the node refuses such a call with: the proxy's RESPONSE_TOO_LARGE, unless named
   refusal?: jsonRpc.Error,
+  // the calls the node does not serve, answered as the proxy masks an error
+  unserved?: (network: Network, call: Call) => boolean,
   // what the node was asked, by the page that asked it
   asked:  Map<number, Array<{ network: Network, method: string, fromBlock?: number, toBlock?: number }>>,
 };
@@ -132,7 +134,11 @@ function logsOf(item: Item) {
  * place in a block, as a node does, and a block names the transactions of
  * the account in it.
  */
-function answer(history: History, network: Network, { method, params }: Call): object {
+function answer(history: History, network: Network, call: Call): object {
+  const { method, params } = call;
+  if (history.unserved?.(network, call)) {
+    return { error: { code: -32000, message: 'upstream error' } };
+  }
   switch (method) {
     case 'eth_getBlockByNumber': {
       const [ reference ] = params;
@@ -316,6 +322,75 @@ t.test('a range the node fails with another error is not read in parts, and fail
   t.match(pages[0]!.items[0], /"code":"UPSTREAM_UNAVAILABLE"/, 'as a node that did not serve it');
   const based = rangesAsked(asked, 1, 'base-mainnet');
   t.ok(based.length > 0 && based.every(([ from, to ]) => to - from + 1 >= 9_000_000), 'and Base was read in whole ranges only', { ranges: based });
+});
+
+/*
+ * A page reads ranges, enriches items and reads latest blocks ahead of what
+ * it answers, and returns once it holds `limit` items, or fails at the first
+ * one it awaits that failed. One the node fails that the page never awaits
+ * does not reject unobserved; a page that awaits it fails with 503
+ * UPSTREAM_UNAVAILABLE. Every walk reads through a KV of its own
+ * (makeTestEnv), so every range below Base's newest is asked of the node.
+ */
+function unobservedRejections(t: Test): unknown[] {
+  const unobserved: unknown[] = [];
+  const record = (reason: unknown) => { unobserved.push(reason); };
+  process.on('unhandledRejection', record);
+  t.teardown(() => { process.off('unhandledRejection', record); });
+  return unobserved;
+}
+
+t.test('a range read ahead that the node fails is answered past, and the page that takes it fails', async t => {
+  const unobserved = unobservedRejections(t);
+  const below = FIRST['base-mainnet'] + 31 * BASE;
+  const latest = below + 7_000_000;
+  // two items in Base's newest range, which ends at `latest`; nothing below it
+  const items: Item[] = [ { network: 'base-mainnet', block: latest - 1_000 }, { network: 'base-mainnet', block: latest - 2_000 } ];
+  // every range below the newest, which the pages read ahead, is not served
+  const unserved = (network: Network, { method, params }: Call) => (true
+    && network === 'base-mainnet' && method === 'eth_getLogs' && parseInt(params[0].toBlock, 16) <= below
+  );
+  const { pages } = await walk(t, 'ahead', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items, unserved }, 'limit=1');
+
+  t.same(pages.map(page => page.status), [ 200, 200, 503 ], 'two pages are answered, and the third fails');
+  t.same(pages.slice(0, 2).map(page => page.items), items.map(item => [ hashOf(item) ]), 'with an item each, newest first');
+  t.match(pages[2]!.items[0], /"code":"UPSTREAM_UNAVAILABLE"/, 'the third, which takes the range below, as a node that did not serve it');
+  t.strictSame(unobserved, [], 'and no range a page read ahead rejects unobserved');
+});
+
+t.test('an item enriched ahead that the node fails is answered past, and the page that takes it fails', async t => {
+  const unobserved = unobservedRejections(t);
+  const latest = FIRST['base-mainnet'] + 11 * BASE + 3_000_000;
+  const items: Item[] = [ { network: 'base-mainnet', block: latest - 1_000 }, { network: 'base-mainnet', block: latest - 2_000 } ];
+  // the block of the older item, which a page enriches beside the newer one, is not served
+  const unserved = (network: Network, { method, params }: Call) => (true
+    && network === 'base-mainnet' && method === 'eth_getBlockByNumber' && params[0] === Eth.Hex.fromNumber(items[1]!.block)
+  );
+  const { pages } = await walk(t, 'enriched', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items, unserved }, 'limit=1');
+
+  t.same(pages.map(page => page.status), [ 200, 503 ], 'the first page is answered, and the second fails');
+  t.same(pages[0]!.items, [ hashOf(items[0]!) ], 'the first with the newer item');
+  t.match(pages[1]!.items[0], /"code":"UPSTREAM_UNAVAILABLE"/, 'the second, which takes the older one, as a node that did not serve it');
+  t.strictSame(unobserved, [], 'and no item a page enriched ahead rejects unobserved');
+});
+
+/*
+ * A first page starts the first range of every stream, and the latest block
+ * of every network it reads, before it awaits any of them. When the node
+ * fails them all, the page fails at the first it awaits, and the others,
+ * which fail too, are never awaited.
+ */
+t.test('a first page that fails at one first range or latest block leaves none of the others rejecting unobserved', async t => {
+  const unobserved = unobservedRejections(t);
+  const latest = { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': FIRST['base-mainnet'] + 30 * BASE + 5_000_000 };
+
+  const ranges = await walk(t, 'first', { latest, items: [], unserved: (_, { method }) => method === 'eth_getLogs' }, 'limit=15');
+  t.same(ranges.pages.map(page => page.status), [ 503 ], 'a first page whose ranges the node fails fails');
+
+  const blocks = await walk(t, 'latest', { latest, items: [], unserved: (_, { method, params }) => method === 'eth_getBlockByNumber' && params[0] === 'latest' }, 'limit=15');
+  t.same(blocks.pages.map(page => page.status), [ 503 ], 'and so does one whose latest blocks the node fails');
+
+  t.strictSame(unobserved, [], 'and neither leaves another first range or latest block rejecting unobserved');
 });
 
 /*
