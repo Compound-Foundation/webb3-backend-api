@@ -858,9 +858,9 @@ for (const rateLimited of [
 
 /*
  * A request that asks for a single provider, as c3-api's transaction history
- * asks for its ranges near the head and for the head it checks them against:
- * none of its calls is asked of another provider, whose chain can differ from
- * the first's near the head, whatever the settings say.
+ * asks for what it reads at and near the head: it is asked of the top-ranked
+ * provider alone, whatever the settings say, since another provider's chain
+ * can differ from that one's near the head.
  */
 function askingForSingleProvider(request: Request): Request {
   const headers = new Headers(request.headers);
@@ -890,9 +890,46 @@ test('a request that asks for a single provider, which that provider fails whole
   const response = await Api.fetch(askingForSingleProvider(request), env);
   assert.equal(response.status, 503);
   assert.equal(response.headers.get('retry-after'), `${env.settings.defaultRetryAfterUpstreamErrorSeconds}`);
-  // and the fallback takes the next requests, every call of each
+  // and the fallback takes the next requests that do not ask so
   const active = await env.kv.get(`provider:default:ethereum-mainnet:active-fallback`);
   assert.deepEqual(JSON.parse(active!), fallback);
+});
+
+/*
+ * While a fallback stands in, a request that asks for a single provider is
+ * still asked of the top-ranked one, and so is the next once the fallback
+ * has expired, so that what a page reads near the head comes from one chain
+ * however the fallback comes and goes between its requests; a request that
+ * does not ask so goes to the fallback. Before, it went to whichever the
+ * proxy had selected, and a fallback that expired between two of a page's
+ * requests split them across two chains.
+ */
+test('requests that ask for a single provider are asked of the top-ranked provider while a fallback stands in and after it expires', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const [ primary, fallback ] = providers.instantiate(env)['ethereum-mainnet'];
+  await env.kv.put(`provider:default:ethereum-mainnet:active-fallback`, JSON.stringify(fallback));
+  const endpoint = 'http://node-provider.test.local/ethereum-mainnet';
+  const call: jsonRpc.Call = { method: 'eth_getBlockByNumber', params: [ '0xedd8ae', false ] };
+  const body = { type: 'json', value: { id: 0, jsonrpc: '2.0', ...call } } as const;
+  const answered = { id: 0, jsonrpc: '2.0', result: null };
+
+  fetch.expect(primary.uri, { method: 'POST', body }).returns(JSON.stringify(answered));
+  const single = await Api.fetch(askingForSingleProvider(jsonRpc.preparePostBatch({ calls: [ call ], endpoint })), env);
+  assert.equal(single.status, 200);
+  assert.equal(await single.text(), JSON.stringify([ answered ]));
+
+  fetch.expect(fallback.uri, { method: 'POST', body }).returns(JSON.stringify(answered));
+  const other = await Api.fetch(jsonRpc.preparePostBatch({ calls: [ call ], endpoint }), env);
+  assert.equal(other.status, 200);
+  assert.equal(await other.text(), JSON.stringify([ answered ]));
+
+  // the fallback expires: the next request that asks so goes to the same provider as the first
+  await env.kv.delete(`provider:default:ethereum-mainnet:active-fallback`);
+  fetch.expect(primary.uri, { method: 'POST', body }).returns(JSON.stringify(answered));
+  const after = await Api.fetch(askingForSingleProvider(jsonRpc.preparePostBatch({ calls: [ call ], endpoint })), env);
+  assert.equal(after.status, 200);
+  assert.equal(await after.text(), JSON.stringify([ answered ]));
 });
 
 test('without reportResponseTooLarge, a refusal of logs too many for one answer is retried and masked', async () => {

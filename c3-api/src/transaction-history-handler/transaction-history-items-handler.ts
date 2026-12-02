@@ -686,9 +686,10 @@ async function getTransactionHistory(
     /*
      * Whether the head a pagination started from is still the chain's block
      * at its height (Cursor.headHash), asked of the node past every cache,
-     * and of the provider the proxy asks first, as the ranges near the head
-     * are (singleProvider). A reorg at or below the head replaces it, and the
-     * client starts over. A node with no block there fails the page, the
+     * and of the network's top-ranked provider alone, as the head itself,
+     * the ranges near it, the items near it and the account's DeFi Saver
+     * proxies are (singleProvider). A reorg at or below the head replaces it,
+     * and the client starts over. A node with no block there fails the page, the
      * first one too: whether it is behind the node that answered the head or
      * a reorg left the chain shorter than the head, what the page read there
      * cannot be told to stand, and the client asks again.
@@ -771,6 +772,8 @@ async function getTransactionHistory(
               contract: defiSaverProxyRegistryContract[network],
               address: accountAddress,
               blockNumber: startBlockNumber,
+              // of the provider the head came from, as on a first page it is read at the head, which another provider can lack yet
+              singleProvider: true,
             },
           })) : Promise.resolve([]);
       }
@@ -1294,9 +1297,9 @@ async function getTransactionHistory(
         itemBlockHash: null,
         headHash: null,
       };
-      // one latest block per network the page reads a stream of, however many streams it has
+      // one latest block per network the page reads a stream of, however many streams it has, of the provider the head check asks (singleProvider)
       if (filterCanKeepItemsOf(networks, contractAddresses, m)) {
-        latestBlocks[m.network] ??= observed(evaluate(pull1({ ethGetBlock: { apiHost, nodeHost, nodeKey, blockReference: 'latest', network: m.network } })));
+        latestBlocks[m.network] ??= observed(evaluate(pull1({ ethGetBlock: { apiHost, nodeHost, nodeKey, blockReference: 'latest', network: m.network, singleProvider: true } })));
       }
     });
 

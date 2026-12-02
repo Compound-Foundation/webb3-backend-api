@@ -29,6 +29,8 @@ type EthCall = Compute.Spec<{
     network: KnownNetwork.Name,
     contract: Contract,
     blockNumber: Eth.BlockNumber,
+    // asked of the network's top-ranked provider alone, as what history reads at and near the head is (rpc.ts)
+    singleProvider?: true,
   },
   returns: BytesLike | Reverted,
 }>;
@@ -37,7 +39,7 @@ const { implement, pipe1 } = Compute.Functor<EthCall>({});
 
 const ethCall = implement({
   version: 0, // NOTE(jordan): 0 is "no version;" FIXME: migrate
-  async compute({ blockNumber: block, apiHost, nodeHost, nodeKey, network, contract, data }) {
+  async compute({ blockNumber: block, apiHost, nodeHost, nodeKey, network, contract, data, singleProvider }) {
     const call: jsonRpc.Call = {
       method: 'eth_call',
       params: [
@@ -46,7 +48,7 @@ const ethCall = implement({
       ],
     };
     return pipe1([
-      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network }, items: [ call ] } },
+      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network, ...(singleProvider === true ? { singleProvider } : {}) }, items: [ call ] } },
       ([{ result, error }]) => {
         if (error && jsonRpc.isExecutionReverted(error)) {
           return { reverted: { code: error.code, message: error.message } };

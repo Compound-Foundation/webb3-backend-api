@@ -60,9 +60,10 @@ const MAINNET_LATEST = 23_000_000;
 /*
  * A log of an item's transaction: the market that logs it, and where the
  * account is in it, as both its addresses, as the first only, or as the
- * second only.
+ * second only. It logs a supply of collateral, or of the market's base asset
+ * when it says so, which a page enriches with the account's balances.
  */
-type Log = { market?: string, account?: 'both' | 'first' | 'second' };
+type Log = { market?: string, account?: 'both' | 'first' | 'second', event?: 'Supply' };
 
 /*
  * An item of the account's history: a transaction in which the account
@@ -90,8 +91,8 @@ type History = {
   before?: (network: Network, call: Call, page: number) => void,
   // the pages on which a network's node has no block at its latest yet, by number, though it answers the latest block: it is behind the node that did
   behind?: (network: Network, page: number) => boolean,
-  // what the node was asked, by the page that asked it, and whether of a single provider (X-Single-Provider)
-  asked:  Map<number, Array<{ network: Network, method: string, fromBlock?: number, toBlock?: number, single?: true }>>,
+  // what the node was asked, by the page that asked it: the range of logs, or the block a block or a call is asked at, and the contract called; and whether of a single provider (X-Single-Provider)
+  asked:  Map<number, Array<{ network: Network, method: string, fromBlock?: number, toBlock?: number, block?: number | 'latest', to?: string, single?: true }>>,
 };
 
 type Condition = null | string | string[];
@@ -118,16 +119,17 @@ function timestampOf(history: Pick<History, 'latest'>, network: Network, block: 
 }
 
 const SUPPLY_COLLATERAL = Eth.Event.Coder.fromSignatures([ cometModel.events.SupplyCollateral ]).topics.SupplyCollateral;
+const SUPPLY            = Eth.Event.Coder.fromSignatures([ cometModel.events.Supply ]).topics.Supply;
 
 // the logs of an item's transaction, in the order the block holds them
 function logsOf(item: Item) {
-  return (item.logs ?? [ {} ]).map(({ market = MARKET[item.network], account = 'both' }, index) => ({
+  return (item.logs ?? [ {} ]).map(({ market = MARKET[item.network], account = 'both', event }, index) => ({
     address:          market,
     topics:           [
-      SUPPLY_COLLATERAL,
+      event === 'Supply' ? SUPPLY : SUPPLY_COLLATERAL,
       topicOf(account === 'second' ? OTHER : ACCOUNT),
       topicOf(account === 'first' ? OTHER : ACCOUNT),
-      topicOf(WETH),
+      ...(event === 'Supply' ? [] : [ topicOf(WETH) ]),
     ],
     data:             defaultAbiCoder.encode([ 'uint256' ], [ '1000000000000000000' ]),
     blockNumber:      Eth.Hex.fromNumber(item.block),
@@ -189,8 +191,10 @@ function answer(history: History, network: Network, call: Call, page: number): o
         ? { error: history.refusal ?? jsonRpc.RESPONSE_TOO_LARGE }
         : { result: logs };
     }
-    // getAllProxies: the account has no DeFi Saver proxy
-    case 'eth_call': return { result: defaultAbiCoder.encode([ 'address', 'address[]' ], [ Eth.NullAddress, [] ]) };
+    // a balance in a market: none; getAllProxies: the account has no DeFi Saver proxy
+    case 'eth_call': return Object.values(MARKET).some(market => market.toLowerCase() === params[0].to.toLowerCase())
+      ? { result: defaultAbiCoder.encode([ 'uint256' ], [ 0 ]) }
+      : { result: defaultAbiCoder.encode([ 'address', 'address[]' ], [ Eth.NullAddress, [] ]) };
     default: throw new Error(`the node is not asked ${method}`);
   }
 }
@@ -214,11 +218,13 @@ t.before(() => {
     const single = request.headers.get('x-single-provider') === 'true' ? { single: true as const } : {};
     const asked = history.asked.get(Number(page)) ?? [];
     history.asked.set(Number(page), asked);
+    const at = (reference: string) => ({ block: reference === 'latest' ? 'latest' as const : parseInt(reference, 16) });
     for (const { method, params } of calls) {
-      const range = method === 'eth_getLogs'
-        ? { fromBlock: parseInt(params[0].fromBlock, 16), toBlock: parseInt(params[0].toBlock, 16) }
-        : {};
-      asked.push({ network, method, ...range, ...single });
+      const what = method === 'eth_getLogs'           ? { fromBlock: parseInt(params[0].fromBlock, 16), toBlock: parseInt(params[0].toBlock, 16) }
+        :          method === 'eth_getBlockByNumber' ? at(params[0])
+        :          method === 'eth_call'             ? { ...at(params[1]), to: params[0].to.toLowerCase() }
+        :          {};
+      asked.push({ network, method, ...what, ...single });
     }
     for (const call of calls) {
       history.before?.(network, call, Number(page));
@@ -457,10 +463,9 @@ t.test('a block whose logs are too long for one answer fails the page', async t 
 });
 
 /*
- * While QuickNode serves Ethereum, as the fallback when Alchemy fails, it
- * refuses every call that spans more than 10,000 blocks, whatever it holds,
- * and the proxy reports that as it does a range too full for one answer.
- * Mainnet's ranges of a million blocks and of 100,000 are refused, and read
+ * The node refuses every call that spans more than 10,000 blocks, whatever
+ * it holds, as QuickNode does, and the proxy reports that as it does a range
+ * too full for one answer. Mainnet's ranges of a million blocks and of 100,000 are refused, and read
  * again as ranges of 10,000, and the oldest, which holds the first block too,
  * as ranges of 1,000, down to the first block, near which the account has
  * its one item. The client follows the cursors.
@@ -556,16 +561,17 @@ t.test('a cursor whose range the node refuses on the next page goes on in the fi
 });
 
 /*
- * Alchemy serves Ethereum on every other page, and QuickNode, its fallback,
- * on the pages between, refusing every call that spans more than 10,000
- * blocks. No page finds the ranges the page before it read in KV, as when it
- * is served where KV has not taken them yet, so a page QuickNode serves can
- * resume among the items of a range Alchemy answered whole, which QuickNode
- * refuses, and go on in the finer range that holds the item its cursor
- * stopped at. Forty items 30,000 blocks apart, three or four in each range
- * of 100,000 blocks, are paged one, and five, at a time. Before, the first
- * page QuickNode served asked the client to start over, and a client whose
- * pages changed provider the same way again never got past its first page.
+ * Alchemy serves Ethereum on every other page, and on the pages between a
+ * node that refuses every call that spans more than 10,000 blocks, as
+ * QuickNode, its fallback, does. No page finds the ranges the page before it
+ * read in KV, as when it is served where KV has not taken them yet, so a
+ * page that node serves can resume among the items of a range Alchemy
+ * answered whole, which it refuses, and go on in the finer range that holds
+ * the item its cursor stopped at. Forty items 30,000 blocks apart, three or
+ * four in each range of 100,000 blocks, are paged one, and five, at a time.
+ * Before, the first page that node served asked the client to start over,
+ * and a client whose pages changed provider the same way again never got
+ * past its first page.
  */
 for (const limit of [ 1, 5 ]) {
   t.test(`pages ${limit} at a time, served by a provider that changes on every page, answer every item once, newest first`, async t => {
@@ -582,7 +588,7 @@ for (const limit of [ 1, 5 ]) {
     t.ok(pages.every(page => page.status === 200 && page.items.length <= limit), 'every page is answered, within its limit', { statuses: pages.map(page => page.status) });
     t.same(pages.flatMap(page => page.items), items.map(hashOf), 'and the pages answer every item once, newest first');
     t.equal(pages[pages.length - 1]!.done, true, 'the last done');
-    // the pages QuickNode served that resumed among the items of a range it refused: the first range a page asks for is where its cursor stopped
+    // the pages that node served that resumed among the items of a range it refused: the first range a page asks for is where its cursor stopped
     const resumedInRefused: number[] = [];
     for (let page = 2; page <= pages.length; page += 2) {
       const [ first ] = rangesAsked(asked, page, 'ethereum-mainnet');
@@ -592,7 +598,7 @@ for (const limit of [ 1, 5 ]) {
         resumedInRefused.push(page);
       }
     }
-    t.ok(resumedInRefused.length > 1, 'more than one page QuickNode served resumed among the items of a range it refused', { pages: resumedInRefused });
+    t.ok(resumedInRefused.length > 1, 'more than one page that node served resumed among the items of a range it refused', { pages: resumedInRefused });
   });
 }
 
@@ -624,9 +630,8 @@ t.test('the newest range is read from the node on every first page, even where t
 });
 
 /*
- * While QuickNode stands in for Alchemy, it refuses mainnet's ranges of a
- * million blocks and of 100,000, and the newest range is read as one of
- * 10,000 blocks, which ends at the latest block: here a range end of that
+ * The node refuses mainnet's ranges of a million blocks and of 100,000, as
+ * QuickNode does, so the newest range is read as one of 10,000 blocks, which ends at the latest block: here a range end of that
  * level, so the grid alone would cache it. It holds two of the account's
  * items, one in the latest block, and the pages answer one item each: the
  * first the newer, and the next, which goes on in that range, the older.
@@ -718,7 +723,8 @@ t.test('a cursor whose item a reorg moved into another block asks the client to 
   t.same(pages[0]!.items, [ hashOf(moved), hashOf(stayed) ], 'the first page answers the item the reorg moves, and the one it stops at');
   t.match(pages[1]!.items[0], /"code":"REGISTRY_VERSION_CHANGED"/, 'the next asks the client to start over, rather than answer the moved item again');
 
-  const restarted = await walk(t, 'moved-restarted', { ...history, items: reorged }, `limit=2&${aero}`, { env });
+  const reorg = { network: 'base-mainnet' as const, from: latest - 13, fork: 1 };
+  const restarted = await walk(t, 'moved-restarted', { ...history, items: reorged, reorg }, `limit=2&${aero}`, { env });
   t.same(restarted.pages.flatMap(page => page.items), [ hashOf(stayed), hashOf(moved), hashOf(older) ], 'starting over, the client gets the chain as it is now, every item once');
 });
 
@@ -926,33 +932,72 @@ t.test('an item KV holds enriched from before, at the time of a block a reorg re
 });
 
 /*
- * An item in mainnet's newest blocks, and one three ranges down. Every page
- * asks for the ranges it reads near the head, those that end fewer than
- * mainnet's confirmations below it, and for the head they are checked
- * against, of the provider the node provider proxy asks first
- * (X-Single-Provider): the proxy asks another provider a call the first
- * failed, and that one's chain can differ from the first's near the head,
- * where the head check, asked of the first, would not see it. Before, a
- * range near the head could be answered by another provider without an item
- * the head check then let pass. The ranges further down, and the latest
- * block, are asked of any.
+ * A supply in mainnet's newest blocks, and one three ranges down. Every page
+ * asks for what it reads near the head, the ranges that end fewer than
+ * mainnet's confirmations below it and the block of an item there and the
+ * account's balances at it, for the account's DeFi Saver proxies, and for
+ * the head it checks them against, and the first page for the head itself,
+ * which it reads the proxies at, of the network's top-ranked provider
+ * alone (X-Single-Provider): the proxy would otherwise ask the provider that
+ * stands in as its fallback, or ask another a call the first failed, and
+ * that one's chain can differ from the first's near the head, where the head
+ * check, asked of the first, would not see it, or lack the head's block yet.
+ * Before, only the ranges near the head and the head check were asked so.
+ * The ranges further down, and the block of the item there and the balances
+ * at it, are asked of any.
  */
-t.test('a page asks for the ranges near the head, and for the head, of a single provider, and for the others of any', async t => {
-  const near: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 10 };
-  const far: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 3 * RANGE['ethereum-mainnet'] };
+t.test('a page asks for what it reads near the head, and for the head, of a single provider, and for the rest of any', async t => {
+  const supply: Log[] = [ { event: 'Supply' } ];
+  const near: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 10, logs: supply };
+  const far: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 3 * RANGE['ethereum-mainnet'], logs: supply };
   const usdc = `markets[]=1_${MARKET['ethereum-mainnet']}`;
   const { pages, asked } = await walk(t, 'single', { latest: { 'ethereum-mainnet': MAINNET_LATEST }, items: [ near, far ] }, `limit=1&${usdc}`);
 
   t.same(pages.flatMap(page => page.items), [ hashOf(near), hashOf(far) ], 'the pages answer both items, newest first');
+  const mainnet = [ ...asked.values() ].flat().filter(call => call.network === 'ethereum-mainnet');
   const depth = confirmationsOf('ethereum-mainnet');
-  const logs = [ ...asked.values() ].flat().filter(call => call.network === 'ethereum-mainnet' && call.method === 'eth_getLogs');
+  const logs = mainnet.filter(call => call.method === 'eth_getLogs');
   t.ok(logs.some(call => call.single === true), 'a range near the head is asked of a single provider');
   t.same(logs.filter(call => (call.single === true) !== (MAINNET_LATEST - call.toBlock! < depth)).map(call => [ call.fromBlock, call.toBlock ]), [],
     'and so is every one near the head, and no other');
-  for (const [ page, calls ] of asked) {
-    t.equal(calls.filter(call => call.network === 'ethereum-mainnet' && call.method === 'eth_getBlockByNumber' && call.single === true).length, 1,
-      `page ${page} asks for the head once, of a single provider`);
+  for (const [ item, single, which ] of [ [ near, true, 'near the head, of a single provider' ], [ far, false, 'further down, of any' ] ] as const) {
+    const blocks   = mainnet.filter(call => call.method === 'eth_getBlockByNumber' && call.block === item.block);
+    const balances = mainnet.filter(call => call.method === 'eth_call' && call.to === MARKET['ethereum-mainnet'].toLowerCase() && call.block === item.block);
+    t.ok(blocks.length > 0 && blocks.every(call => (call.single === true) === single), `the block of the item ${which}`, { blocks });
+    t.ok(balances.length >= 2 && balances.every(call => (call.single === true) === single), `and the balances at it`, { balances });
   }
+  for (const [ page, calls ] of asked) {
+    const heads = calls.filter(call => call.network === 'ethereum-mainnet' && call.method === 'eth_getBlockByNumber' && (call.block === 'latest' || call.block === MAINNET_LATEST));
+    t.same(heads, [
+      ...(page === 1 ? [ { network: 'ethereum-mainnet', method: 'eth_getBlockByNumber', block: 'latest', single: true } ] : []),
+      { network: 'ethereum-mainnet', method: 'eth_getBlockByNumber', block: MAINNET_LATEST, single: true },
+    ], `page ${page} asks for the head once, of a single provider${page === 1 ? ', after the latest block, of the same' : ''}`);
+    const proxies = calls.filter(call => call.network === 'ethereum-mainnet' && call.method === 'eth_call' && call.to !== MARKET['ethereum-mainnet'].toLowerCase());
+    t.ok(proxies.length > 0 && proxies.every(call => call.single === true), `and for the account's DeFi Saver proxies, of a single provider`, { proxies });
+  }
+});
+
+/*
+ * A deposit in mainnet's newest blocks, whose log the node answers from one
+ * chain, while it answers the block at its height, and the head, from
+ * another, whose block there holds the same transaction a second later: as
+ * a provider whose chain differs from the log's near the head would, or a
+ * reorg that lands between the reads. The page fails with 503, and the
+ * client asks again. Before, it answered the deposit at the time of the
+ * other chain's block, and the head check let it pass.
+ */
+t.test('an item near the head whose block is not the one its log names fails the page with 503', async t => {
+  const deposit: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 10 };
+  const usdc = `markets[]=1_${MARKET['ethereum-mainnet']}`;
+  const { pages } = await walk(t, 'other-chain', {
+    latest: { 'ethereum-mainnet': MAINNET_LATEST },
+    items:  [ deposit ],
+    // the blocks from the deposit's up are of a chain other than its log's
+    reorg:  { network: 'ethereum-mainnet', from: deposit.block, fork: 1 },
+  }, `limit=15&${usdc}`);
+
+  t.same(pages.map(page => page.status), [ 503 ], 'the page, which would be done, fails');
+  t.match(pages[0]!.items[0], /UPSTREAM_UNAVAILABLE/, 'as a node that did not serve it');
 });
 
 /*
@@ -1397,7 +1442,7 @@ t.test('a stream read back to its first block is not read again', async t => {
     [ [ 'ethereum-mainnet', true ], [ 'base-mainnet', false ] ], 'the first page\'s cursor holds mainnet\'s stream ended, and Base\'s not');
   t.ok(rangesAsked(asked, 1, 'ethereum-mainnet').length > 0, 'once the first page has read it');
   for (const page of [ 2, 3 ]) {
-    t.same((asked.get(page) ?? []).filter(call => call.network === 'ethereum-mainnet'), [ { network: 'ethereum-mainnet', method: 'eth_getBlockByNumber', single: true } ],
+    t.same((asked.get(page) ?? []).filter(call => call.network === 'ethereum-mainnet'), [ { network: 'ethereum-mainnet', method: 'eth_getBlockByNumber', block: MAINNET_LATEST, single: true } ],
       `page ${page} asks the node only for mainnet's head, of a single provider`);
   }
 });
