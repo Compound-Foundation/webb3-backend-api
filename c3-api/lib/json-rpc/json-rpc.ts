@@ -156,7 +156,9 @@ function isNotServed(error: unknown): error is NotServed {
  * An answer longer than its reader takes (postBatch, maxBytes): the reading
  * stopped there, and the rest was not read. The node served the calls, but
  * not in a size this reader holds: as for any NotServed, a reader that does
- * not ask again in smaller parts fails the request with it.
+ * not ask again in smaller parts fails the request with it. An answer that
+ * long with an error status is the request not served instead
+ * (expectJsonBody).
  */
 class BodyTooLarge extends NotServed {
   readonly maxBytes: number;
@@ -223,7 +225,7 @@ async function postBatch({ calls, fetch = globalThis.fetch, maxBytes, ...rpcPara
   endpoint: string,
   fetch?:   FetchImplementation,
   headers?: { [key: string]: string },
-  // the most bytes of the answer read: past them, it fails as BodyTooLarge
+  // the most bytes of the answer read: past them, it fails as BodyTooLarge, or as NotServed when its status is an error (expectJsonBody)
   maxBytes?: number | undefined,
 })
   : Promise<Fallible.Outcome.OrJust<JsonRpcResponse[]>>
@@ -582,8 +584,21 @@ async function expectJsonBody(httpMessage: Request | Response, maxBytes?: number
 {
   // bail if the parsed JSON of the HTTP response is not an array
   const responseText = await textOf(httpMessage, maxBytes).catch((error: unknown) => {
-    // a reader that took as much as it holds, and stopped
+    /*
+     * A reader that took as much as it holds, and stopped. An answer that
+     * long with an error status is taken for an error page, such as a
+     * gateway's 503, rather than an answer a reader could ask for in smaller
+     * parts: the request was not served, as with an error page of any
+     * length, and its status and the wait it asked for are kept.
+     */
     if (isBodyTooLarge(error)) {
+      if (httpMessage instanceof Response && !httpMessage.ok) {
+        throw new NotServed(`JSON-RPC request failed: HTTP ${httpMessage.status}`, {
+          status:     httpMessage.status,
+          retryAfter: retryAfterOf(httpMessage),
+          cause:      error,
+        });
+      }
       throw error;
     }
     // an answer cut off before its body ended was not served, whatever its status said
