@@ -221,15 +221,22 @@ across its markets, whether KV holds them or not.
 reads one range of each group of markets it reads whatever it is set to:
 markets that share a rewards contract are read together. A range costs at
 most one KV read, two calls to the proxy and one KV write, and no more than
-256 KiB of each answer is read, about 390 logs. A range the proxy answers
+256 KiB of each answer is read, about 390 logs. No page caches a range that
+ends within about 15 minutes of the head its pagination started from, the
+latest block its first page read (`CONFIRMATIONS` in
+`lib/symbolic/index/transaction-history-index.ts`: 75 blocks on Ethereum,
+more than the 64 slots of two epochs, and 4,500 on Base), since a reorg can still
+change it and KV would keep it as it was for good: every page that reads
+such a range asks the proxy for it, even one the page before it loaded
+ahead. A range the proxy answers
 with `response too large`, because it holds more of the account's logs than
 a provider answers at once or spans more blocks than the provider reads at
 once, or whose answer is longer than 256 KiB, is read again as ten ranges a
 tenth its size, and each of those that is refused too, or whose answer is
 longer than 256 KiB, as ten again, down to ranges of one block (two on
 Polygon); one of those refused too, or still longer than 256 KiB, fails the
-page with `503` every time. Each is a range of its own: cached,
-counted against the budget, and kept in the cursor, so a page can stop among
+page with `503` every time. Each is a range of its own: cached, unless it
+ends near the head as above, counted against the budget, and kept in the cursor, so a page can stop among
 them and the next goes on there. A cursor also names the block of the item it
 stopped at: when the proxy refuses the range it stopped in on the next page,
 as QuickNode, standing in for Alchemy, refuses a range Alchemy answered
