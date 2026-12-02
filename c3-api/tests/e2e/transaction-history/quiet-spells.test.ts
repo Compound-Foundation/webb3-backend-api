@@ -647,6 +647,35 @@ t.test('no page caches a range that ends near the head, so a walk after a reorg 
 });
 
 /*
+ * The first page answers two of the account's items near Base's head, at
+ * limit 2, and the next would go on past the second in the same range, which
+ * holds a third. Then the chain reorganizes: the second item's transaction is
+ * dropped. The next page reads the range again from the node, as it is too
+ * near the head to be cached, and does not find the item its cursor stopped
+ * at, so it cannot tell which of the range's items the client has: rather
+ * than answer the first again, it asks the client to start over, and the
+ * client, starting over, gets the chain as it is now, every item once.
+ */
+t.test('a cursor whose item a reorg dropped asks the client to start over', async t => {
+  const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
+  const newer:   Item = { network: 'base-mainnet', block: latest - 10 };
+  const dropped: Item = { network: 'base-mainnet', block: latest - 20 };
+  const older:   Item = { network: 'base-mainnet', block: latest - 30 };
+  const aero = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const history = { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items: [ newer, dropped, older ] };
+
+  const { pages, env } = await walk(t, 'dropped', history, `limit=2&${aero}`, {
+    between: async () => { histories.get('dropped')!.items = [ newer, older ]; },
+  });
+  t.same(pages.map(page => page.status), [ 200, 409 ], 'the first page is answered, and the next, its item gone, is not');
+  t.same(pages[0]!.items, [ hashOf(newer), hashOf(dropped) ], 'the first page answers the newer item and the one the reorg drops');
+  t.match(pages[1]!.items[0], /"code":"REGISTRY_VERSION_CHANGED"/, 'the next asks the client to start over');
+
+  const restarted = await walk(t, 'dropped-restarted', { ...history, items: [ newer, older ] }, `limit=2&${aero}`, { env });
+  t.same(restarted.pages.flatMap(page => page.items), [ hashOf(newer), hashOf(older) ], 'starting over, the client gets the chain as it is now, every item once');
+});
+
+/*
  * A burst of the account's items in Base's newest blocks, one in each of the
  * ten below the latest, where the node answers at most two logs at once: the
  * newest range, and those below it the burst reaches, are read down to
