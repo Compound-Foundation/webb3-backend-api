@@ -91,12 +91,13 @@ const enrichTransactionHistoryItem = implement({
   // 7: keyed by what history reads, so a change to a feed or an exception keeps the items
   version: 7,
   index: Index.Make<EnrichTransactionHistoryItem['expects']>(Index.Everything),
-  async key(name, { network, accountAddress, item, catalog }) {
+  async key(name, { network, accountAddress, item: { blockHash: _blockHash, ...item }, catalog }) {
     return Key.toKey(name, {
       network,
       accountAddress,
       // the enriched item carries what the version says about the markets of its network that history reads
       registry: catalog.historyKeyFor(network),
+      // without the block's hash, which the enriched item does not carry, so an item keeps the key it had before items named it
       itemHash: await sha256(Key.toKey('', item)),
     });
   },
