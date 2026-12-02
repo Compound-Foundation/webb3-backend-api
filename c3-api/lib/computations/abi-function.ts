@@ -26,6 +26,8 @@ type Base = {
     network:     KnownNetwork.Name,
     contract:    Eth.Contract,
     blockNumber: Eth.BlockNumber,
+    // asked of a single provider (eth-call.ts)
+    singleProvider?: true,
   };
 };
 
@@ -160,10 +162,10 @@ function makeDefaultCompute<
           const signature = this.coder.signature;
           debug.log(`invoking ${signature}\n\twith args: [${callArgs}]`);
         }
-        const { blockNumber, contract, apiHost, nodeHost, nodeKey, network } = context;
+        const { blockNumber, contract, apiHost, nodeHost, nodeKey, network, singleProvider } = context;
         const data = this.coder.encode(callArgs);
         return factories.pipe<Redex.LookupObject<evm.EthCall>>([
-          { ethCall: { apiHost, nodeHost, nodeKey, network, contract, blockNumber, data } },
+          { ethCall: { apiHost, nodeHost, nodeKey, network, contract, blockNumber, data, ...(singleProvider === true ? { singleProvider } : {}) } },
           ({ ethCall: abiResult }) => {
             if (isReverted(abiResult)) {
               if (this.reverted === undefined) {

@@ -19,6 +19,8 @@ type EthGetBlock = Compute.Spec<{
     network: KnownNetwork.Name,
     blockReference: Eth.BlockReference,
     showTransactionDetails?: boolean,
+    // asked of the network's top-ranked provider alone, as what history reads at and near the head is (rpc.ts)
+    singleProvider?: true,
   },
   returns: {
     number: number,
@@ -58,13 +60,13 @@ const ethGetBlock = implement({
   key(name, { showTransactionDetails = false, ...context }) {
     return Key.toKey(name, { showTransactionDetails, ...context });
   },
-  async compute({ apiHost, nodeHost, nodeKey, blockReference, network, showTransactionDetails = false }, debug) {
+  async compute({ apiHost, nodeHost, nodeKey, blockReference, network, showTransactionDetails = false, singleProvider }, debug) {
     const method  = 'eth_getBlockByNumber';
     const encoded = Eth.BlockReference.encode(blockReference);
     const call: jsonRpc.Call = { method, params: [ encoded, showTransactionDetails ] };
     //
     return pipe1([
-      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network }, items: [ call ] } },
+      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network, ...(singleProvider === true ? { singleProvider } : {}) }, items: [ call ] } },
       ([{ result, error }]) => {
         if (error) {
           const failure = notServed(method, error);

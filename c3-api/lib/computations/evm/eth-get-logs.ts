@@ -23,7 +23,7 @@ type EthGetLogs = Compute.Spec<{
     blockRange: [ Eth.BlockNumber, Eth.BlockNumber ],
     // the most bytes of the node's answer read: a longer one fails as logs too large (isLogsTooLarge)
     maxBytes?: number,
-    // asked of the one provider the node provider proxy asks first, which a range near the head is (rpc.ts)
+    // asked of the network's top-ranked provider alone, as a range near the head is (rpc.ts)
     singleProvider?: true,
   },
   returns: Eth.Event.Log[],

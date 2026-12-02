@@ -20,9 +20,10 @@ type EvmRpc = Compute.Batch.Spec<{
    * however the evaluator batched the calls.
    *
    * `singleProvider`, when given, asks the node provider proxy to answer
-   * every call from the provider it asks first (X-Single-Provider): a call
-   * that provider fails is answered with its error, not asked of another
-   * provider, whose chain can differ from the first's near the head.
+   * every call from the network's top-ranked provider (X-Single-Provider),
+   * even while another stands in as its fallback: a call that provider
+   * fails is answered with its error, not asked of another provider, whose
+   * chain can differ from the first's near the head.
    */
   frame: { apiHost:string , nodeHost:string, nodeKey:string, network: KnownNetwork.Name, maxBytes?: number, singleProvider?: true },
   item:  jsonRpc.Call,
