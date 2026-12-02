@@ -74,9 +74,11 @@ with the code `UPSTREAM_UNAVAILABLE`: the node provider proxy failed it or
 could not be reached, or answered a call with an error that is not a revert,
 such as a rate limit. It can succeed later — after the seconds `Retry-After`
 names, when the proxy said, which a browser can read. The transaction
-history reads a range of logs again in finer ranges, down to ranges of at
-most 2,000 blocks, when a provider refuses it because its logs do not fit a
-single answer, or when its answer is longer than 256 KiB, and fails the
+history reads a range of logs again in finer ranges, down to ranges of one
+block (two on Polygon), when a provider refuses it because its logs do not
+fit a single answer or, while the fallback provider serves the network, it
+spans more blocks than that provider reads at once, or when its answer is
+longer than 256 KiB, and fails the
 request only when one of those fails so too, which asking again does not
 change; a cursor that stopped in such a range is ended with `409` instead
 (see the transaction history's cursor). Other routes fail at such a refusal, and every route at any other

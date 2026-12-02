@@ -150,11 +150,12 @@ t.test('a stream younger than one range is read in one range, from its first blo
 });
 
 /*
- * A range the node refuses because its logs do not fit one answer is read
- * again as the ten ranges of the level below, each a tenth of its size, down
- * to ranges a provider answers whatever they hold: no more than 2,000 blocks.
+ * A range refused for its size is read again as the ten ranges of the level
+ * below, each a tenth of its size, down to the last level whose ranges are a
+ * whole number of blocks: one block on the networks whose history is served,
+ * but two on Polygon.
  */
-t.test('every network has finer levels, each a tenth of the one above, down to at most 2,000 blocks', async t => {
+t.test('every network has finer levels, each a tenth of the one above, down to the last of a whole number of blocks', async t => {
   const networks = Object.keys({
     'ethereum-mainnet': 0, 'polygon-mainnet': 0, 'arbitrum-mainnet': 0, 'optimism-mainnet': 0, 'base-mainnet': 0,
     'mantle-mainnet': 0, 'ronin-mainnet': 0, 'unichain-mainnet': 0, 'linea-mainnet': 0, 'scroll-mainnet': 0,
@@ -168,9 +169,12 @@ t.test('every network has finer levels, each a tenth of the one above, down to a
     t.equal(strides[0], strideOf(network), `${network}: level 0 is the network's own size`);
     t.ok(strides.every((stride, level) => Number.isInteger(stride) && (level === 0 || stride * 10 === strides[level - 1])),
       `${network}: each level a whole tenth of the one above`, { strides });
-    t.ok(strides[finest]! <= 2_000 && strides[finest - 1]! > 2_000, `${network}: down to the first level of at most 2,000 blocks`, { strides });
+    t.notOk(Number.isInteger(strideAt(network, finest + 1)), `${network}: down to the last level whose ranges are a whole number of blocks`, { strides });
   }
-  t.same([ finestLevelOf('base-mainnet'), strideAt('base-mainnet', finestLevelOf('base-mainnet')) ], [ 4, 1_000 ], 'Base reads down to ranges of 1,000 blocks');
+  const served = [ 'ethereum-mainnet', 'polygon-mainnet', 'arbitrum-mainnet', 'optimism-mainnet', 'base-mainnet' ] as const;
+  t.same(served.map(network => strideAt(network, finestLevelOf(network))), [ 1, 2, 1, 1, 1 ],
+    'the networks whose history is served read down to ranges of one block, but Polygon, of two');
+  t.equal(finestLevelOf('base-mainnet'), 7, 'Base in seven levels below its own');
 });
 
 // the blocks each range spans from a position down to where the walk stops, newest first, with its level
@@ -266,8 +270,9 @@ t.test('a refused range is read at the first level below whose range spans fewer
   const ranges = context(0);
   t.equal(refinedLevel(ranges, { blockNumber: end, level: 0 }), 1, 'a range of level 0 is read at level 1');
   t.equal(refinedLevel(ranges, { blockNumber: end + 400_000, level: 0 }), 2, 'the newest range younger than a range of level 1 is read at level 2');
-  t.equal(refinedLevel(ranges, { blockNumber: end, level: finestLevelOf('base-mainnet') }), null, 'a range of the finest level has none below');
-  t.equal(refinedLevel(ranges, { blockNumber: stream.firstBlock + 500, level: 0 }), null, 'nor has a stream younger than the finest range, whose every level spans the same blocks');
+  t.equal(refinedLevel(ranges, { blockNumber: end, level: 4 }), 5, 'a range of 1,000 blocks is read as ranges of 100');
+  t.equal(refinedLevel(ranges, { blockNumber: end, level: finestLevelOf('base-mainnet') }), null, 'a range of the finest level, one block, has none below');
+  t.equal(refinedLevel(ranges, { blockNumber: stream.firstBlock + 1, level: 0 }), null, 'nor has a stream no longer than its oldest range of the finest level, whose every level spans the same blocks');
 });
 
 /*

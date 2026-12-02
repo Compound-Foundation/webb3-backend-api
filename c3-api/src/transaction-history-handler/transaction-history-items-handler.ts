@@ -102,11 +102,13 @@ const DENSE_RANGE_LOGS = 80;
  * for its size, or whose answer is longer than MAX_ANSWER_BYTES, is read
  * again as finer ranges from the same block (refinedLevel), and each of
  * them, as the refused one, counts as a range here: no call is outside the
- * budget. It also covers
- * every stream served in November 2026 read back to its first block, about
- * 130 to 145 ranges, which grow by about 60 a year: until about the end of
- * 2027, the first page of an account without history is done. An
- * environment may lower it (rangesPerPageOf).
+ * budget. It also covers every stream served in November 2026 read back to
+ * its first block, about 130 to 145 ranges, which grow by about 60 a year:
+ * until about the end of 2027, the first page of an account without history
+ * is done while Alchemy serves Ethereum. While its QuickNode fallback stands
+ * in, Ethereum is read in ranges of 10,000 blocks, the most QuickNode reads
+ * at once, and such a page may not be done. An environment may lower it
+ * (rangesPerPageOf).
  */
 const MAX_LOG_RANGES_PER_PAGE = 200;
 
@@ -149,8 +151,8 @@ type InRange<Item> = { rangeEnd: Eth.BlockNumber, rangeLevel: number, item: Item
  * A promise a page starts ahead of what it answers, observed from the start:
  * a page loads ranges, enriches items and reads latest blocks before it
  * needs them, and returns once it holds `limit` items, or fails at the first
- * one it awaits that failed, but for a range too full for one answer above
- * the finest level, which it reads again as finer ranges. One it never
+ * one it awaits that failed, but for a range refused for its size above the
+ * finest level, which it reads again as finer ranges. One it never
  * awaits must not reject unobserved,
  * while one it awaits still fails the page through the route's error
  * handling: the promise returned is the one given, not the catch's. The
@@ -169,7 +171,7 @@ interface Cursor {
   transactionHash: Eth.TransactionHash;
   /*
    * The level of the range that ends at `blockNumber` (strideAt): above 0
-   * while the stream reads a range too full for one answer as finer ranges,
+   * while the stream reads a range refused for its size as finer ranges,
    * or reads on at a finer level past dense ones (stay), so the next page
    * goes on at that level.
    */
@@ -455,6 +457,8 @@ async function getTransactionHistory(
     const stayAt: { [key: string]: number } = {};
     // The streams that have taken a range on this page: the others load only the range they read next
     const tookRange = new Set<string>();
+    // The level of the range each stream took last on this page, answered or refused (climbsIn)
+    const takenLevel: { [key: string]: number } = {};
     // The logs this page has built items from, across its ranges (MAX_LOGS_PER_PAGE)
     let logsBuiltOnPage = 0;
     // The ranges dropped at a refusal that are still loading: they count as loaded ahead until they settle
@@ -533,12 +537,30 @@ async function getTransactionHistory(
     }
 
     /*
+     * Whether a stream has lined up a range of a coarser level than the one
+     * before it, which it has not taken yet: past the end of finer ranges it
+     * goes back up to a coarser level (nextAfter), where the node may refuse
+     * it as it refused the range read as those finer ones. A refusal drops
+     * every range lined up past it, while their requests are out, and the
+     * stream reads their blocks again once it has read the refused range in
+     * finer ones: so nothing is lined up past such a range until it is taken.
+     * A page waits for each such range before it loads past it, a round trip
+     * for each level it goes back up, even where the node answers it.
+     */
+    function climbsIn(streamId: string): boolean {
+      return rawItemsLoadingBatch[streamId].some((loading, index, batch) => (
+        loading.level < (index === 0 ? takenLevel[streamId] ?? loading.level : batch[index - 1].level)
+      ));
+    }
+
+    /*
      * Fill/Refill the ranges a stream loads, while the page's budgets last:
      * the range it reads next, and, once it has taken a range on this page,
      * more while the page loads fewer than MAX_RANGES_AHEAD ahead across its
-     * streams. A stream that holds an item to answer loads none: it may not
-     * need another range on this page, and one loaded ahead that the node
-     * refuses would be asked again on every page.
+     * streams, but none past a range that goes back up to a coarser level
+     * until it is taken (climbsIn). A stream that holds an item to answer
+     * loads none: it may not need another range on this page, and one loaded
+     * ahead that the node refuses would be asked again on every page.
      */
     function loadRanges(stream: StreamEvent): void {
       const streamId = streamKeyOf(stream);
@@ -548,6 +570,7 @@ async function getTransactionHistory(
       while (true
         && rawItemsLoadingBatch[streamId].length < PARALLEL_BATCH_SIZE
         && (rawItemsLoadingBatch[streamId].length === 0 || (tookRange.has(streamId) && rangesAhead() < MAX_RANGES_AHEAD))
+        && !climbsIn(streamId)
         && mayLoad()
       ) {
         const position = nextPosition[streamId];
@@ -669,6 +692,7 @@ async function getTransactionHistory(
             while (moreRawTransactionHistory.length < 1 && rawItemsLoadingBatch[streamId].length > 0) {
               const { end, level, range: loading } = rawItemsLoadingBatch[streamId].shift()!;
               tookRange.add(streamId);
+              takenLevel[streamId] = level;
               let range: RawTransactionHistoryRange;
               try {
                 range = await loading;
@@ -691,7 +715,7 @@ async function getTransactionHistory(
                   );
                 }
                 /*
-                 * A range too full for one answer is read again as the ranges
+                 * A range refused for its size is read again as the ranges
                  * of a level below, from the same block (refinedLevel), down
                  * to the finest. The ranges loaded ahead of it, all older, are
                  * loaded again after them: they hold no item newer than what
