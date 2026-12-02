@@ -243,7 +243,9 @@ as QuickNode, standing in for Alchemy, refuses a range Alchemy answered
 whole, that page goes on in the finer range that holds the item, and a cursor
 kept before cursors named that block is ended then with
 `409 REGISTRY_VERSION_CHANGED`, once, as is a cursor whose item a reorg near
-the head has dropped from its range. A stream that takes a finer range of 80
+the head has dropped from its range, or moved into a block of another hash,
+which the cursor tells by the hash it keeps of its item's block. A stream that
+takes a finer range of 80
 logs or more lines up its later ranges at that level, until it takes one
 with fewer; a range already started or lined up, and a page's first range,
 keep their own level, so the coarser range just past a refused one can still
