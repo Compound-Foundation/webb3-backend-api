@@ -67,9 +67,11 @@ type Log = { market?: string, account?: 'both' | 'first' | 'second' };
 /*
  * An item of the account's history: a transaction in which the account
  * supplied collateral, the `n`th of its block, sent by the account or by
- * `from`. It logs its network's market once, unless it names its logs.
+ * `from`. It logs its network's market once, unless it names its logs. A
+ * reorg can move a transaction to another block, keeping its `hash`, and
+ * gives the blocks it replaces another hash (`fork`).
  */
-type Item = { network: Network, block: number, n?: number, from?: string, logs?: Log[] };
+type Item = { network: Network, block: number, n?: number, from?: string, logs?: Log[], hash?: string, fork?: number };
 
 type History = {
   latest: Partial<Record<Network, number>>,
@@ -91,8 +93,8 @@ type Call = { id: number, method: string, params: any[] };
 
 const CODE: Record<Network, string> = { 'ethereum-mainnet': 'e7e1', 'base-mainnet': 'ba5e', 'scroll-mainnet': '5c01' };
 
-function hashOf({ network, block, n = 0 }: Item): string {
-  return `0x${CODE[network]}${n.toString(16).padStart(4, '0')}${block.toString(16).padStart(56, '0')}`;
+function hashOf({ network, block, n = 0, hash }: Item): string {
+  return hash ?? `0x${CODE[network]}${n.toString(16).padStart(4, '0')}${block.toString(16).padStart(56, '0')}`;
 }
 
 function topicOf(address: string): string {
@@ -123,7 +125,7 @@ function logsOf(item: Item) {
     ],
     data:             defaultAbiCoder.encode([ 'uint256' ], [ '1000000000000000000' ]),
     blockNumber:      Eth.Hex.fromNumber(item.block),
-    blockHash:        `0x${item.block.toString(16).padStart(64, '0')}`,
+    blockHash:        `0x${(item.fork ?? 0).toString(16).padStart(8, '0')}${item.block.toString(16).padStart(56, '0')}`,
     transactionHash:  hashOf(item),
     transactionIndex: Eth.Hex.fromNumber(item.n ?? 0),
     logIndex:         Eth.Hex.fromNumber((item.n ?? 0) * 4 + index),
@@ -673,6 +675,36 @@ t.test('a cursor whose item a reorg dropped asks the client to start over', asyn
 
   const restarted = await walk(t, 'dropped-restarted', { ...history, items: [ newer, older ] }, `limit=2&${aero}`, { env });
   t.same(restarted.pages.flatMap(page => page.items), [ hashOf(newer), hashOf(older) ], 'starting over, the client gets the chain as it is now, every item once');
+});
+
+/*
+ * The first page answers two of the account's items near Base's head, at
+ * limit 2, and the next would go on past the second in the same range, which
+ * holds a third. Then the chain reorganizes from below the first: the second
+ * stays in its block, a new block of another hash, and the first moves below
+ * it, keeping its transaction. The next page finds the item its cursor
+ * stopped at, but in a block of another hash: rather than answer the first
+ * again, below it now, it asks the client to start over, and the client,
+ * starting over, gets the chain as it is now, every item once.
+ */
+t.test('a cursor whose item a reorg moved into another block asks the client to start over', async t => {
+  const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
+  const moved:  Item = { network: 'base-mainnet', block: latest - 10 };
+  const stayed: Item = { network: 'base-mainnet', block: latest - 11 };
+  const older:  Item = { network: 'base-mainnet', block: latest - 30 };
+  const reorged: Item[] = [ { ...stayed, fork: 1 }, { network: 'base-mainnet', block: latest - 13, hash: hashOf(moved), fork: 1 }, older ];
+  const aero = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const history = { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items: [ moved, stayed, older ] };
+
+  const { pages, env } = await walk(t, 'moved', history, `limit=2&${aero}`, {
+    between: async () => { histories.get('moved')!.items = reorged; },
+  });
+  t.same(pages.map(page => page.status), [ 200, 409 ], 'the first page is answered, and the next, its item in another block, is not');
+  t.same(pages[0]!.items, [ hashOf(moved), hashOf(stayed) ], 'the first page answers the item the reorg moves, and the one it stops at');
+  t.match(pages[1]!.items[0], /"code":"REGISTRY_VERSION_CHANGED"/, 'the next asks the client to start over, rather than answer the moved item again');
+
+  const restarted = await walk(t, 'moved-restarted', { ...history, items: reorged }, `limit=2&${aero}`, { env });
+  t.same(restarted.pages.flatMap(page => page.items), [ hashOf(stayed), hashOf(moved), hashOf(older) ], 'starting over, the client gets the chain as it is now, every item once');
 });
 
 /*

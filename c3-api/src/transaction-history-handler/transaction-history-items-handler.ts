@@ -206,6 +206,15 @@ interface Cursor {
    * page reads no latest block for keeps 0, and so caches nothing.
    */
   head: Eth.BlockNumber;
+  /*
+   * The hash of the block of the item `transactionHash` names, as the range
+   * it was read in named it: when a later page finds the item in a block of
+   * another hash, a reorg replaced that block, and may have moved items the
+   * client has past it, so the client starts over. Null while it names no
+   * item, where the range named no hash (cached before items named it), and
+   * in a cursor kept before cursors named it.
+   */
+  itemBlockHash: string | null;
 };
 
 type CursorPayload = {
@@ -244,10 +253,11 @@ type StoredCursor = Omit<CursorPayload, 'registryVersionId' | 'streamEvents' | '
    * a cursor kept before every stream named whether it had ended leaves
    * `ended` out of one that had not, one kept before finer ranges were read,
    * `level` and `stay`: its ranges are of level 0, one kept before cursors
-   * named the block of their item, `itemBlock`, and one kept before cursors
-   * named the head of their pagination, `head`
+   * named the block of their item, `itemBlock`, one kept before cursors
+   * named the head of their pagination, `head`, and one kept before cursors
+   * named the hash of their item's block, `itemBlockHash`
    */
-  cursors: { [key: string]: Omit<Cursor, 'ended' | 'level' | 'stay' | 'itemBlock' | 'head'> & { ended?: boolean, level?: number, stay?: number, itemBlock?: Eth.BlockNumber | null, head?: Eth.BlockNumber } };
+  cursors: { [key: string]: Omit<Cursor, 'ended' | 'level' | 'stay' | 'itemBlock' | 'head' | 'itemBlockHash'> & { ended?: boolean, level?: number, stay?: number, itemBlock?: Eth.BlockNumber | null, head?: Eth.BlockNumber, itemBlockHash?: string | null } };
 };
 
 function namesRanges(payload: StoredCursor): payload is StoredCursor & { streamEvents: StreamEvent[] } {
@@ -507,7 +517,9 @@ async function getTransactionHistory(
      * the first range the stream takes there holds it, and only the items
      * older than it are left to answer.
      */
-    const resumeAt: { [key: string]: { end: Eth.BlockNumber, transactionHash: Eth.TransactionHash, itemBlock: Eth.BlockNumber | null } } = {};
+    const resumeAt: { [key: string]: { end: Eth.BlockNumber, transactionHash: Eth.TransactionHash, itemBlock: Eth.BlockNumber | null, itemBlockHash: string | null } } = {};
+    // The hash of the block of each item this page has read, by its transaction, for the cursor that stops at it (Cursor.itemBlockHash)
+    const blockHashOf = new Map<Eth.TransactionHash, string>();
     // The ranges this page has loaded, across its streams (rangesPerPage)
     let rangesLoaded = 0;
     let enrichedItemCount = 0;
@@ -642,7 +654,7 @@ async function getTransactionHistory(
     // Moves a stream's position to a range, before any of its items, unless it is in that range already
     function moveTo(streamId: string, { blockNumber: end, level }: RangePosition): void {
       if (end !== cursors[streamId].blockNumber || level !== cursors[streamId].level) {
-        cursors[streamId] = { ...cursors[streamId], blockNumber: end, level, transactionHash: '0x0', itemBlock: null };
+        cursors[streamId] = { ...cursors[streamId], blockNumber: end, level, transactionHash: '0x0', itemBlock: null, itemBlockHash: null };
       }
     }
 
@@ -715,7 +727,7 @@ async function getTransactionHistory(
 
       // The first range the stream loads, whatever the budget: where its cursor stopped, at the cursor's level
       const start = { blockNumber: startBlockNumber, level: cursor.level };
-      resumeAt[streamId] = { end: startBlockNumber, transactionHash: cursor.transactionHash, itemBlock: cursor.itemBlock };
+      resumeAt[streamId] = { end: startBlockNumber, transactionHash: cursor.transactionHash, itemBlock: cursor.itemBlock, itemBlockHash: cursor.itemBlockHash };
       // the level the stream read no coarser than when the cursor was handed out
       stayAt[streamId] = cursor.stay;
       rawItemsLoadingBatch[streamId].push(loadingRange(start.blockNumber, start.level, loadRange(stream, start)));
@@ -829,9 +841,24 @@ async function getTransactionHistory(
                   if (offset === -1) {
                     throw rangesChanged();
                   }
+                  /*
+                   * The item is there, but in a block of another hash: a
+                   * reorg replaced its block, and may have moved items the
+                   * client has to below it, where they would be answered
+                   * again. So the client starts over too.
+                   */
+                  const { blockHash } = rawItems[offset]!;
+                  if (resumed.itemBlockHash !== null && blockHash !== undefined && blockHash !== resumed.itemBlockHash) {
+                    throw rangesChanged();
+                  }
                   rawItems = rawItems.slice(0, offset);
                 }
                 delete resumeAt[streamId];
+              }
+              for (const { transactionHash, blockHash } of rawItems) {
+                if (blockHash !== undefined) {
+                  blockHashOf.set(transactionHash, blockHash);
+                }
               }
               moreRawTransactionHistory.push(...rawItems.map(item => ({ rangeEnd: end, rangeLevel: level, item })));
             }
@@ -873,6 +900,7 @@ async function getTransactionHistory(
                 ...cursors[streamId],
                 transactionHash: enrichedItem.transactionHash,
                 itemBlock: enrichedItem.blockNumber,
+                itemBlockHash: blockHashOf.get(enrichedItem.transactionHash) ?? null,
               };
             }
           }
@@ -920,6 +948,7 @@ async function getTransactionHistory(
         ...cursors[maxTimestampStream],
         transactionHash: maxTimestampItem.transactionHash,
         itemBlock: maxTimestampItem.blockNumber,
+        itemBlockHash: blockHashOf.get(maxTimestampItem.transactionHash) ?? null,
       };
     }
 
@@ -1128,7 +1157,7 @@ async function getTransactionHistory(
      * of; a cursor kept before cursors named their head has its own block
      * stand in for it (Cursor)
      */
-    const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, itemBlock, head, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0, itemBlock: itemBlock ?? null, head: head ?? kept.blockNumber } ]);
+    const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, itemBlock, head, itemBlockHash, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0, itemBlock: itemBlock ?? null, head: head ?? kept.blockNumber, itemBlockHash: itemBlockHash ?? null } ]);
     resumed = { ...storedPayload, registryVersionId: catalog.versionId, cursors: Object.fromEntries(cursors) };
     resumedFrom = storedPayload.registryVersionId;
   }
@@ -1207,6 +1236,7 @@ async function getTransactionHistory(
         stay: 0,
         itemBlock: null,
         head: 0,
+        itemBlockHash: null,
       };
       // one latest block per network the page reads a stream of, however many streams it has
       if (filterCanKeepItemsOf(networks, contractAddresses, m)) {
