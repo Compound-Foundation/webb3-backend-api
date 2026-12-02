@@ -218,13 +218,13 @@ interface Cursor {
    */
   itemBlockHash: string | null;
   /*
-   * The hash of `head`, as the first page read it: a page after the first
-   * asks the node for the block at that height, and when it has another
-   * hash, a reorg replaced it, and with it any block between it and the
-   * blocks a reorg can no longer reach. It can have moved, dropped or added
-   * items the pages read there, in any range, so the client starts over
-   * (headStands). Null where the node named no hash, and in a cursor kept
-   * before cursors named it, which pages on unchecked.
+   * The hash of `head`, as the first page read it: every page, once it has
+   * read, asks the node for the block at that height, and when it has
+   * another hash, a reorg replaced it, and with it any block between it and
+   * the blocks a reorg can no longer reach. It can have moved, dropped or
+   * added items the pages read there, in any range, so the client starts
+   * over (headsStand). Null where the node named no hash, and in a cursor
+   * kept before cursors named it, which pages on unchecked.
    */
   headHash: string | null;
 };
@@ -466,10 +466,12 @@ async function getTransactionHistory(
     }
   }
 
+  // An item enriched, cached unless it is too near the head its pagination started from (isSettled)
   async function enrichRawTransactionHistoryItem(
     accountAddress: Eth.Address,
     network: KnownNetwork.Name,
     rawItem: RawTransactionHistoryItem,
+    head: Eth.BlockNumber,
   ) {
     return evaluate(pull1({
       enrichTransactionHistoryItem: {
@@ -480,6 +482,7 @@ async function getTransactionHistory(
         accountAddress,
         item: rawItem,
         catalog,
+        ...(isSettled(network, rawItem.blockNumber, head) ? {} : { unsettled: true }),
       }
     }));
   }
@@ -673,8 +676,11 @@ async function getTransactionHistory(
     }
 
     /*
-     * The answer to a resumed cursor that cannot go on in the range it
-     * stopped in: the client restarts pagination without it.
+     * The answer to a page that can no longer tell which items the client
+     * has: a resumed cursor that cannot go on in the range it stopped in, or
+     * any page, a first one too, whose pagination's head a reorg replaced
+     * (headStands). The client restarts pagination without a cursor; a page
+     * asked without one names the version that answers it as the cursor's.
      */
     function rangesChanged(): ApiError {
       return new ApiError(
@@ -695,12 +701,14 @@ async function getTransactionHistory(
     }
 
     /*
-     * Whether the head a resumed pagination started from is still the
-     * chain's block at its height (Cursor.headHash): asked of the node, past
-     * every cache, once a network the page resumes. A reorg at or below the
-     * head replaces it, and the client starts over.
+     * Whether the head a pagination started from is still the chain's block
+     * at its height (Cursor.headHash), asked of the node past every cache. A
+     * reorg at or below the head replaces it, and the client starts over. A
+     * node with no block there fails the page, but on the page that read the
+     * head, seconds before (`readNow`): that node has not caught up with the
+     * one that answered, and the next page asks again.
      */
-    async function headStands(network: KnownNetwork.Name, head: Eth.BlockNumber, headHash: string): Promise<void> {
+    async function headStands(network: KnownNetwork.Name, head: Eth.BlockNumber, headHash: string, readNow: boolean): Promise<void> {
       const method = 'eth_getBlockByNumber';
       const [ response ] = await evaluate(pull1({ evmRpc: {
         frame: { apiHost, nodeHost, nodeKey, network },
@@ -711,19 +719,33 @@ async function getTransactionHistory(
       }
       const hash = (response?.result as { hash?: unknown } | null | undefined)?.hash;
       if (typeof hash !== 'string') {
+        if (readNow) {
+          return;
+        }
         throw new jsonRpc.NotServed(`${method}: no block at ${head}, the head of the pagination`);
       }
       if (hash !== headHash) {
         throw rangesChanged();
       }
     }
-    // The checks of the heads the page resumes from, one a network, all started before any is awaited
-    const headsStand: { [network: string]: Promise<void> } = {};
-    for (const stream of streamEvents) {
-      const cursor = cursors[streamKeyOf(stream)];
-      if (cursor !== undefined && !cursor.ended && cursor.headHash !== null && latestBlockPromises[stream.network] === undefined) {
-        headsStand[stream.network] ??= observed(headStands(stream.network, cursor.head, cursor.headHash));
+    /*
+     * Whether every head the pagination started from still stands, asked
+     * once the page has read, so that it answers nothing read across a
+     * reorg, whether the reorg came before the page or while it read: once
+     * for each network the pagination reads, all at once, even one whose
+     * streams it has read to their first blocks, where a reorg can have
+     * dropped items the client has, and the history would end with them. A
+     * head whose hash the node did not name is not checked.
+     */
+    async function headsStand(): Promise<void> {
+      const checks: { [network: string]: Promise<void> } = {};
+      for (const stream of streamEvents) {
+        const cursor = cursors[streamKeyOf(stream)];
+        if (cursor !== undefined && cursor.headHash !== null) {
+          checks[stream.network] ??= observed(headStands(stream.network, cursor.head, cursor.headHash, latestBlockPromises[stream.network] !== undefined));
+        }
       }
+      await Promise.all(Object.values(checks));
     }
 
     // Initialize queues on first run
@@ -743,8 +765,6 @@ async function getTransactionHistory(
         continue;
       }
 
-      // a page after the first reads on only where the chain still holds the head its pagination started from
-      await headsStand[network];
       // The block the stream is read from: the latest block on a first page, and where its cursor stopped after that
       const latest = latestBlockPromises[network] !== undefined ? await latestBlockPromises[network] : null;
       const startBlockNumber = latest !== null ? latest.number : cursor.blockNumber;
@@ -924,7 +944,7 @@ async function getTransactionHistory(
               enrichingBatch[streamId].push({
                 rangeEnd,
                 rangeLevel,
-                item: observed(enrichRawTransactionHistoryItem(accountAddress, network, rawItem)),
+                item: observed(enrichRawTransactionHistoryItem(accountAddress, network, rawItem, cursors[streamId].head)),
               });
             }
           }
@@ -1023,6 +1043,9 @@ async function getTransactionHistory(
         moveTo(streamId, next);
       }
     }
+
+    // The page answers only once every head its pagination started from still stands (headsStand)
+    await headsStand();
 
     // The history is done only once every stream it can answer from is read back to its first block
     const done = streamEvents.every(stream => ended(streamKeyOf(stream)));

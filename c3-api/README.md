@@ -228,7 +228,9 @@ latest block its first page read (`CONFIRMATIONS` in
 more than the 64 slots of two epochs, and 4,500 on Base), since a reorg can still
 change it and KV would keep it as it was for good: every page that reads
 such a range asks the proxy for it, even one the page before it loaded
-ahead. A range the proxy answers
+ahead. Nor does a page cache an item in a block that near the head enriched,
+whose time a reorg can change with its block: every page that answers it
+enriches it anew. A range the proxy answers
 with `response too large`, because it holds more of the account's logs than
 a provider answers at once or spans more blocks than the provider reads at
 once, or whose answer is longer than 256 KiB, is read again as ten ranges a
@@ -247,9 +249,17 @@ the head has dropped from its range, or moved into a block of another hash,
 which the cursor tells by the hash it keeps of its item's block, and any
 cursor once a reorg has replaced the head its pagination started from, even
 past the range the cursor stopped in, which it tells by the hash it keeps of
-that head: every page after the first asks the proxy for the head's block,
-past every cache, once for each network it reads, and a cursor kept before
-cursors named that hash goes on unchecked. A stream that
+that head: every page, once it has read, asks the proxy for the head's
+block, past every cache, once for each network the pagination reads, even
+one whose streams it has read to their first blocks, so that it answers
+nothing read across a reorg, before it or while it read. A first page read
+across one answers `409` too, and the client asks for it again; one whose
+proxy has no block at the head yet, seconds after another answered it, is
+answered, and a later page fails with `503` instead. A reorg that breaks
+one of a page's reads, as an item's block that no longer holds its
+transaction, fails the page before it asks for the heads, with `500` or
+`503`, and asked again it answers `409`, or, without a cursor, the chain as
+it is now. A cursor kept before cursors named that hash goes on unchecked. A stream that
 takes a finer range of 80
 logs or more lines up its later ranges at that level, until it takes one
 with fewer; a range already started or lined up, and a page's first range,

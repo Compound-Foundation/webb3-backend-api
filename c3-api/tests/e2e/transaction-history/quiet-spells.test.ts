@@ -84,8 +84,12 @@ type History = {
   span?:  Partial<Record<Network, number>> | ((page: number) => Partial<Record<Network, number>> | undefined),
   // the calls the node does not serve, answered as the proxy masks an error
   unserved?: (network: Network, call: Call) => boolean,
-  // a reorg of a network's chain from a block up: those blocks have other hashes, as the `fork` of the items in them says
+  // a reorg of a network's chain from a block up: those blocks have other hashes, as the `fork` of the items in them says, and come a second later for each fork
   reorg?: { network: Network, from: number, fork: number },
+  // what happens to the history before the node answers a call: a reorg that lands while a page reads
+  before?: (network: Network, call: Call, page: number) => void,
+  // the pages on which a network's node has no block at its latest yet, by number, though it answers the latest block: it is behind the node that did
+  behind?: (network: Network, page: number) => boolean,
   // what the node was asked, by the page that asked it
   asked:  Map<number, Array<{ network: Network, method: string, fromBlock?: number, toBlock?: number }>>,
 };
@@ -151,11 +155,14 @@ function answer(history: History, network: Network, call: Call, page: number): o
     case 'eth_getBlockByNumber': {
       const [ reference ] = params;
       const number = reference === 'latest' ? history.latest[network]! : parseInt(reference, 16);
+      if (reference !== 'latest' && number >= history.latest[network]! && history.behind?.(network, page) === true) {
+        return { result: null };
+      }
       const fork = history.reorg !== undefined && history.reorg.network === network && number >= history.reorg.from ? history.reorg.fork : 0;
       return { result: {
         number:       Eth.Hex.fromNumber(number),
         hash:         `0x${fork.toString(16).padStart(8, '0')}${number.toString(16).padStart(56, '0')}`,
-        timestamp:    Eth.Hex.fromNumber(timestampOf(history, network, number)),
+        timestamp:    Eth.Hex.fromNumber(timestampOf(history, network, number) + fork),
         transactions: reference === 'latest' ? [] : history.items
           .filter(item => item.network === network && item.block === number)
           .map(item => ({ hash: hashOf(item), from: item.from ?? ACCOUNT, to: item.logs?.[0]?.market ?? MARKET[network] })),
@@ -212,6 +219,9 @@ t.before(() => {
         : {};
       asked.push({ network, method, ...range });
     }
+    for (const call of calls) {
+      history.before?.(network, call, Number(page));
+    }
     return new Response(JSON.stringify(calls.map(call => ({ jsonrpc: '2.0', id: call.id, ...answer(history, network, call, Number(page)) }))));
   }) as typeof globalThis.fetch;
 });
@@ -228,7 +238,7 @@ function withBase(): RegistrySnapshotV1 {
   };
 }
 
-type Page = { status: number, done: boolean, cursor: string, itemCount: number, items: string[] };
+type Page = { status: number, done: boolean, cursor: string, itemCount: number, items: string[], times: number[] };
 
 type Walk = {
   // the version the pages are read against: the fixture with Base's AERO market serving history, unless named
@@ -268,11 +278,11 @@ async function walk(t: Test, name: string, history: Omit<History, 'asked'>, quer
     const url = `https://api.test.local/account/${ACCOUNT}/transaction_history?${query}${cursor === undefined ? '' : `&cursor=${cursor}`}`;
     const response = await C3Api.fetch(new Request(url), { ...env, NODE_PROXY_KEY: `${name}.${page}` });
     if (response.status !== 200) {
-      pages.push({ status: response.status, done: false, cursor: '', itemCount: 0, items: [ await response.text() ] });
+      pages.push({ status: response.status, done: false, cursor: '', itemCount: 0, items: [ await response.text() ], times: [] });
       break;
     }
-    const body = await response.json() as { done: boolean, cursor: string, item_count: number, items: Array<{ transaction_hash: string }> };
-    pages.push({ status: 200, done: body.done, cursor: body.cursor, itemCount: body.item_count, items: body.items.map(item => item.transaction_hash) });
+    const body = await response.json() as { done: boolean, cursor: string, item_count: number, items: Array<{ transaction_hash: string, timestamp: number }> };
+    pages.push({ status: 200, done: body.done, cursor: body.cursor, itemCount: body.item_count, items: body.items.map(item => item.transaction_hash), times: body.items.map(item => item.timestamp) });
     if (body.done) {
       break;
     }
@@ -749,6 +759,128 @@ t.test('a reorg below the head a pagination started from asks the client to star
 });
 
 /*
+ * The first page answers a deposit in Base's newest blocks and the newer of
+ * two mainnet items, at limit 2: it reads Base to its first block, and goes
+ * on in mainnet. Then Base reorganizes, and the deposit is gone. The next
+ * page reads no more of Base, but checks its head as it checks mainnet's:
+ * rather than answer the rest of mainnet and be done with a deposit the
+ * chain no longer holds, it asks the client to start over, and the client,
+ * starting over, gets the chain as it is now.
+ */
+t.test('a reorg on a network a pagination has read to its first block asks the client to start over', async t => {
+  const latest  = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
+  const deposit: Item = { network: 'base-mainnet', block: latest - 10 };
+  const newer:   Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 1_000 };
+  const older:   Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 2_000 };
+  const reorg = { network: 'base-mainnet' as const, from: latest - 10, fork: 1 };
+  const history = { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items: [ deposit, newer, older ] };
+
+  const { pages, env } = await walk(t, 'base-ended', history, 'limit=2', {
+    between: async () => { Object.assign(histories.get('base-ended')!, { items: [ newer, older ], reorg }); },
+  });
+  t.same(pages.map(page => page.status), [ 200, 409 ], 'the first page is answered, and the next, Base\'s head replaced, is not');
+  t.same(pages[0]!.items, [ hashOf(deposit), hashOf(newer) ], 'the first page answers the deposit and the newer mainnet item');
+  const { cursors } = await env.kv_mainnet.get(pages[0]!.cursor, 'json') as { cursors: Record<string, { network: Network, ended?: boolean }> };
+  const streams = Object.values(cursors);
+  t.ok(streams.some(cursor => cursor.network === 'base-mainnet') && streams.every(cursor => cursor.network !== 'base-mainnet' || cursor.ended === true), 'having read Base to its first block');
+  t.ok(streams.some(cursor => cursor.network === 'ethereum-mainnet' && cursor.ended !== true), 'and not mainnet');
+  t.match(pages[1]!.items[0], /"code":"REGISTRY_VERSION_CHANGED"/, 'the next asks the client to start over, rather than end the history with the deposit');
+
+  const restarted = await walk(t, 'base-ended-restarted', { ...history, items: [ newer, older ], reorg }, 'limit=2', { env });
+  t.same(restarted.pages.flatMap(page => page.items), [ hashOf(newer), hashOf(older) ], 'starting over, the client gets the chain as it is now');
+});
+
+/*
+ * Base's head is 100 blocks above a range end, and the newest range, above
+ * it, holds two of the account's items. The first page reads that range and
+ * answers both, and then, while it reads the ranges below, the chain
+ * reorganizes from the range end: the older item stays in its block, a new
+ * block of another hash, and the newer moves down to the range end, keeping
+ * its transaction, into a range the page has yet to read. Before, the page
+ * answered the newer item again and was done; now, once it has read, it
+ * finds the head it started from replaced and asks the client to start
+ * over, and the client, starting over, gets the chain as it is now, every
+ * item once.
+ */
+t.test('a reorg while a page reads asks the client to start over, even on a page that would be done', async t => {
+  const end    = FIRST['base-mainnet'] + 2 * BASE;
+  const latest = end + 100;
+  const newer:  Item = { network: 'base-mainnet', block: end + 2 };
+  const stayed: Item = { network: 'base-mainnet', block: end + 1 };
+  const reorg = { network: 'base-mainnet' as const, from: end, fork: 1 };
+  const reorged: Item[] = [ { ...stayed, fork: 1 }, { network: 'base-mainnet', block: end, hash: hashOf(newer), fork: 1 } ];
+  const aero = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const history = { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items: [ newer, stayed ] };
+
+  const { pages, env } = await walk(t, 'mid-page', {
+    ...history,
+    // the reorg lands once the page has read the newest range, before the node answers it a range below
+    before: (network, call) => {
+      if (network === 'base-mainnet' && call.method === 'eth_getLogs' && parseInt(call.params[0].toBlock, 16) <= end) {
+        Object.assign(histories.get('mid-page')!, { items: reorged, reorg, before: undefined });
+      }
+    },
+  }, `limit=15&${aero}`);
+  t.same(pages.map(page => page.status), [ 409 ], 'the first page, which would read the history whole, is not answered');
+  t.match(pages[0]!.items[0], /"code":"REGISTRY_VERSION_CHANGED"/, 'it asks the client to start over, rather than answer the moved item twice');
+
+  const restarted = await walk(t, 'mid-page-restarted', { ...history, items: reorged, reorg }, `limit=15&${aero}`, { env });
+  t.same(restarted.pages.map(page => [ page.status, page.done ]), [ [ 200, true ] ], 'starting over, one page reads the history whole');
+  t.same(restarted.pages[0]!.items, [ hashOf(stayed), hashOf(newer) ], 'and answers the chain as it is now, every item once');
+});
+
+/*
+ * The node that answers the latest block can be a block ahead of the one
+ * asked next. The first page reads Base's head, and the node it asks, once
+ * it has read, for the block at that height has none yet: the page is
+ * answered, as that node has not caught up, and the next page asks again.
+ * A page after the first whose node has no block at the head its
+ * pagination started from, long since, fails with 503, and the client asks
+ * again.
+ */
+t.test('a first page whose node has no block at its head yet is answered, and a later page is not', async t => {
+  const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
+  const items: Item[] = [ { network: 'base-mainnet', block: latest - 10 }, { network: 'base-mainnet', block: latest - 20 } ];
+  const aero = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const { pages } = await walk(t, 'behind', {
+    latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest },
+    items,
+    behind: network => network === 'base-mainnet',
+  }, `limit=1&${aero}`);
+
+  t.same(pages.map(page => page.status), [ 200, 503 ], 'the first page is answered, and the next, with no block at the head, is not');
+  t.same(pages[0]!.items, [ hashOf(items[0]!) ], 'the first page answers the newer item');
+});
+
+/*
+ * A deposit in mainnet's newest blocks, and an item further down, which a
+ * first walk answers. Then a reorg re-includes the deposit's transaction at
+ * the same height, with the same logs, in a block a second later. A new
+ * walk answers the new block's time: the first did not cache the deposit
+ * enriched, as its block was within mainnet's confirmations of the head.
+ * Before, the new walk answered it from KV, at the time of the block the
+ * reorg replaced. The item further down is cached enriched as before.
+ */
+t.test('an item near the head is not cached enriched, so a walk after a reorg answers the time of its new block', async t => {
+  const deposit: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 10 };
+  const settled: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 1_000 };
+  const usdc = `markets[]=1_${MARKET['ethereum-mainnet']}`;
+  const history = { latest: { 'ethereum-mainnet': MAINNET_LATEST }, items: [ deposit, settled ] };
+  const at = (item: Item) => timestampOf(history, item.network, item.block);
+
+  const before = await walk(t, 'retimed', history, `limit=15&${usdc}`);
+  t.same(before.pages.map(page => [ page.items, page.times ]), [ [ [ hashOf(deposit), hashOf(settled) ], [ at(deposit), at(settled) ] ] ],
+    'a first walk answers both, at the times of their blocks');
+  const { keys } = await before.env.kv_mainnet.list({ prefix: 'enrichTransactionHistoryItem' });
+  t.equal(keys.length, 1, 'and caches only the item further down enriched');
+
+  const reorg = { network: 'ethereum-mainnet' as const, from: deposit.block, fork: 1 };
+  const after = await walk(t, 'retimed-reorged', { ...history, items: [ { ...deposit, fork: 1 }, settled ], reorg }, `limit=15&${usdc}`, { env: before.env });
+  t.same(after.pages.map(page => [ page.items, page.times ]), [ [ [ hashOf(deposit), hashOf(settled) ], [ at(deposit) + 1, at(settled) ] ] ],
+    'after the reorg, a new walk answers the deposit at the time of the block that replaced its own');
+});
+
+/*
  * A burst of the account's items in Base's newest blocks, one in each of the
  * ten below the latest, where the node answers at most two logs at once: the
  * newest range, and those below it the burst reaches, are read down to
@@ -1172,7 +1304,9 @@ t.test('a page whose filter drops every item it enriches is not done, and the ne
 
 /*
  * Mainnet holds nothing, so the first page reads it to its first block: the
- * pages after it ask the node nothing of mainnet, not even its latest block.
+ * pages after it read none of mainnet's ranges, nor its latest block, and ask
+ * the node only for the block at the head their pagination started from,
+ * which tells a reorg there.
  */
 t.test('a stream read back to its first block is not read again', async t => {
   const latest = FIRST['base-mainnet'] + 30 * BASE + 5_000_000;
@@ -1188,7 +1322,8 @@ t.test('a stream read back to its first block is not read again', async t => {
     [ [ 'ethereum-mainnet', true ], [ 'base-mainnet', false ] ], 'the first page\'s cursor holds mainnet\'s stream ended, and Base\'s not');
   t.ok(rangesAsked(asked, 1, 'ethereum-mainnet').length > 0, 'once the first page has read it');
   for (const page of [ 2, 3 ]) {
-    t.same((asked.get(page) ?? []).filter(call => call.network === 'ethereum-mainnet'), [], `page ${page} asks the node nothing of mainnet`);
+    t.same((asked.get(page) ?? []).filter(call => call.network === 'ethereum-mainnet'), [ { network: 'ethereum-mainnet', method: 'eth_getBlockByNumber' } ],
+      `page ${page} asks the node only for mainnet's head`);
   }
 });
 
