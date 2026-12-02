@@ -46,10 +46,9 @@ type RawTransactionHistoryItems = Compute.Spec<{
      * the head its pagination started from (isSettled), as the newest range
      * does: no page caches it, however its end falls on the grid, since a
      * reorg can still change it, and KV would keep it as it was for good.
-     * Nor is it read from another provider than the one the node provider
-     * proxy asks first (singleProvider), since the head check that binds it
-     * to the chain asks that one. It names no range, and is no part of the
-     * key.
+     * Nor is it read from another provider than the network's top-ranked
+     * one (singleProvider), which the head check that binds it to the chain
+     * asks too. It names no range, and is no part of the key.
      */
     unsettled?: boolean,
   },
