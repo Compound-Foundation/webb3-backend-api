@@ -42,12 +42,13 @@ type RawTransactionHistoryItems = Compute.Spec<{
      */
     stride?: number,
     /*
-     * Whether the range ends at the latest block the first page read: that
-     * page does not cache it, however its end falls on the grid, since the
-     * head of a chain can change. A later page that resumes in it reads it
-     * without the flag. It names no range, and is no part of the key.
+     * Whether the range ends fewer than its network's confirmations below
+     * the head its pagination started from (isSettled), as the newest range
+     * does: no page caches it, however its end falls on the grid, since a
+     * reorg can still change it, and KV would keep it as it was for good. It
+     * names no range, and is no part of the key.
      */
-    newest?: boolean,
+    unsettled?: boolean,
   },
   depends: [ evm.EthGetLogs ],
   returns: RawTransactionHistoryRange,
@@ -357,10 +358,10 @@ const rawTransactionHistoryItems = implement({
    * with the count of its logs
    */
   version: 8,
-  // the ranges that end on their grid, but the newest
+  // the ranges that end on their grid, but those too near the head their pagination started from
   index: Index.Make<RawTransactionHistoryItems['expects']>({
     covers:   context => Index.TransactionHistoryIndex.covers(context),
-    includes: context => context.newest !== true && Index.TransactionHistoryIndex.includes(context),
+    includes: context => context.unsettled !== true && Index.TransactionHistoryIndex.includes(context),
     project:  context => Index.TransactionHistoryIndex.project(context),
   }),
   /*
@@ -372,7 +373,7 @@ const rawTransactionHistoryItems = implement({
    * same block ends another range. A range of the network's own size has
    * one key whether or not the caller names its size.
    */
-  key(name, { catalog, marketContracts, rewardsContract, stride, newest: _newest, ...context }) {
+  key(name, { catalog, marketContracts, rewardsContract, stride, unsettled: _unsettled, ...context }) {
     return Key.toKey(name, {
       ...context,
       marketContracts: marketContracts.map(contract => contract.address.toLowerCase()),
