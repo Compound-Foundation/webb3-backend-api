@@ -80,8 +80,10 @@ fit a single answer or, while the fallback provider serves the network, it
 spans more blocks than that provider reads at once, or when its answer is
 longer than 256 KiB, and fails the
 request only when one of those fails so too, which asking again does not
-change; a cursor that stopped in such a range is ended with `409` instead
-(see the transaction history's cursor). Other routes fail at such a refusal, and every route at any other
+change; a cursor that stopped in such a range goes on in the finer range
+that holds the item it stopped at, and one kept before cursors named the
+block of that item is ended with `409`, once (see the transaction history's
+cursor). Other routes fail at such a refusal, and every route at any other
 error, at once. A call the contract
 reverted is its answer instead: a price read reports it as a
 [status](#market-status), and any other call that reverts fails the request
@@ -883,9 +885,11 @@ so does one that counts their ranges from another block, as a corrected
 creation block can; every version ends a cursor issued before the registry,
 whatever that one reads. A cursor that holds other sizes, or none, is ended
 by every version, its own included, so every cursor issued before ranges were
-sized by time is ended once. So is a cursor that stopped in a range the node
-answered whole then and now answers only in finer ranges, where the items it
-answered cannot be told apart. The request answers `409`, and the client
+sized by time is ended once. A cursor that stopped in a range the node
+answered whole then and now answers only in finer ranges goes on in the finer
+range that holds the item it stopped at, which it names by its block; one
+kept before cursors named that block, whose item could be in any of the finer
+ranges, is ended then, once. The request answers `409`, and the client
 restarts pagination without a cursor. `markets[]` is checked first as far as
 it can be without the registry, so a testnet market is refused as above,
 cursor or not. The cursor is then judged before the filter's markets are
