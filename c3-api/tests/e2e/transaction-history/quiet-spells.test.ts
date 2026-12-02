@@ -729,6 +729,32 @@ t.test('a cursor whose item a reorg moved into another block asks the client to 
 });
 
 /*
+ * An initiator filter that drops every item the first page enriches, so the
+ * page stops at an item it dropped, among the items of mainnet's newest
+ * range, with nothing answered. Then a reorg replaces that item's block: the
+ * item stays at its height, in a block of another hash. The next page finds
+ * it there and asks the client to start over, as it does for an item it
+ * answered.
+ */
+t.test('a cursor at an item the filter dropped, whose block a reorg replaced, asks the client to start over', async t => {
+  const latest = { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': FIRST['base-mainnet'] + 55_000_000 };
+  const items: Item[] = [
+    ...Array.from({ length: 55 }, (_, index): Item => ({ network: 'ethereum-mainnet', block: 22_900_000 - index * 10 })),
+    ...Array.from({ length: 5 }, (_, index): Item => ({ network: 'ethereum-mainnet', block: 22_800_000 - index * 10, from: OTHER })),
+  ];
+  const { pages, env } = await walk(t, 'filter-moved', { latest, items }, 'limit=15&initiated_by[]=other', {
+    between: async () => { histories.get('filter-moved')!.items = items.map((item, index) => index === 50 ? { ...item, fork: 1 } : item); },
+  });
+
+  const kept = await env.kv_mainnet.get(pages[0]!.cursor, 'json') as { cursors: Record<string, { network: Network, transactionHash: string, itemBlockHash?: string | null }> };
+  const stopped = Object.values(kept.cursors).find(cursor => cursor.network === 'ethereum-mainnet')!;
+  t.same([ stopped.transactionHash, stopped.itemBlockHash ], [ hashOf(items[50]!), logsOf(items[50]!)[0]!.blockHash ],
+    'the first page stops at an item the filter dropped, and its cursor names that item\'s block');
+  t.same(pages.map(page => [ page.status, page.itemCount ]), [ [ 200, 0 ], [ 409, 0 ] ], 'the first page answers nothing, and the next, the item in a block of another hash, is not answered');
+  t.match(pages[1]!.items[0], /"code":"REGISTRY_VERSION_CHANGED"/, 'it asks the client to start over');
+});
+
+/*
  * Base's head is 100 blocks above a range end, and a page reads one range:
  * the newest, above that end, whose two blocks above it hold two of the
  * account's items. The first page answers both, at limit 2, and its cursor
@@ -1577,6 +1603,62 @@ t.test('several streams, two on one network and one in ranges of another size, p
     t.ok(pages.every(page => page.status === 200 && page.items.length <= 2), 'none answers more than the limit');
     t.same(pages.map(page => page.done), pages.map((_, index) => index === pages.length - 1), 'and only the last is done');
   }
+});
+
+/*
+ * A transaction signed without a chain ID has one hash on every network that
+ * includes it. Here Base and mainnet each hold one such transaction of the
+ * account, in a block of their own, as the newest item of their newest range,
+ * which holds an older item too. The first page answers the two, at limit 2,
+ * and the cursor of each stream stops at the transaction. Before, the page
+ * kept the hash of an item's block by its transaction alone, so one of the
+ * cursors named the other network's block, and the next page, finding its
+ * item in a block of another hash, asked the client to start over. Now each
+ * cursor names its own network's block, and the next page goes on past it.
+ */
+t.test('cursors that stop at one transaction on two networks name each its own block, and the next page goes on past it', async t => {
+  const latest = { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': FIRST['base-mainnet'] + 2 * BASE + 9_000_000 };
+  const shared = '0x5a4e000000000000000000000000000000000000000000000000000000000001';
+  const onBase:    Item = { network: 'base-mainnet', block: latest['base-mainnet'] - 100, hash: shared };
+  const onMainnet: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 1_000, hash: shared };
+  const olderOnMainnet: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 10_000 };
+  const olderOnBase:    Item = { network: 'base-mainnet', block: latest['base-mainnet'] - 1_000_000 };
+  const history = { latest, items: [ onBase, onMainnet, olderOnMainnet, olderOnBase ] };
+
+  const { pages, env } = await walk(t, 'shared', history, 'limit=2');
+  t.ok(pages.every(page => page.status === 200), 'every page is answered', { statuses: pages.map(page => page.status), first: pages.find(page => page.status !== 200)?.items });
+  t.same(pages[0]!.items, [ shared, shared ], 'the first page answers the transaction on both networks');
+  t.same(pages.flatMap(page => page.items), [ shared, shared, hashOf(olderOnMainnet), hashOf(olderOnBase) ], 'and the pages answer every item once, newest first');
+
+  const kept = await env.kv_mainnet.get(pages[0]!.cursor, 'json') as { cursors: Record<string, { network: Network, transactionHash: string, itemBlockHash?: string | null }> };
+  const named = (network: Network) => Object.values(kept.cursors).find(cursor => cursor.network === network)!;
+  t.same([ named('ethereum-mainnet').transactionHash, named('ethereum-mainnet').itemBlockHash ], [ shared, logsOf(onMainnet)[0]!.blockHash ],
+    'the first page\'s mainnet cursor names the transaction in mainnet\'s block');
+  t.same([ named('base-mainnet').transactionHash, named('base-mainnet').itemBlockHash ], [ shared, logsOf(onBase)[0]!.blockHash ],
+    'and its Base cursor in Base\'s');
+
+  /*
+   * The transaction where the filter drops it, as the account sent it, while
+   * the filter keeps the older items, which another address sent, Base's
+   * newer than mainnet's. At limit 1 the first page answers Base's, and
+   * mainnet, which holds its own to answer, keeps its cursor at the
+   * transaction, where the filter dropped it. Mainnet's newest item, sent by
+   * the account too, is dropped before the page reads Base's range: before,
+   * Base's block then stood for the transaction when mainnet dropped it, and
+   * the next page asked the client to start over.
+   */
+  const newerOnMainnet: Item = { network: 'ethereum-mainnet', block: MAINNET_LATEST - 500 };
+  const otherOnMainnet: Item = { ...olderOnMainnet, from: OTHER };
+  const otherOnBase:    Item = { network: 'base-mainnet', block: latest['base-mainnet'] - 1_000, from: OTHER };
+  const filtered = { latest, items: [ newerOnMainnet, onMainnet, otherOnMainnet, onBase, otherOnBase ] };
+  const dropped = await walk(t, 'shared-dropped', filtered, 'limit=1&initiated_by[]=other');
+  t.ok(dropped.pages.every(page => page.status === 200), 'where the filter drops the transaction, every page is answered too',
+    { statuses: dropped.pages.map(page => page.status), first: dropped.pages.find(page => page.status !== 200)?.items });
+  t.same(dropped.pages.flatMap(page => page.items), [ hashOf(otherOnBase), hashOf(otherOnMainnet) ], 'and the pages answer the items it keeps, once, newest first');
+  const keptDropped = await dropped.env.kv_mainnet.get(dropped.pages[0]!.cursor, 'json') as typeof kept;
+  const stopped = Object.values(keptDropped.cursors).find(cursor => cursor.network === 'ethereum-mainnet')!;
+  t.same([ stopped.transactionHash, stopped.itemBlockHash ], [ shared, logsOf(onMainnet)[0]!.blockHash ],
+    'the first page\'s mainnet cursor stops at the transaction the filter dropped, in mainnet\'s block');
 });
 
 /*
