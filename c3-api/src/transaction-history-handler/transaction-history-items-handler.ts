@@ -147,8 +147,16 @@ function loadingRange(end: Eth.BlockNumber, level: number, range: Promise<RawTra
   return loading;
 }
 
-// An item of a stream, with the range it was read in: the block that ends it, and its level
-type InRange<Item> = { rangeEnd: Eth.BlockNumber, rangeLevel: number, item: Item };
+/*
+ * An item of a stream, with the range it was read in: the block that ends it,
+ * its level, and the hash of the item's block as the range names it, for the
+ * cursor that stops at the item (Cursor.itemBlockHash), null where it names
+ * none. The hash goes along with the item, as the enriched item does not
+ * carry it and its transaction cannot stand for it: a transaction signed
+ * without a chain ID has one hash on every network that includes it, each in
+ * a block of its own.
+ */
+type InRange<Item> = { rangeEnd: Eth.BlockNumber, rangeLevel: number, blockHash: string | null, item: Item };
 
 /*
  * A promise a page starts ahead of what it answers, observed from the start:
@@ -485,7 +493,7 @@ async function getTransactionHistory(
     // Each queue is sorted with block number, but it won't be enrich until the last moment
     const rawItemsQueue: { [key: string]: InRange<RawTransactionHistoryItem>[] } = {};
     // Immediate item queue which contains enriched items, so we can merge it with different network items via timestamp
-    const immediateEnrichedItem: { [key: string]: TransactionHistoryItem } = {};
+    const immediateEnrichedItem: { [key: string]: InRange<TransactionHistoryItem> } = {};
     // Batch promises run in parallel
     const enrichingBatch: { [key: string]: InRange<Promise<TransactionHistoryItem>>[] } = {};
 
@@ -518,8 +526,6 @@ async function getTransactionHistory(
      * older than it are left to answer.
      */
     const resumeAt: { [key: string]: { end: Eth.BlockNumber, transactionHash: Eth.TransactionHash, itemBlock: Eth.BlockNumber | null, itemBlockHash: string | null } } = {};
-    // The hash of the block of each item this page has read, by its transaction, for the cursor that stops at it (Cursor.itemBlockHash)
-    const blockHashOf = new Map<Eth.TransactionHash, string>();
     // The ranges this page has loaded, across its streams (rangesPerPage)
     let rangesLoaded = 0;
     let enrichedItemCount = 0;
@@ -908,12 +914,7 @@ async function getTransactionHistory(
                 }
                 delete resumeAt[streamId];
               }
-              for (const { transactionHash, blockHash } of rawItems) {
-                if (blockHash !== undefined) {
-                  blockHashOf.set(transactionHash, blockHash);
-                }
-              }
-              moreRawTransactionHistory.push(...rawItems.map(item => ({ rangeEnd: end, rangeLevel: level, item })));
+              moreRawTransactionHistory.push(...rawItems.map(item => ({ rangeEnd: end, rangeLevel: level, blockHash: item.blockHash ?? null, item })));
             }
             // Every range it was loading is taken: the other streams are read before this one loads more
             if (rawItemsLoadingBatch[streamId].length === 0) {
@@ -924,11 +925,12 @@ async function getTransactionHistory(
 
           // Fill/Refill up to PARALLEL_BATCH_SIZE items into enrichingBatch to process in parallel
           while (enrichingBatch[streamId].length < PARALLEL_BATCH_SIZE && rawItemsQueue[streamId].length > 0) {
-            const { rangeEnd, rangeLevel, item: rawItem } = rawItemsQueue[streamId].pop()!;
+            const { rangeEnd, rangeLevel, blockHash, item: rawItem } = rawItemsQueue[streamId].pop()!;
             if (filterRawTransactionHistoryItem(networks, contractAddresses, rawItem)) {
               enrichingBatch[streamId].push({
                 rangeEnd,
                 rangeLevel,
+                blockHash,
                 item: observed(enrichRawTransactionHistoryItem(accountAddress, network, rawItem, cursors[streamId].head)),
               });
             }
@@ -946,14 +948,14 @@ async function getTransactionHistory(
              */
             moveTo(streamId, { blockNumber: enriching.rangeEnd, level: enriching.rangeLevel });
             if (filterTransactionHistoryItem(accountAddress, actions, initiatedBy, enrichedItem)) {
-              immediateEnrichedItem[streamId] = enrichedItem;
+              immediateEnrichedItem[streamId] = { ...enriching, item: enrichedItem };
             } else {
               // Update cursor transaction hash, so next time we can start from the next item
               cursors[streamId] = {
                 ...cursors[streamId],
                 transactionHash: enrichedItem.transactionHash,
                 itemBlock: enrichedItem.blockNumber,
-                itemBlockHash: blockHashOf.get(enrichedItem.transactionHash) ?? null,
+                itemBlockHash: enriching.blockHash,
               };
             }
           }
@@ -973,14 +975,14 @@ async function getTransactionHistory(
 
       // Compare immediate items by timestamp
       let maxTimestamp = Number.MIN_SAFE_INTEGER;
-      let maxTimestampItem: TransactionHistoryItem | undefined = undefined;
+      let maxTimestampItem: InRange<TransactionHistoryItem> | undefined = undefined;
       let maxTimestampStream: string | undefined = undefined;
       for (const stream of streamEvents) {
         const streamId = streamKeyOf(stream);
-        const item = immediateEnrichedItem[streamId];
-        if (item !== undefined && item.timestamp > maxTimestamp) {
-          maxTimestamp = item.timestamp;
-          maxTimestampItem = item;
+        const immediate = immediateEnrichedItem[streamId];
+        if (immediate !== undefined && immediate.item.timestamp > maxTimestamp) {
+          maxTimestamp = immediate.item.timestamp;
+          maxTimestampItem = immediate;
           maxTimestampStream = streamId;
         }
       }
@@ -991,7 +993,7 @@ async function getTransactionHistory(
       }
 
       // Add max item cadidate to mergedTrxHistItems
-      mergedItems.push(maxTimestampItem);
+      mergedItems.push(maxTimestampItem.item);
 
       // Delete immediate item
       delete immediateEnrichedItem[maxTimestampStream];
@@ -999,9 +1001,9 @@ async function getTransactionHistory(
       // Update cursor
       cursors[maxTimestampStream] = {
         ...cursors[maxTimestampStream],
-        transactionHash: maxTimestampItem.transactionHash,
-        itemBlock: maxTimestampItem.blockNumber,
-        itemBlockHash: blockHashOf.get(maxTimestampItem.transactionHash) ?? null,
+        transactionHash: maxTimestampItem.item.transactionHash,
+        itemBlock: maxTimestampItem.item.blockNumber,
+        itemBlockHash: maxTimestampItem.blockHash,
       };
     }
 
