@@ -7,6 +7,7 @@ import { defaultAbiCoder } from '@ethersproject/abi';
 import C3Api, { Env } from '../../../entrypoint.js';
 
 import * as Eth from '../../../lib/eth-constants.js';
+import * as jsonRpc from '../../../lib/json-rpc.js';
 import * as cometModel from '../../../lib/model/comet.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 
@@ -65,6 +66,13 @@ const LOGS = HISTORY.map(block => ({
 type Condition = null | string | string[];
 type Call = { id: number, method: string, params: any[] };
 
+/*
+ * The most blocks the node reads in one call, while a test sets it: it
+ * refuses a call that spans more as the node provider proxy reports a range
+ * refused for its size, as QuickNode refuses one of more than 10,000.
+ */
+let span: number | undefined;
+
 function answer({ method, params }: Call): object {
   switch (method) {
     case 'eth_getBlockByNumber': {
@@ -80,6 +88,9 @@ function answer({ method, params }: Call): object {
     }
     case 'eth_getLogs': {
       const [ { address, fromBlock, toBlock, topics } ] = params as [ { address: string[], fromBlock: string, toBlock: string, topics: Condition[] } ];
+      if (span !== undefined && parseInt(toBlock, 16) - parseInt(fromBlock, 16) + 1 > span) {
+        return { error: jsonRpc.RESPONSE_TOO_LARGE };
+      }
       const matches = (condition: Condition, topic: string | undefined) => (
         condition === null || [ condition ].flat().some(value => value.toLowerCase() === topic)
       );
@@ -304,6 +315,72 @@ t.test('a cursor that names no level of its range goes on as one of level 0', as
 });
 
 /*
+ * A cursor names the block of the transaction it stopped at, so that when the
+ * node refuses the range it stopped in for its size, as QuickNode refuses one
+ * of more than 10,000 blocks, the next page goes on in the finer range that
+ * holds that transaction. A cursor kept before cursors named that block could
+ * have stopped in any of the finer ranges, and is ended then, as is one whose
+ * block is outside the range it stopped in, which no page hands out: the
+ * client starts over, once, and its new cursors name the block. While the
+ * node answers its range whole, the cursor kept before goes on as any other.
+ */
+t.test('a cursor that names no block of its transaction is ended when the node refuses its range for its size', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  // KV keeps the ranges the pages read, and not their logs, as in production
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db, FLAGS_ETH_COMPUTATION_INDEX_BIAS: 'default' });
+
+  const cursor = await twoPages(t, env);
+  const kept   = await env.kv_mainnet.get(cursor, 'json') as { cursors: Record<string, { itemBlock?: number | null }> };
+  t.same(Object.values(kept.cursors).map(stream => stream.itemBlock), [ 16_000_000 ], 'a cursor names the block of the transaction it stopped at');
+
+  // the same position, as a cursor was kept before
+  const before = createHash('sha256').update('a cursor kept before cursors named the block of their transaction').digest('hex');
+  await env.kv_mainnet.put(before, JSON.stringify({
+    ...kept,
+    cursors: Object.fromEntries(Object.entries(kept.cursors).map(([ id, { itemBlock: _itemBlock, ...stream } ]) => [ id, stream ])),
+  }));
+
+  // from here the node reads at most 10,000 blocks a call, and KV holds none of the ranges the pages read
+  span = 10_000;
+  t.teardown(() => { span = undefined; });
+  const { keys } = await env.kv_mainnet.list({ prefix: 'rawTransactionHistoryItems' });
+  await Promise.all(keys.map(({ name }) => env.kv_mainnet.delete(name)));
+
+  const ended = await page(env, before);
+  t.equal(ended.status, 409, 'the cursor kept before is ended');
+  const body = await ended.json() as { error?: { code: string, details?: unknown } };
+  t.equal(body.error?.code, 'REGISTRY_VERSION_CHANGED', 'with the code that tells the client to restart pagination');
+  t.same(body.error?.details, { cursorRegistryVersionId: registry.versionId, registryVersionId: registry.versionId }, 'naming its version twice');
+
+  // a cursor that names a block outside the range it stopped in, which no page hands out
+  const outside = createHash('sha256').update('a cursor that names a block outside the range it stopped in').digest('hex');
+  await env.kv_mainnet.put(outside, JSON.stringify({
+    ...kept,
+    cursors: Object.fromEntries(Object.entries(kept.cursors).map(([ id, stream ]) => [ id, { ...stream, itemBlock: 16_400_000 } ])),
+  }));
+  t.equal((await page(env, outside)).status, 409, 'and so is a cursor whose block is outside the range it stopped in');
+
+  const named = await page(env, cursor);
+  t.equal(named.status, 200, 'while the cursor that names the block goes on');
+  t.same((await read(named)).transactions, [ transactionIn(15_500_000) ], 'and answers the transaction after the last one it answered');
+
+  const first = await page(env);
+  t.equal(first.status, 200, 'the client that starts over is answered');
+  const newest = await read(first);
+  t.same(newest.transactions, [ transactionIn(16_400_000) ], 'with the newest transaction');
+  const second = await page(env, newest.cursor);
+  t.equal(second.status, 200, 'and goes on past its first page');
+  t.same((await read(second)).transactions, [ transactionIn(16_000_000) ], 'to the one below it');
+
+  span = undefined;
+  const whole = await page(env, before);
+  t.equal(whole.status, 200, 'while the node answers its range whole, the cursor kept before goes on');
+  t.same((await read(whole)).transactions, [ transactionIn(15_500_000) ], 'answering the transaction after the last one it answered');
+});
+
+/*
  * A cursor holds its place as the block that ends a range, and a range's end
  * is one only in ranges of the size the cursor was read in. A cursor kept
  * before its streams named that size, read in ranges of 50,000 blocks, or one
@@ -336,4 +413,24 @@ t.test('a cursor whose streams name no size of their ranges, or another size, is
       'naming its version twice');
   }
   t.equal((await page(env, cursor)).status, 200, 'while the cursor that names the size goes on');
+});
+
+/*
+ * The first page answers the one transaction of the newest range, and its
+ * cursor moves to the range below, which it has not taken: it names no
+ * transaction there, and so no block of one.
+ */
+t.test('a cursor moved to a range it has not taken names no transaction and no block', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db, FLAGS_ETH_COMPUTATION_INDEX_BIAS: 'default' });
+
+  const first = await page(env);
+  t.equal(first.status, 200);
+  const newest = await read(first);
+  t.same(newest.transactions, [ transactionIn(16_400_000) ], 'the first page answers the newest transaction');
+  const kept = await env.kv_mainnet.get(newest.cursor, 'json') as { cursors: Record<string, { blockNumber: number, transactionHash: string, itemBlock?: number | null }> };
+  t.same(Object.values(kept.cursors).map(stream => [ stream.blockNumber, stream.transactionHash, stream.itemBlock ]), [ [ 16_331_586, '0x0', null ] ],
+    'its cursor, moved to the range below, names no transaction there, and no block');
 });

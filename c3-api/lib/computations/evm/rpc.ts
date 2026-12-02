@@ -14,7 +14,8 @@ type EvmRpc = Compute.Batch.Spec<{
   name: 'evmRpc',
   /*
    * `maxBytes`, when given, is the most of each call's answer read: a longer
-   * answer fails as BodyTooLarge (json-rpc.ts, postBatch). Each call is then
+   * answer fails as BodyTooLarge, or, with an error status, as not served
+   * (json-rpc.ts, expectJsonBody). Each call is then
    * asked in a request of its own, so that no answer takes another's share,
    * however the evaluator batched the calls.
    */
