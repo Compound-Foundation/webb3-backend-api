@@ -39,6 +39,8 @@ type EnrichTransactionHistoryItem = Compute.Spec<{
     item:           RawTransactionHistoryItem,
     // the one registry version this request resolves markets against
     catalog:        RegistryLookup,
+    // set for an item too near the head its pagination started from (isSettled): a reorg can still move its transaction to a block of another time
+    unsettled?:     boolean,
   },
   depends: [
     evm.EthGetBlock,
@@ -90,7 +92,12 @@ const { implement, pipe1, pipe, value, join } = Compute.Functor<EnrichTransactio
 const enrichTransactionHistoryItem = implement({
   // 7: keyed by what history reads, so a change to a feed or an exception keeps the items
   version: 7,
-  index: Index.Make<EnrichTransactionHistoryItem['expects']>(Index.Everything),
+  // every item but one too near the head, which is enriched anew on every page that answers it, until it settles; it is no part of the key
+  index: Index.Make<EnrichTransactionHistoryItem['expects']>({
+    covers:   ()      => true,
+    includes: context => context.unsettled !== true,
+    project:  point   => point,
+  }),
   async key(name, { network, accountAddress, item: { blockHash: _blockHash, ...item }, catalog }) {
     return Key.toKey(name, {
       network,
