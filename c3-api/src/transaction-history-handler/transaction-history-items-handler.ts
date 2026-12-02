@@ -38,6 +38,8 @@ import * as comet     from '../../lib/computations/comet.js';
 import * as account   from '../../lib/computations/account.js';
 import * as defisaver from '../../lib/computations/defisaver.js';
 import { isLogsTooLarge } from '../../lib/computations/evm/eth-get-logs.js';
+import { notServed } from '../../lib/computations/evm/rpc.js';
+import * as jsonRpc from '../../lib/json-rpc.js';
 import { logsBuilt, type RawTransactionHistoryRange } from '../../lib/computations/account/raw-transaction-history-items.js';
 
 import { Env } from '../../entrypoint.js';
@@ -214,6 +216,16 @@ interface Cursor {
    * in a cursor kept before cursors named it.
    */
   itemBlockHash: string | null;
+  /*
+   * The hash of `head`, as the first page read it: a page after the first
+   * asks the node for the block at that height, and when it has another
+   * hash, a reorg replaced it, and with it any block between it and the
+   * blocks a reorg can no longer reach. It can have moved, dropped or added
+   * items the pages read there, in any range, so the client starts over
+   * (headStands). Null where the node named no hash, and in a cursor kept
+   * before cursors named it, which pages on unchecked.
+   */
+  headHash: string | null;
 };
 
 type CursorPayload = {
@@ -253,10 +265,11 @@ type StoredCursor = Omit<CursorPayload, 'registryVersionId' | 'streamEvents' | '
    * `ended` out of one that had not, one kept before finer ranges were read,
    * `level` and `stay`: its ranges are of level 0, one kept before cursors
    * named the block of their item, `itemBlock`, one kept before cursors
-   * named the head of their pagination, `head`, and one kept before cursors
-   * named the hash of their item's block, `itemBlockHash`
+   * named the head of their pagination, `head`, one kept before cursors
+   * named the hash of their item's block, `itemBlockHash`, and one kept
+   * before cursors named the hash of their head, `headHash`
    */
-  cursors: { [key: string]: Omit<Cursor, 'ended' | 'level' | 'stay' | 'itemBlock' | 'head' | 'itemBlockHash'> & { ended?: boolean, level?: number, stay?: number, itemBlock?: Eth.BlockNumber | null, head?: Eth.BlockNumber, itemBlockHash?: string | null } };
+  cursors: { [key: string]: Omit<Cursor, 'ended' | 'level' | 'stay' | 'itemBlock' | 'head' | 'itemBlockHash' | 'headHash'> & { ended?: boolean, level?: number, stay?: number, itemBlock?: Eth.BlockNumber | null, head?: Eth.BlockNumber, itemBlockHash?: string | null, headHash?: string | null } };
 };
 
 function namesRanges(payload: StoredCursor): payload is StoredCursor & { streamEvents: StreamEvent[] } {
@@ -278,6 +291,7 @@ interface Context {
 }
 
 type Dependencies = (
+  | evm.EvmRpc
   | evm.EthGetBlock
   | account.RawTransactionHistoryItems
   | account.EnrichTransactionHistoryItem
@@ -451,7 +465,7 @@ async function getTransactionHistory(
     accountAddress: Eth.Address,
     cursorPayload: CursorPayload,
     itemsLimit: number,
-    latestBlockPromises: { [key: string]: Promise<Eth.Block> },
+    latestBlockPromises: { [key: string]: Promise<Eth.Block & { hash?: string }> },
   ): Promise<[TransactionHistoryResponse, Eth.Address[]]> {
     const { filter, streamEvents, cursors } = cursorPayload;
     const { actions, initiatedBy, contractAddresses, networks } = filter;
@@ -657,6 +671,38 @@ async function getTransactionHistory(
       );
     }
 
+    /*
+     * Whether the head a resumed pagination started from is still the
+     * chain's block at its height (Cursor.headHash): asked of the node, past
+     * every cache, once a network the page resumes. A reorg at or below the
+     * head replaces it, and the client starts over.
+     */
+    async function headStands(network: KnownNetwork.Name, head: Eth.BlockNumber, headHash: string): Promise<void> {
+      const method = 'eth_getBlockByNumber';
+      const [ response ] = await evaluate(pull1({ evmRpc: {
+        frame: { apiHost, nodeHost, nodeKey, network },
+        items: [ { method, params: [ Eth.Hex.fromNumber(head), false ] } ],
+      } }));
+      if (response?.error !== undefined) {
+        throw notServed(method, response.error);
+      }
+      const hash = (response?.result as { hash?: unknown } | null | undefined)?.hash;
+      if (typeof hash !== 'string') {
+        throw new jsonRpc.NotServed(`${method}: no block at ${head}, the head of the pagination`);
+      }
+      if (hash !== headHash) {
+        throw rangesChanged();
+      }
+    }
+    // The checks of the heads the page resumes from, one a network, all started before any is awaited
+    const headsStand: { [network: string]: Promise<void> } = {};
+    for (const stream of streamEvents) {
+      const cursor = cursors[streamKeyOf(stream)];
+      if (cursor !== undefined && !cursor.ended && cursor.headHash !== null && latestBlockPromises[stream.network] === undefined) {
+        headsStand[stream.network] ??= observed(headStands(stream.network, cursor.head, cursor.headHash));
+      }
+    }
+
     // Initialize queues on first run
     for (const stream of streamEvents) {
       const { network } = stream;
@@ -674,15 +720,17 @@ async function getTransactionHistory(
         continue;
       }
 
+      // a page after the first reads on only where the chain still holds the head its pagination started from
+      await headsStand[network];
       // The block the stream is read from: the latest block on a first page, and where its cursor stopped after that
-      const startBlockNumber = latestBlockPromises[network] !== undefined ?
-        await latestBlockPromises[network].then(block => block.number) :
-        cursor.blockNumber;
+      const latest = latestBlockPromises[network] !== undefined ? await latestBlockPromises[network] : null;
+      const startBlockNumber = latest !== null ? latest.number : cursor.blockNumber;
       cursors[streamId] = {
         ...cursor,
         blockNumber: startBlockNumber,
-        // the latest block is the head of the pagination a first page starts, which every page after it keeps
-        head: latestBlockPromises[network] !== undefined ? startBlockNumber : cursor.head,
+        // the latest block is the head of the pagination a first page starts, which every page after it keeps, with its hash
+        head:     latest !== null ? startBlockNumber : cursor.head,
+        headHash: latest !== null ? latest.hash ?? null : cursor.headHash,
       };
 
       // Promise to get all proxy addresses
@@ -1127,7 +1175,7 @@ async function getTransactionHistory(
      * of; a cursor kept before cursors named their head has its own block
      * stand in for it (Cursor)
      */
-    const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, itemBlock, head, itemBlockHash, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0, itemBlock: itemBlock ?? null, head: head ?? kept.blockNumber, itemBlockHash: itemBlockHash ?? null } ]);
+    const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, itemBlock, head, itemBlockHash, headHash, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0, itemBlock: itemBlock ?? null, head: head ?? kept.blockNumber, itemBlockHash: itemBlockHash ?? null, headHash: headHash ?? null } ]);
     resumed = { ...storedPayload, registryVersionId: catalog.versionId, cursors: Object.fromEntries(cursors) };
     resumedFrom = storedPayload.registryVersionId;
   }
@@ -1193,7 +1241,7 @@ async function getTransactionHistory(
     };
 
     // Populate cursor info
-    const latestBlocks: {[key: string]: Promise<Eth.Block>} = {};
+    const latestBlocks: {[key: string]: Promise<Eth.Block & { hash?: string }>} = {};
     streamEvents.map((m) => {
       cursorPayload.cursors[streamKeyOf(m)] = {
         network: m.network,
@@ -1207,6 +1255,7 @@ async function getTransactionHistory(
         itemBlock: null,
         head: 0,
         itemBlockHash: null,
+        headHash: null,
       };
       // one latest block per network the page reads a stream of, however many streams it has
       if (filterCanKeepItemsOf(networks, contractAddresses, m)) {
