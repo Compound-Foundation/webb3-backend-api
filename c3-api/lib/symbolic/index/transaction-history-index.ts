@@ -199,11 +199,35 @@ function refinedLevel(
   return null;
 }
 
+/*
+ * The range of a finer level that holds a block of a range, among the ranges
+ * of that level the range is read as from its end: the one that ends at the
+ * first range end of that level at or after the block, as counted from the
+ * first block, and no later than the range's own end, which the newest range
+ * has at the latest block, off the grid. The first block itself is held by
+ * the oldest range of the level, which ends a stride above it (rangeStartOf).
+ * Null when the range does not hold the block.
+ */
+function finerRangeHolding(
+  context: Omit<TransactionHistoryContext, 'blockNumber' | 'stride'>,
+  { blockNumber: end, level }: RangePosition,
+  finer: number,
+  block: Eth.BlockNumber,
+): RangePosition | null {
+  if (block > end || block < rangeStartOf({ ...context, blockNumber: end, stride: strideAt(context.network, level) })) {
+    return null;
+  }
+  const first  = firstBlockOf(context);
+  const stride = strideAt(context.network, finer);
+  return { blockNumber: Math.min(end, first + Math.max(1, Math.ceil((block - first) / stride)) * stride), level: finer };
+}
+
 export type { RangePosition };
 
 export {
   TransactionHistoryIndex,
   endsRangeAt,
+  finerRangeHolding,
   finestLevelOf,
   firstBlockOf,
   precedingPosition,
