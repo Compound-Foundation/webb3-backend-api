@@ -856,6 +856,45 @@ for (const rateLimited of [
   });
 }
 
+/*
+ * A request that asks for a single provider, as c3-api's transaction history
+ * asks for its ranges near the head and for the head it checks them against:
+ * none of its calls is asked of another provider, whose chain can differ from
+ * the first's near the head, whatever the settings say.
+ */
+function askingForSingleProvider(request: Request): Request {
+  const headers = new Headers(request.headers);
+  headers.set('x-single-provider', 'true');
+  return new Request(request, { headers });
+}
+
+test('a call of a request that asks for a single provider is not asked of another, and its error is the answer', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const { request, body, response: failed } = refusedLogs('ethereum-mainnet', { code: -32000, message: 'header not found' });
+  const endpoints = providers.instantiate(env);
+  // one upstream call: the fallback provider is not asked
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+  const response = await Api.fetch(askingForSingleProvider(request), env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...failed, error: MASKED } ]));
+});
+
+test('a request that asks for a single provider, which that provider fails whole, is answered 503 rather than asked of another', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...v3ApiSettings(env), retryWithActiveFallback: true };
+  const { request, body } = refusedLogs('ethereum-mainnet', { code: -32000, message: 'header not found' });
+  const [ primary, fallback ] = providers.instantiate(env)['ethereum-mainnet'];
+  // one upstream call: the fallback provider is not asked, though retryWithActiveFallback would ask it
+  fetch.expect(primary.uri, { method: 'POST', body }).returns('bad gateway', { status: 502 });
+  const response = await Api.fetch(askingForSingleProvider(request), env);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('retry-after'), `${env.settings.defaultRetryAfterUpstreamErrorSeconds}`);
+  // and the fallback takes the next requests, every call of each
+  const active = await env.kv.get(`provider:default:ethereum-mainnet:active-fallback`);
+  assert.deepEqual(JSON.parse(active!), fallback);
+});
+
 test('without reportResponseTooLarge, a refusal of logs too many for one answer is retried and masked', async () => {
   const env = makeTestEnv({});
   env.settings = { ...env.settings, retryIndividualFailedRpcs: true };

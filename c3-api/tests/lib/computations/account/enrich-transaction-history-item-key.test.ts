@@ -7,8 +7,10 @@ import '../../../../shim/node-self.js';
 /*
  * A raw item names the hash of its block, which a history cursor keeps to
  * tell a reorg. The enriched item does not carry it, so the key the item is
- * enriched under leaves it out: an item keeps the key it had before raw
- * items named it, and the items enriched then stay cached.
+ * enriched under leaves it out: a settled item has one key, whether its raw
+ * item was read from the node or from a range KV kept before raw items named
+ * the hash. An item near the head, whose block a reorg can still replace, is
+ * not kept enriched at all.
  */
 t.test('the hash of an item\'s block is no part of the key it is enriched under', async t => {
   const catalog = { historyKeyFor: () => 'history-key' } as unknown as Parameters<typeof enrichTransactionHistoryItem.key>[1]['catalog'];

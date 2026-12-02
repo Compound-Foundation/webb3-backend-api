@@ -23,6 +23,8 @@ type EthGetLogs = Compute.Spec<{
     blockRange: [ Eth.BlockNumber, Eth.BlockNumber ],
     // the most bytes of the node's answer read: a longer one fails as logs too large (isLogsTooLarge)
     maxBytes?: number,
+    // asked of the one provider the node provider proxy asks first, which a range near the head is (rpc.ts)
+    singleProvider?: true,
   },
   returns: Eth.Event.Log[],
 }>;
@@ -98,6 +100,7 @@ const ethGetLogs = implement({
       network,
       blockRange: [ start, end ],
       maxBytes,
+      singleProvider,
     }: EthGetLogs['expects'],
     debug: Debug.Logger
   ): Compute.Returns<EthGetLogs> {
@@ -120,7 +123,7 @@ const ethGetLogs = implement({
       }],
     };
     return pipe1([
-      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network, ...(maxBytes === undefined ? {} : { maxBytes }) }, items: [ call ] } },
+      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network, ...(maxBytes === undefined ? {} : { maxBytes }), ...(singleProvider === true ? { singleProvider } : {}) }, items: [ call ] } },
       ([{ result, error }]) => {
         if (error) {
           const where = `ethGetLogs(${addresses} on ${network} from ${start} to ${end})`;

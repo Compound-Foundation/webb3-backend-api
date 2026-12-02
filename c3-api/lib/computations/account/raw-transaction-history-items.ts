@@ -45,8 +45,11 @@ type RawTransactionHistoryItems = Compute.Spec<{
      * Whether the range ends fewer than its network's confirmations below
      * the head its pagination started from (isSettled), as the newest range
      * does: no page caches it, however its end falls on the grid, since a
-     * reorg can still change it, and KV would keep it as it was for good. It
-     * names no range, and is no part of the key.
+     * reorg can still change it, and KV would keep it as it was for good.
+     * Nor is it read from another provider than the one the node provider
+     * proxy asks first (singleProvider), since the head check that binds it
+     * to the chain asks that one. It names no range, and is no part of the
+     * key.
      */
     unsettled?: boolean,
   },
@@ -394,8 +397,10 @@ const rawTransactionHistoryItems = implement({
     rewardsContract,
     catalog,
     stride,
+    unsettled,
   }) {
     const contracts: Contract[] = [...marketContracts, rewardsContract];
+    const singleProvider = unsettled === true ? { singleProvider: true as const } : {};
     const fromBlock = rangeStartOf({ accountAddress, network, blockNumber, marketContracts, rewardsContract, stride });
 
     return join([
@@ -409,6 +414,7 @@ const rawTransactionHistoryItems = implement({
             addresses: contracts.map(contract => contract.address),
             blockRange: [ fromBlock, blockNumber ],
             maxBytes: MAX_ANSWER_BYTES,
+            ...singleProvider,
             filter: [
               [
                 coders.topics.Supply,             // [from] dst
@@ -432,6 +438,7 @@ const rawTransactionHistoryItems = implement({
             addresses: contracts.map(contract => contract.address),
             blockRange: [ fromBlock, blockNumber ],
             maxBytes: MAX_ANSWER_BYTES,
+            ...singleProvider,
             filter: [
               [
                 coders.topics.Supply,             // from [dst]
