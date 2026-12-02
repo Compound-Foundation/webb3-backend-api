@@ -84,6 +84,8 @@ type History = {
   span?:  Partial<Record<Network, number>> | ((page: number) => Partial<Record<Network, number>> | undefined),
   // the calls the node does not serve, answered as the proxy masks an error
   unserved?: (network: Network, call: Call) => boolean,
+  // a reorg of a network's chain from a block up: those blocks have other hashes, as the `fork` of the items in them says
+  reorg?: { network: Network, from: number, fork: number },
   // what the node was asked, by the page that asked it
   asked:  Map<number, Array<{ network: Network, method: string, fromBlock?: number, toBlock?: number }>>,
 };
@@ -149,8 +151,10 @@ function answer(history: History, network: Network, call: Call, page: number): o
     case 'eth_getBlockByNumber': {
       const [ reference ] = params;
       const number = reference === 'latest' ? history.latest[network]! : parseInt(reference, 16);
+      const fork = history.reorg !== undefined && history.reorg.network === network && number >= history.reorg.from ? history.reorg.fork : 0;
       return { result: {
         number:       Eth.Hex.fromNumber(number),
+        hash:         `0x${fork.toString(16).padStart(8, '0')}${number.toString(16).padStart(56, '0')}`,
         timestamp:    Eth.Hex.fromNumber(timestampOf(history, network, number)),
         transactions: reference === 'latest' ? [] : history.items
           .filter(item => item.network === network && item.block === number)
@@ -705,6 +709,43 @@ t.test('a cursor whose item a reorg moved into another block asks the client to 
 
   const restarted = await walk(t, 'moved-restarted', { ...history, items: reorged }, `limit=2&${aero}`, { env });
   t.same(restarted.pages.flatMap(page => page.items), [ hashOf(stayed), hashOf(moved), hashOf(older) ], 'starting over, the client gets the chain as it is now, every item once');
+});
+
+/*
+ * Base's head is 100 blocks above a range end, and a page reads one range:
+ * the newest, above that end, whose two blocks above it hold two of the
+ * account's items. The first page answers both, at limit 2, and its cursor
+ * goes on from the range below, past them, with no item of its own to tell
+ * a reorg by. Then the chain reorganizes from the range end: the older item
+ * stays in its block, a new block of another hash, and the newer moves down
+ * to the range end, keeping its transaction, into the range the cursor goes
+ * on from. Before, the next page answered it again; now the head the
+ * pagination started from is another block, and the next page asks the
+ * client to start over, and the client, starting over, gets the chain as it
+ * is now, every item once.
+ */
+t.test('a reorg below the head a pagination started from asks the client to start over, past the cursor\'s own range', async t => {
+  const end    = FIRST['base-mainnet'] + 2 * BASE;
+  const latest = end + 100;
+  const newer:  Item = { network: 'base-mainnet', block: end + 2 };
+  const stayed: Item = { network: 'base-mainnet', block: end + 1 };
+  const reorg = { network: 'base-mainnet' as const, from: end, fork: 1 };
+  const reorged: Item[] = [ { ...stayed, fork: 1 }, { network: 'base-mainnet', block: end, hash: hashOf(newer), fork: 1 } ];
+  const aero = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const history = { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items: [ newer, stayed ] };
+
+  const { pages, env } = await walk(t, 'crossed', history, `limit=2&${aero}`, {
+    vars:    { TRANSACTION_HISTORY_RANGES_PER_PAGE: '1' },
+    between: async () => { Object.assign(histories.get('crossed')!, { items: reorged, reorg }); },
+  });
+  t.same(pages.map(page => page.status), [ 200, 409 ], 'the first page is answered, and the next, its head replaced, is not');
+  t.same(pages[0]!.items, [ hashOf(newer), hashOf(stayed) ], 'the first page answers the two items of the newest range');
+  const { cursors } = await env.kv_mainnet.get(pages[0]!.cursor, 'json') as { cursors: Record<string, { blockNumber: number, transactionHash: string }> };
+  t.ok(Object.values(cursors).some(cursor => cursor.blockNumber === end && cursor.transactionHash === '0x0'), 'whose cursor goes on from the range below, with no item of its own');
+  t.match(pages[1]!.items[0], /"code":"REGISTRY_VERSION_CHANGED"/, 'the next asks the client to start over, rather than answer the moved item again');
+
+  const restarted = await walk(t, 'crossed-restarted', { ...history, items: reorged, reorg }, `limit=2&${aero}`, { env });
+  t.same(restarted.pages.flatMap(page => page.items), [ hashOf(stayed), hashOf(newer) ], 'starting over, the client gets the chain as it is now, every item once');
 });
 
 /*
