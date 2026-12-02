@@ -891,18 +891,26 @@ range that holds the item it stopped at, which it names by its block; one
 kept before cursors named that block, whose item could be in any of the finer
 ranges, is ended then, once. So is a cursor whose item a reorg near the head
 has dropped from its range, or moved into a block of another hash, and any
-cursor once a reorg has replaced the block its pagination started from, the
-head its first page read, which every page after the first reads again from
-the node: which items the client has can no longer be told. The request
+cursor once a reorg has replaced the block its pagination started from on a
+network it reads, the head its first page read there, which every page reads
+again from the node once it has read, even on a network it has read to the
+first block: which items the client has, and which it still needs, can no
+longer be told. A first page that the chain reorganized under while it read
+answers the same way. The request
 answers `409`, and the client
-restarts pagination without a cursor. `markets[]` is checked first as far as
+restarts pagination without a cursor. A reorg that breaks one of a page's
+reads, as an item's block that no longer holds its transaction, fails the
+page instead, with `500` or `503`; asked again, it answers `409`, or,
+without a cursor, the chain as it is now. `markets[]` is checked first as far as
 it can be without the registry, so a testnet market is refused as above,
 cursor or not. The cursor is then judged before the filter's markets are
 resolved against the active version: a version that no longer serves the
 history of a market the filter names ends the cursor with this `409` too, and
 the first page of the new pagination refuses that market.
 `cursorRegistryVersionId` names the version the cursor was issued against,
-and is `null` for a cursor issued before the registry:
+and is `null` for a cursor issued before the registry; for a first page,
+asked without a cursor, it names the version that answered, as
+`registryVersionId` does:
 
 ```json
 {
