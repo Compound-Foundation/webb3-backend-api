@@ -12,8 +12,11 @@ import { BigNumber }  from '../../../lib/bignumber.js';
 import { BigFixnum }  from '../../../lib/bigfixnum.js';
 import {
   TransactionHistoryIndex,
+  confirmationsOf,
+  finerRangeHolding,
   finestLevelOf,
   firstBlockOf,
+  isSettled,
   precedingPosition,
   precedingRangeEnd,
   rangeStartOf,
@@ -53,6 +56,14 @@ const snapshot: RegistrySnapshotV1 = {
   }),
 };
 const catalog = catalogOf(snapshot);
+
+// every network the API knows, which `satisfies` keeps complete
+const NETWORKS = Object.keys({
+  'ethereum-mainnet': 0, 'polygon-mainnet': 0, 'arbitrum-mainnet': 0, 'optimism-mainnet': 0, 'base-mainnet': 0,
+  'mantle-mainnet': 0, 'ronin-mainnet': 0, 'unichain-mainnet': 0, 'linea-mainnet': 0, 'scroll-mainnet': 0,
+  'ethereum-sepolia': 0, 'polygon-mumbai': 0, 'arbitrum-goerli': 0, 'optimism-goerli': 0, 'base-goerli': 0,
+  'base-sepolia': 0, 'linea-goerli': 0,
+} satisfies { [N in KnownNetwork.Name]: 0 }) as KnownNetwork.Name[];
 
 // the context a stream's ranges are read in, at a block
 function streamOf(network: 'ethereum-mainnet' | 'base-mainnet') {
@@ -156,13 +167,7 @@ t.test('a stream younger than one range is read in one range, from its first blo
  * but two on Polygon.
  */
 t.test('every network has finer levels, each a tenth of the one above, down to the last of a whole number of blocks', async t => {
-  const networks = Object.keys({
-    'ethereum-mainnet': 0, 'polygon-mainnet': 0, 'arbitrum-mainnet': 0, 'optimism-mainnet': 0, 'base-mainnet': 0,
-    'mantle-mainnet': 0, 'ronin-mainnet': 0, 'unichain-mainnet': 0, 'linea-mainnet': 0, 'scroll-mainnet': 0,
-    'ethereum-sepolia': 0, 'polygon-mumbai': 0, 'arbitrum-goerli': 0, 'optimism-goerli': 0, 'base-goerli': 0,
-    'base-sepolia': 0, 'linea-goerli': 0,
-  } satisfies { [N in KnownNetwork.Name]: 0 }) as KnownNetwork.Name[];
-  for (const network of networks) {
+  for (const network of NETWORKS) {
     const finest = finestLevelOf(network);
     const strides = Array.from({ length: finest + 1 }, (_, level) => strideAt(network, level));
     t.ok(finest > 0, `${network} has a finer level`);
@@ -276,6 +281,44 @@ t.test('a refused range is read at the first level below whose range spans fewer
 });
 
 /*
+ * A refused range that a resumed cursor stopped in is read again from the
+ * finer range that holds the item the cursor stopped at: of the finer ranges
+ * the range is read as, the one whose blocks hold the item's block. Every
+ * block of the range is in one of them, and a block outside it in none.
+ */
+t.test('the finer range that holds a block of a refused range is the one of its finer ranges whose blocks hold it', async t => {
+  const { stream, context } = streamOf('base-mainnet');
+  const ranges = context(0);
+  const first  = stream.firstBlock;
+  const end    = first + 7 * 10_000_000;
+  for (const [ refused, what ] of [
+    [ { blockNumber: end, level: 0 },                'a range in the middle of the stream' ],
+    [ { blockNumber: end + 4_321_987, level: 0 },    'the newest range, which ends at the latest block' ],
+    [ { blockNumber: end + 400_000, level: 0 },      'the newest range, younger than a range of level 1' ],
+    [ { blockNumber: first + 10_000_000, level: 0 }, 'the oldest range, which holds the first block too' ],
+    [ { blockNumber: end - 3_000, level: 4 },        'a range of 1,000 blocks' ],
+  ] as const) {
+    const finer = refinedLevel(ranges, refused)!;
+    const start = rangeStartOf({ ...context(refused.blockNumber), stride: strideAt('base-mainnet', refused.level) });
+    const fine  = walkFrom('base-mainnet', { blockNumber: refused.blockNumber, level: finer }, position => position.level < finer);
+    t.ok(covers(fine, start, refused.blockNumber), `${what}: its finer ranges cover it`, { start, fine });
+    // the first two and the last two blocks of each finer range
+    const blocks = [ ...new Set(fine.flatMap(({ from, to }) => [ from, from + 1, to - 1, to ]).filter(block => block >= start && block <= refused.blockNumber)) ];
+    t.same(
+      blocks.map(block => finerRangeHolding(ranges, refused, finer, block)),
+      blocks.map(block => ({ blockNumber: fine.find(({ from, to }) => from <= block && block <= to)!.to, level: finer })),
+      `${what}: each block is in the finer range whose blocks hold it`,
+    );
+    t.same([ finerRangeHolding(ranges, refused, finer, start - 1), finerRangeHolding(ranges, refused, finer, refused.blockNumber + 1) ], [ null, null ],
+      `${what}: and a block below it or above it is in none`);
+  }
+  t.same(finerRangeHolding(ranges, { blockNumber: end, level: 0 }, 1, end - 1_234_567), { blockNumber: end - 1_000_000, level: 1 },
+    'a block is in the finer range that ends at the first range end of its level at or after it');
+  t.same(finerRangeHolding(ranges, { blockNumber: first + 10_000_000, level: 0 }, 1, first), { blockNumber: first + 1_000_000, level: 1 },
+    'and the first block is in the oldest finer range, which ends a stride of its level above it');
+});
+
+/*
  * The items of a range, read through a fake node that answers each of its
  * two reads with the same three SupplyCollateral logs of the account, and
  * counts the reads.
@@ -320,14 +363,45 @@ t.test('a range keeps the count of its logs, which counts as built only where th
   t.same([ cached.items, cached.logs, cached.reads, cached.built ], [ built.items, 6, 0, 0 ], 'read again, the same items and the count of their logs come from the cache, built from no log here');
 });
 
-t.test('the range that ends at the latest block is not cached, even where that block ends a range', async t => {
+/*
+ * No page caches a range that ends fewer than its network's confirmations
+ * below the head its pagination started from, since a reorg can still change
+ * it: about fifteen minutes of blocks, and on Ethereum at least the 64
+ * slots of two epochs, after which a block can be final.
+ */
+t.test('every network has its confirmations, about fifteen minutes of blocks, and Ethereum at least two epochs', async t => {
+  for (const network of NETWORKS) {
+    t.ok(Number.isInteger(confirmationsOf(network)) && confirmationsOf(network) > 0, `${network} has its confirmations`, { confirmations: confirmationsOf(network) });
+  }
+  t.ok(confirmationsOf('ethereum-mainnet') >= 64, 'Ethereum at least the 64 blocks of two epochs');
+  // the seconds between two blocks of each network whose history is served, as the comment of the strides gives them
+  const seconds = { 'ethereum-mainnet': 12, 'polygon-mainnet': 1.5, 'arbitrum-mainnet': 0.28, 'optimism-mainnet': 2, 'base-mainnet': 0.2 } as const;
+  for (const [ network, time ] of Object.entries(seconds) as Array<[ keyof typeof seconds, number ]>) {
+    const minutes = confirmationsOf(network) * time / 60;
+    t.ok(minutes >= 14.5 && minutes <= 16, `${network}: about fifteen minutes`, { minutes });
+  }
+});
+
+t.test('a range may be cached only once it ends at least its network\'s confirmations below the head', async t => {
+  const head = 23_456_789;
+  for (const network of [ 'ethereum-mainnet', 'base-mainnet' ] as const) {
+    const depth = confirmationsOf(network);
+    t.same([ head, head - 1, head - depth + 1, head - depth, head - depth - 1 ].map(end => isSettled(network, end, head)), [ false, false, false, true, true ],
+      `${network}: neither the newest range, which ends at the head, nor one that ends fewer than ${depth} blocks below it; one that ends ${depth} or more below it`);
+  }
+});
+
+t.test('a range that ends too near the head is not cached, even where it ends on its grid', async t => {
   const { stream, context } = streamOf('base-mainnet');
   const cache = new Cache.WorkersKv(MemoryKv({}), [ BigNumber.JsonReviver, BigFixnum.JsonReviver ]);
   const end = stream.firstBlock + 3 * 10_000_000;
-  const first  = await itemsOf(cache, { ...context(end), newest: true });
-  const second = await itemsOf(cache, { ...context(end), newest: true });
+  const first  = await itemsOf(cache, { ...context(end), unsettled: true });
+  const second = await itemsOf(cache, { ...context(end), unsettled: true });
   t.same([ first.reads, second.reads ], [ 2, 2 ], 'it is read from the node each time');
+  const settled = await itemsOf(cache, context(end));
+  const again   = await itemsOf(cache, context(end));
+  t.same([ settled.reads, again.reads ], [ 2, 0 ], 'while the same range, once settled, is cached, and read back');
   const name = Compute.versionedName('rawTransactionHistoryItems', rawTransactionHistoryItems.version);
-  t.equal(await rawTransactionHistoryItems.key(name, { ...context(end), newest: true }), await rawTransactionHistoryItems.key(name, context(end)),
-    'and whether it is the newest is no part of its key');
+  t.equal(await rawTransactionHistoryItems.key(name, { ...context(end), unsettled: true }), await rawTransactionHistoryItems.key(name, context(end)),
+    'and whether it is settled is no part of its key');
 });

@@ -29,7 +29,7 @@ import {
   formatTransactionHistoryResponse,
 } from '../../lib/model/transaction-history/history.js';
 
-import { precedingPosition, refinedLevel, strideAt, type RangePosition } from '../../lib/symbolic/index/transaction-history-index.js';
+import { finerRangeHolding, isSettled, precedingPosition, refinedLevel, strideAt, type RangePosition } from '../../lib/symbolic/index/transaction-history-index.js';
 import * as Evaluator     from '../../lib/symbolic/evaluator.js';
 import { WorkersKvCache } from '../../lib/symbolic/cache.js';
 
@@ -100,8 +100,9 @@ const DENSE_RANGE_LOGS = 80;
  * so a page stays inside the KV operations an invocation may make, with its
  * enrichment beside it (README, "Workers Plan"). A range the node refuses
  * for its size, or whose answer is longer than MAX_ANSWER_BYTES, is read
- * again as finer ranges from the same block (refinedLevel), and each of
- * them, as the refused one, counts as a range here: no call is outside the
+ * again as finer ranges from the same block (refinedLevel), or, the range a
+ * resumed cursor stopped in, from the finer one that holds its item, and each
+ * of them, as the refused one, counts as a range here: no call is outside the
  * budget. It also covers every stream served in November 2026 read back to
  * its first block, about 130 to 145 ranges, which grow by about 60 a year:
  * until about the end of 2027, the first page of an account without history
@@ -185,6 +186,25 @@ interface Cursor {
    * `level`, which can be coarser.
    */
   stay: number;
+  /*
+   * The block of the item `transactionHash` names: when the node refuses the
+   * range the cursor stopped in for its size, the next page reads it again
+   * from the finer range that holds this block. Null while it names no item,
+   * and in a cursor kept before cursors named it (StoredCursor), which is
+   * ended when the node refuses its range.
+   */
+  itemBlock: Eth.BlockNumber | null;
+  /*
+   * The head the stream's pagination started from: the latest block of its
+   * network that the first page read. No page of the pagination caches a
+   * range that ends fewer than the network's confirmations below it
+   * (isSettled), since a reorg can still change it. A cursor kept before
+   * cursors named it has its own `blockNumber` stand in for it
+   * (StoredCursor), which is no later than the head it was read from: that
+   * pagination leaves only a few more ranges uncached. A stream the first
+   * page reads no latest block for keeps 0, and so caches nothing.
+   */
+  head: Eth.BlockNumber;
 };
 
 type CursorPayload = {
@@ -222,10 +242,12 @@ type StoredCursor = Omit<CursorPayload, 'registryVersionId' | 'streamEvents' | '
   streamEvents: Array<Omit<StreamEvent, 'firstBlock' | 'stride'> & { firstBlock?: Eth.BlockNumber, stride?: number }>;
   /*
    * a cursor kept before every stream named whether it had ended leaves
-   * `ended` out of one that had not, and one kept before finer ranges were
-   * read, `level` and `stay`: its ranges are of level 0
+   * `ended` out of one that had not, one kept before finer ranges were read,
+   * `level` and `stay`: its ranges are of level 0, one kept before cursors
+   * named the block of their item, `itemBlock`, and one kept before cursors
+   * named the head of their pagination, `head`
    */
-  cursors: { [key: string]: Omit<Cursor, 'ended' | 'level' | 'stay'> & { ended?: boolean, level?: number, stay?: number } };
+  cursors: { [key: string]: Omit<Cursor, 'ended' | 'level' | 'stay' | 'itemBlock' | 'head'> & { ended?: boolean, level?: number, stay?: number, itemBlock?: Eth.BlockNumber | null, head?: Eth.BlockNumber } };
 };
 
 function namesRanges(payload: StoredCursor): payload is StoredCursor & { streamEvents: StreamEvent[] } {
@@ -445,8 +467,6 @@ async function getTransactionHistory(
      * starts at its first block, below which it has nothing.
      */
     const nextPosition: { [key: string]: RangePosition | null } = {};
-    // The latest block of each stream a first page reads from: a range that ends there is never cached
-    const latestOf: { [key: string]: Eth.BlockNumber } = {};
     /*
      * The level no coarser than which each stream lines up its next ranges
      * (nextAfter): its cursor's stay, or a dense range's (DENSE_RANGE_LOGS),
@@ -464,12 +484,13 @@ async function getTransactionHistory(
     // The ranges dropped at a refusal that are still loading: they count as loaded ahead until they settle
     let rangesDropped = 0;
     /*
-     * The item a resumed stream's cursor stopped at, and the block the range
-     * it was read in ends at: the first range the stream takes there, at
-     * whichever level the node answers it, holds it, and only the items older
-     * than it are left to answer.
+     * The item a resumed stream's cursor stopped at, with its block, and the
+     * block the range it was read in ends at, or, once the node refuses that
+     * range for its size, the finer range that holds it (finerRangeHolding):
+     * the first range the stream takes there holds it, and only the items
+     * older than it are left to answer.
      */
-    const resumeAt: { [key: string]: { end: Eth.BlockNumber, transactionHash: Eth.TransactionHash } } = {};
+    const resumeAt: { [key: string]: { end: Eth.BlockNumber, transactionHash: Eth.TransactionHash, itemBlock: Eth.BlockNumber | null } } = {};
     // The ranges this page has loaded, across its streams (rangesPerPage)
     let rangesLoaded = 0;
     let enrichedItemCount = 0;
@@ -489,9 +510,14 @@ async function getTransactionHistory(
     // Proxies that associate with account address in each network
     const defiSaverProxies: { [key: string]: Promise<Eth.Address[]> } = {};
 
-    // The items of the range of a stream that ends at a block, at a level
+    /*
+     * The items of the range of a stream that ends at a block, at a level:
+     * not cached while it ends too near the head the stream's pagination
+     * started from (isSettled), on any page of it.
+     */
     function loadRange(stream: StreamEvent, { blockNumber: end, level }: RangePosition): Promise<RawTransactionHistoryRange> {
       const { marketContracts, rewardsContract } = streamContracts.get(streamKeyOf(stream))!;
+      const settled = isSettled(stream.network, end, cursors[streamKeyOf(stream)].head);
       return defiSaverProxies[stream.network].then(proxies => evaluate(pull1({
         rawTransactionHistoryItems: {
           apiHost,
@@ -505,7 +531,7 @@ async function getTransactionHistory(
           catalog,
           blockNumber: end,
           stride: strideAt(stream.network, level),
-          ...(end === latestOf[streamKeyOf(stream)] ? { newest: true } : {}),
+          ...(settled ? {} : { unsettled: true }),
         },
       })));
     }
@@ -599,8 +625,20 @@ async function getTransactionHistory(
     // Moves a stream's position to a range, before any of its items, unless it is in that range already
     function moveTo(streamId: string, { blockNumber: end, level }: RangePosition): void {
       if (end !== cursors[streamId].blockNumber || level !== cursors[streamId].level) {
-        cursors[streamId] = { ...cursors[streamId], blockNumber: end, level, transactionHash: '0x0' };
+        cursors[streamId] = { ...cursors[streamId], blockNumber: end, level, transactionHash: '0x0', itemBlock: null };
       }
+    }
+
+    /*
+     * The answer to a resumed cursor that cannot go on in the range it
+     * stopped in: the client restarts pagination without it.
+     */
+    function rangesChanged(): ApiError {
+      return new ApiError(
+        'REGISTRY_VERSION_CHANGED',
+        'the ranges of this history changed; restart pagination without a cursor',
+        { cursorRegistryVersionId: resumedFrom ?? catalog.versionId, registryVersionId: catalog.versionId },
+      );
     }
 
     // Whether a stream can still read on toward its next item within the page's budgets
@@ -637,6 +675,8 @@ async function getTransactionHistory(
       cursors[streamId] = {
         ...cursor,
         blockNumber: startBlockNumber,
+        // the latest block is the head of the pagination a first page starts, which every page after it keeps
+        head: latestBlockPromises[network] !== undefined ? startBlockNumber : cursor.head,
       };
 
       // Promise to get all proxy addresses
@@ -656,12 +696,9 @@ async function getTransactionHistory(
           })) : Promise.resolve([]);
       }
 
-      if (latestBlockPromises[network] !== undefined) {
-        latestOf[streamId] = startBlockNumber;
-      }
       // The first range the stream loads, whatever the budget: where its cursor stopped, at the cursor's level
       const start = { blockNumber: startBlockNumber, level: cursor.level };
-      resumeAt[streamId] = { end: startBlockNumber, transactionHash: cursor.transactionHash };
+      resumeAt[streamId] = { end: startBlockNumber, transactionHash: cursor.transactionHash, itemBlock: cursor.itemBlock };
       // the level the stream read no coarser than when the cursor was handed out
       stayAt[streamId] = cursor.stay;
       rawItemsLoadingBatch[streamId].push(loadingRange(start.blockNumber, start.level, loadRange(stream, start)));
@@ -701,20 +738,6 @@ async function getTransactionHistory(
                   throw error;
                 }
                 /*
-                 * The range a resumed cursor stopped in, which the node
-                 * answered for the page that handed the cursor out and
-                 * refuses now: the items it answered cannot be told apart in
-                 * the finer ranges, so the client starts over, once.
-                 */
-                const resumed = resumeAt[streamId];
-                if (resumed !== undefined && resumed.end === end && resumed.transactionHash !== '0x0') {
-                  throw new ApiError(
-                    'REGISTRY_VERSION_CHANGED',
-                    'the ranges of this history changed; restart pagination without a cursor',
-                    { cursorRegistryVersionId: resumedFrom ?? catalog.versionId, registryVersionId: catalog.versionId },
-                  );
-                }
-                /*
                  * A range refused for its size is read again as the ranges
                  * of a level below, from the same block (refinedLevel), down
                  * to the finest. The ranges loaded ahead of it, all older, are
@@ -724,6 +747,37 @@ async function getTransactionHistory(
                  * build count against the page's.
                  */
                 const finer = refinedLevel(rangesOf(stream), { blockNumber: end, level });
+                /*
+                 * The range a resumed cursor stopped in, which the node
+                 * answered for the page that handed the cursor out and
+                 * refuses now, is read from the finer range that holds the
+                 * item the cursor stopped at, past that item, as the range
+                 * itself would have been: the finer ranges above that one
+                 * hold only items the client has. The cursor moves to that
+                 * range, still at its item, so a page that stops before
+                 * taking it goes on there, and if the node refuses that range
+                 * too, it is read the same way a level below. A cursor kept
+                 * before cursors named the block of their item could have
+                 * stopped in any of the finer ranges, and is ended, as is one
+                 * whose item this range does not hold: the client starts
+                 * over, once.
+                 */
+                const resumed = resumeAt[streamId];
+                let from = end;
+                if (resumed !== undefined && resumed.end === end && resumed.transactionHash !== '0x0') {
+                  if (resumed.itemBlock === null) {
+                    throw rangesChanged();
+                  }
+                  if (finer !== null) {
+                    const holding = finerRangeHolding(rangesOf(stream), { blockNumber: end, level }, finer, resumed.itemBlock);
+                    if (holding === null) {
+                      throw rangesChanged();
+                    }
+                    from = holding.blockNumber;
+                    resumeAt[streamId] = { ...resumed, end: from };
+                    cursors[streamId] = { ...cursors[streamId], blockNumber: from, level: finer };
+                  }
+                }
                 if (finer === null) {
                   throw error;
                 }
@@ -734,7 +788,7 @@ async function getTransactionHistory(
                     .finally(() => { rangesDropped -= 1; });
                 }
                 rawItemsLoadingBatch[streamId] = [];
-                nextPosition[streamId] = { blockNumber: end, level: finer };
+                nextPosition[streamId] = { blockNumber: from, level: finer };
                 loadRanges(stream);
                 continue;
               }
@@ -790,6 +844,7 @@ async function getTransactionHistory(
               cursors[streamId] = {
                 ...cursors[streamId],
                 transactionHash: enrichedItem.transactionHash,
+                itemBlock: enrichedItem.blockNumber,
               };
             }
           }
@@ -836,6 +891,7 @@ async function getTransactionHistory(
       cursors[maxTimestampStream] = {
         ...cursors[maxTimestampStream],
         transactionHash: maxTimestampItem.transactionHash,
+        itemBlock: maxTimestampItem.blockNumber,
       };
     }
 
@@ -1041,8 +1097,12 @@ async function getTransactionHistory(
         },
       );
     }
-    // read into the order a new cursor has, which the cursor's id is a digest of
-    const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0 } ]);
+    /*
+     * read into the order a new cursor has, which the cursor's id is a digest
+     * of; a cursor kept before cursors named their head has its own block
+     * stand in for it (Cursor)
+     */
+    const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, itemBlock, head, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0, itemBlock: itemBlock ?? null, head: head ?? kept.blockNumber } ]);
     resumed = { ...storedPayload, registryVersionId: catalog.versionId, cursors: Object.fromEntries(cursors) };
     resumedFrom = storedPayload.registryVersionId;
   }
@@ -1119,6 +1179,8 @@ async function getTransactionHistory(
         ended: false,
         level: 0,
         stay: 0,
+        itemBlock: null,
+        head: 0,
       };
       // one latest block per network the page reads a stream of, however many streams it has
       if (filterCanKeepItemsOf(networks, contractAddresses, m)) {

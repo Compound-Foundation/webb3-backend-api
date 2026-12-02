@@ -30,9 +30,9 @@ function firstBlockOf({ marketContracts, rewardsContract }: {
  * The blocks one range of a network's history spans: about three to four
  * weeks, or more where a network had a larger range already. The size sets
  * what reading a history costs: a page reads a bounded number of ranges, the
- * newest range is read from the node again on every first page, which does
- * not cache it, and a node refuses a range for its size: the logs it holds,
- * or the blocks it spans.
+ * newest range is read from the node again on every page that reads it,
+ * since no page caches it (CONFIRMATIONS), and a node refuses a range for its
+ * size: the logs it holds, or the blocks it spans.
  *
  * The sizes are written out, not computed from block times: the ranges are a
  * grid that cached ranges and cursors are kept against, while block times
@@ -71,6 +71,49 @@ const STRIDES: { [N in KnownNetwork.Name]: number } = {
 
 function strideOf(network: KnownNetwork.Name): number {
   return STRIDES[network];
+}
+
+/*
+ * The blocks of about fifteen minutes of a network's history, at the block
+ * times above: no page caches a range that ends fewer blocks than this below
+ * the head its pagination started from, since a reorg can still change it,
+ * and KV would keep the range as it was for good. A reorg that deep is very
+ * unlikely on every network here, and on Ethereum it is more than the 64
+ * slots of two epochs, after which a block can be final.
+ */
+const CONFIRMATIONS: { [N in KnownNetwork.Name]: number } = {
+  'ethereum-mainnet': 75,     // 12 s: 15 minutes
+  'polygon-mainnet':  600,    // 1.5 s: 15 minutes
+  'arbitrum-mainnet': 3_200,  // 0.28 s: about 15 minutes
+  'optimism-mainnet': 450,    // 2 s: 15 minutes
+  'base-mainnet':     4_500,  // 0.2 s: 15 minutes
+  'mantle-mainnet':   450,    // 2 s: 15 minutes
+  'ronin-mainnet':    450,    // 2 s: 15 minutes
+  'unichain-mainnet': 900,    // 1 s: 15 minutes
+  'linea-mainnet':    100,    // 8.5 to 9.3 s: about 15 minutes
+  'scroll-mainnet':   115,    // 7.7 to 8.1 s: about 15 minutes
+  // testnets, whose history is never served: as their mainnets
+  'ethereum-sepolia': 75,
+  'polygon-mumbai':   600,
+  'arbitrum-goerli':  3_200,
+  'optimism-goerli':  450,
+  'base-goerli':      4_500,
+  'base-sepolia':     4_500,
+  'linea-goerli':     100,
+};
+
+function confirmationsOf(network: KnownNetwork.Name): number {
+  return CONFIRMATIONS[network];
+}
+
+/*
+ * Whether a range that ends at a block may be cached, in a pagination that
+ * started at `head`, the latest block its first page read: only once it ends
+ * at least the network's confirmations below that head. The newest range,
+ * which ends at the head itself, never is.
+ */
+function isSettled(network: KnownNetwork.Name, end: Eth.BlockNumber, head: Eth.BlockNumber): boolean {
+  return head - end >= confirmationsOf(network);
 }
 
 /*
@@ -199,13 +242,39 @@ function refinedLevel(
   return null;
 }
 
+/*
+ * The range of a finer level that holds a block of a range, among the ranges
+ * of that level the range is read as from its end: the one that ends at the
+ * first range end of that level at or after the block, as counted from the
+ * first block, and no later than the range's own end, which the newest range
+ * has at the latest block, off the grid. The first block itself is held by
+ * the oldest range of the level, which ends a stride above it (rangeStartOf).
+ * Null when the range does not hold the block.
+ */
+function finerRangeHolding(
+  context: Omit<TransactionHistoryContext, 'blockNumber' | 'stride'>,
+  { blockNumber: end, level }: RangePosition,
+  finer: number,
+  block: Eth.BlockNumber,
+): RangePosition | null {
+  if (block > end || block < rangeStartOf({ ...context, blockNumber: end, stride: strideAt(context.network, level) })) {
+    return null;
+  }
+  const first  = firstBlockOf(context);
+  const stride = strideAt(context.network, finer);
+  return { blockNumber: Math.min(end, first + Math.max(1, Math.ceil((block - first) / stride)) * stride), level: finer };
+}
+
 export type { RangePosition };
 
 export {
   TransactionHistoryIndex,
+  confirmationsOf,
   endsRangeAt,
+  finerRangeHolding,
   finestLevelOf,
   firstBlockOf,
+  isSettled,
   precedingPosition,
   precedingRangeEnd,
   rangeStartOf,

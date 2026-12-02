@@ -1,7 +1,5 @@
 import t, { Test } from 'tap';
 
-import { randomUUID } from 'node:crypto';
-
 import { defaultAbiCoder } from '@ethersproject/abi';
 
 import C3Api, { Env } from '../../../entrypoint.js';
@@ -12,10 +10,11 @@ import * as cometModel from '../../../lib/model/comet.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 
 import { MAX_LOG_RANGES_PER_PAGE } from '../../../src/transaction-history-handler/transaction-history-items-handler.js';
+import { confirmationsOf } from '../../../lib/symbolic/index/transaction-history-index.js';
 
 import { makeTestEnv } from '../../util/test-env.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
-import { activateSeeded, loadRegistrySnapshotFixture, seedCandidate } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
 
 import '../../../shim/node-self.js';
 
@@ -79,8 +78,8 @@ type History = {
   cap?:   number | ((page: number) => number | undefined),
   // what the node refuses such a call with: the proxy's RESPONSE_TOO_LARGE, unless named
   refusal?: jsonRpc.Error,
-  // the most blocks the node reads in one call, by network: it refuses a call that spans more as one over `cap`, whatever it holds, as QuickNode does past 10,000
-  span?:  Partial<Record<Network, number>>,
+  // the most blocks the node reads in one call, by network, on every page or by page: it refuses a call that spans more as one over `cap`, whatever it holds, as QuickNode does past 10,000
+  span?:  Partial<Record<Network, number>> | ((page: number) => Partial<Record<Network, number>> | undefined),
   // the calls the node does not serve, answered as the proxy masks an error
   unserved?: (network: Network, call: Call) => boolean,
   // what the node was asked, by the page that asked it
@@ -158,7 +157,7 @@ function answer(history: History, network: Network, call: Call, page: number): o
     }
     case 'eth_getLogs': {
       const [ { address, fromBlock, toBlock, topics } ] = params as [ { address: string[], fromBlock: string, toBlock: string, topics: Condition[] } ];
-      const span = history.span?.[network];
+      const span = (typeof history.span === 'function' ? history.span(page) : history.span)?.[network];
       if (span !== undefined && parseInt(toBlock, 16) - parseInt(fromBlock, 16) + 1 > span) {
         return { error: history.refusal ?? jsonRpc.RESPONSE_TOO_LARGE };
       }
@@ -234,6 +233,8 @@ type Walk = {
   env?:      Env,
   // what happens after a page is answered, before the next is asked
   between?:  (page: number, env: Env) => Promise<void>,
+  // the most pages the client asks for, if none is done before: a hundred, unless named
+  pages?:    number,
 };
 
 /*
@@ -241,7 +242,7 @@ type Walk = {
  * done: what each page answered. Ranges are cached as in production, while
  * the logs of a range are asked of the node every time the range is read.
  */
-async function walk(t: Test, name: string, history: Omit<History, 'asked'>, query: string, { snapshot = withBase(), vars = {}, env: earlier, between }: Walk = {}): Promise<{
+async function walk(t: Test, name: string, history: Omit<History, 'asked'>, query: string, { snapshot = withBase(), vars = {}, env: earlier, between, pages: most = 100 }: Walk = {}): Promise<{
   pages: Page[],
   asked: History['asked'],
   env:   Env,
@@ -257,7 +258,7 @@ async function walk(t: Test, name: string, history: Omit<History, 'asked'>, quer
 
   const pages: Page[] = [];
   let cursor: string | undefined;
-  for (let page = 1; page <= 100; page++) {
+  for (let page = 1; page <= most; page++) {
     const url = `https://api.test.local/account/${ACCOUNT}/transaction_history?${query}${cursor === undefined ? '' : `&cursor=${cursor}`}`;
     const response = await C3Api.fetch(new Request(url), { ...env, NODE_PROXY_KEY: `${name}.${page}` });
     if (response.status !== 200) {
@@ -282,6 +283,22 @@ function rangesAsked(asked: History['asked'], page: number, network: Network): A
   return (asked.get(page) ?? [])
     .filter(call => call.network === network && call.method === 'eth_getLogs')
     .map(call => [ call.fromBlock!, call.toBlock! ]);
+}
+
+/*
+ * The ranges of a network's history KV holds, by the block each ends at, read
+ * from the key it is kept under: the streams of this file have keys short
+ * enough for KV to take whole, which name the range.
+ */
+async function rangesKept(kv: Env['kv_mainnet'], network: Network): Promise<number[]> {
+  const { keys } = await kv.list({ prefix: 'rawTransactionHistoryItems' });
+  return keys.flatMap(({ name }) => {
+    const [ , end, kept ] = /;blockNumber:(\d+);.*;network:([a-z-]+);/.exec(name) ?? [];
+    if (end === undefined || kept === undefined) {
+      throw new Error(`a range is kept under a key that does not name it: ${name}`);
+    }
+    return kept === network ? [ Number(end) ] : [];
+  });
 }
 
 /*
@@ -487,36 +504,87 @@ t.test('the oldest range, refused down two levels, is read from the first block,
 });
 
 /*
- * A cursor stops in a range the node answered, and on the next page the node
- * refuses that range for its size: what the cursor answered cannot be told
- * apart in the finer ranges, so the page asks the client to start over, as it
- * does for a cursor whose ranges changed.
+ * A cursor stops among the items of a range the node answered whole, and on
+ * the next page the node refuses that range for its size. The page reads it
+ * again from the finer range that holds the item the cursor stopped at, past
+ * that item, since the finer ranges above it hold only items the client has:
+ * of eight items in Base's newest range, the first page answers four, and
+ * the next reads the range from its range of level 1 that holds the fourth,
+ * which the node refuses too, and so from the range of level 2 that holds
+ * it. With a budget of one range a page, each page stops right after such a
+ * refusal, and its cursor goes on in the finer range, still at the item.
+ * Before, the page asked the client to start over, and a client whose pages
+ * met the same refusal again never got past its first page.
  */
-t.test('a cursor whose range the node refuses on the next page asks the client to start over', async t => {
+t.test('a cursor whose range the node refuses on the next page goes on in the finer range that holds its item', async t => {
   const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
-  const items: Item[] = Array.from({ length: 4 }, (_, index) => ({ network: 'base-mainnet' as const, block: latest - 100_000 * (index + 1) }));
+  // eight items 300,000 blocks apart, in three of the newest range's ranges of level 1
+  const items: Item[] = Array.from({ length: 8 }, (_, index) => ({ network: 'base-mainnet' as const, block: latest - 300_000 * (index + 1) }));
   const aero = `markets[]=8453_${MARKET['base-mainnet']}`;
-  // a version that reads the same streams is activated between the pages
-  const versions = { issued: withBase().registryVersion.id, active: randomUUID() };
-  const { pages } = await walk(t, 'changed', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items, cap: page => page === 1 ? undefined : 2 }, `limit=1&${aero}`, {
-    between: async (_, env) => {
-      await seedCandidate(env.APP_DB, withBase(), { versionId: versions.active, attempt: 2 });
-      await activateSeeded(env.APP_DB, versions.active);
-    },
-  });
+  for (const budget of [ undefined, '1' ]) {
+    const { pages, asked } = await walk(t, `changed-${budget ?? 'default'}`, { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items, cap: page => page === 1 ? undefined : 2 }, `limit=4&${aero}`,
+      budget === undefined ? {} : { vars: { TRANSACTION_HISTORY_RANGES_PER_PAGE: budget } });
+    const what = budget === undefined ? 'the default budget' : 'a budget of one range';
 
-  t.same(pages.map(page => page.status), [ 200, 409 ], 'the first page is answered, and the next, refused its range, is not');
-  t.same(pages[0]!.items, [ hashOf(items[0]!) ], 'the first with the newest item');
-  const { error } = JSON.parse(pages[1]!.items[0]!) as { error: { code: string, details: unknown } };
-  t.equal(error.code, 'REGISTRY_VERSION_CHANGED', 'and the next asks for a start without the cursor');
-  t.same(error.details, { cursorRegistryVersionId: versions.issued, registryVersionId: versions.active }, 'naming the version the cursor was issued against, and the active one');
+    t.ok(pages.every(page => page.status === 200), `with ${what}, every page is answered`, { statuses: pages.map(page => page.status) });
+    t.same(pages[0]!.items, items.slice(0, 4).map(hashOf), 'the first, whose range the node answers whole, with the four newest items');
+    t.same(pages.flatMap(page => page.items), items.map(hashOf), 'and the pages answer every item once, newest first');
+    t.equal(pages[pages.length - 1]!.done, true, 'the last done');
+    // the ranges the pages after the first ask for that end above the fourth item
+    const above = new Set([ ...asked.keys() ].filter(page => page > 1).flatMap(page => rangesAsked(asked, page, 'base-mainnet'))
+      .filter(([ , to ]) => to > items[3]!.block).map(([ from, to ]) => `${from}-${to}`));
+    t.same([ ...above ].sort(), [ `${latest - 9_000_000 + 1}-${latest}`, `${latest - 2_000_000 + 1}-${latest - 1_000_000}` ].sort(),
+      'they ask for none of them but the newest range and its range of level 1 that holds the fourth item, both refused');
+  }
 });
+
+/*
+ * Alchemy serves Ethereum on every other page, and QuickNode, its fallback,
+ * on the pages between, refusing every call that spans more than 10,000
+ * blocks. No page finds the ranges the page before it read in KV, as when it
+ * is served where KV has not taken them yet, so a page QuickNode serves can
+ * resume among the items of a range Alchemy answered whole, which QuickNode
+ * refuses, and go on in the finer range that holds the item its cursor
+ * stopped at. Forty items 30,000 blocks apart, three or four in each range
+ * of 100,000 blocks, are paged one, and five, at a time. Before, the first
+ * page QuickNode served asked the client to start over, and a client whose
+ * pages changed provider the same way again never got past its first page.
+ */
+for (const limit of [ 1, 5 ]) {
+  t.test(`pages ${limit} at a time, served by a provider that changes on every page, answer every item once, newest first`, async t => {
+    const items: Item[] = Array.from({ length: 40 }, (_, index) => ({ network: 'ethereum-mainnet' as const, block: MAINNET_LATEST - 1_000 - index * 30_000 }));
+    const usdc = `markets[]=1_${MARKET['ethereum-mainnet']}`;
+    const span = (page: number) => page % 2 === 0 ? { 'ethereum-mainnet': 10_000 } : undefined;
+    const { pages, asked, env } = await walk(t, `providers-${limit}`, { latest: { 'ethereum-mainnet': MAINNET_LATEST }, items, span }, `limit=${limit}&${usdc}`, {
+      between: async (_, { kv_mainnet }) => {
+        const { keys } = await kv_mainnet.list({ prefix: 'rawTransactionHistoryItems' });
+        await Promise.all(keys.map(({ name }) => kv_mainnet.delete(name)));
+      },
+    });
+
+    t.ok(pages.every(page => page.status === 200 && page.items.length <= limit), 'every page is answered, within its limit', { statuses: pages.map(page => page.status) });
+    t.same(pages.flatMap(page => page.items), items.map(hashOf), 'and the pages answer every item once, newest first');
+    t.equal(pages[pages.length - 1]!.done, true, 'the last done');
+    // the pages QuickNode served that resumed among the items of a range it refused: the first range a page asks for is where its cursor stopped
+    const resumedInRefused: number[] = [];
+    for (let page = 2; page <= pages.length; page += 2) {
+      const [ first ] = rangesAsked(asked, page, 'ethereum-mainnet');
+      const kept = await env.kv_mainnet.get(pages[page - 2]!.cursor, 'json') as { cursors: Record<string, { network: Network, transactionHash: string }> };
+      const stopped = Object.values(kept.cursors).find(cursor => cursor.network === 'ethereum-mainnet')!;
+      if (first !== undefined && first[1] - first[0] + 1 > 10_000 && stopped.transactionHash !== '0x0') {
+        resumedInRefused.push(page);
+      }
+    }
+    t.ok(resumedInRefused.length > 1, 'more than one page QuickNode served resumed among the items of a range it refused', { pages: resumedInRefused });
+  });
+}
 
 /*
  * Base's latest block ends a range of level 0, so the newest range is one the
  * grid would cache: it is read from the node on every first page all the
- * same, since the head of a chain can change. Two first pages read the same
- * history against the same KV.
+ * same, since no page caches a range that ends within its network's
+ * confirmations of the head its pagination started from, as a reorg can still
+ * change it. Two first pages read the same history against the same KV.
  */
 t.test('the newest range is read from the node on every first page, even where the latest block ends a range', async t => {
   const latest = FIRST['base-mainnet'] + 3 * BASE;
@@ -536,6 +604,88 @@ t.test('the newest range is read from the node on every first page, even where t
     t.ok(rangesAsked(asked, page, 'base-mainnet').some(([ , to ]) => to === latest), `first page ${page} asks the node for the newest range`);
   }
   t.notOk(rangesAsked(asked, 2, 'base-mainnet').some(([ , to ]) => to === latest - BASE), 'while the second reads the range below it from the cache');
+});
+
+/*
+ * While QuickNode stands in for Alchemy, it refuses mainnet's ranges of a
+ * million blocks and of 100,000, and the newest range is read as one of
+ * 10,000 blocks, which ends at the latest block: here a range end of that
+ * level, so the grid alone would cache it. It holds two of the account's
+ * items, one in the latest block, and the pages answer one item each: the
+ * first the newer, and the next, which goes on in that range, the older.
+ * Then the chain reorganizes: the latest block holds another of the
+ * account's transactions instead, and the chain goes on a block. A new walk
+ * answers that transaction, and not the one it replaced: no page of the
+ * first walk cached the range, which ends within the confirmations of the
+ * head its pagination started from. Before, the next page, which knew no
+ * head, cached it, and the new walk read it from KV, with the transaction
+ * replaced.
+ */
+t.test('no page caches a range that ends near the head, so a walk after a reorg there answers the new chain', async t => {
+  const latest = FIRST['ethereum-mainnet'] + 767 * 10_000;
+  const replaced:    Item = { network: 'ethereum-mainnet', block: latest };
+  const older:       Item = { network: 'ethereum-mainnet', block: latest - 5_000 };
+  const replacement: Item = { network: 'ethereum-mainnet', block: latest, n: 1 };
+  const usdc  = `markets[]=1_${MARKET['ethereum-mainnet']}`;
+  const span  = { 'ethereum-mainnet': 10_000 };
+  const depth = confirmationsOf('ethereum-mainnet');
+
+  const before = await walk(t, 'reorg', { latest: { 'ethereum-mainnet': latest }, items: [ replaced, older ], span }, `limit=1&${usdc}`, { pages: 2 });
+  t.same(before.pages.map(page => page.items), [ [ hashOf(replaced) ], [ hashOf(older) ] ], 'the first page answers the newer item, and the next the older');
+  for (const page of [ 1, 2 ]) {
+    t.ok(rangesAsked(before.asked, page, 'ethereum-mainnet').some(([ from, to ]) => to === latest && to - from + 1 === 10_000), `page ${page} asks the node for the newest range`);
+  }
+  t.same((await rangesKept(before.env.kv_mainnet, 'ethereum-mainnet')).filter(end => latest - end < depth), [],
+    `and neither caches a range that ends fewer than ${depth} blocks below the head`);
+
+  const after = await walk(t, 'reorged', { latest: { 'ethereum-mainnet': latest + 1 }, items: [ replacement, older ], span }, `limit=1&${usdc}`,
+    { env: before.env, pages: 2 });
+  t.same(after.pages.map(page => page.items), [ [ hashOf(replacement) ], [ hashOf(older) ] ],
+    'after the reorg, a new walk answers the transaction that replaced the newer item, and not the one it replaced');
+  const kept = await rangesKept(after.env.kv_mainnet, 'ethereum-mainnet');
+  t.ok(kept.length > 0 && kept.every(end => latest + 1 - end >= depth), `it caches the ranges further down it reads, and none that ends fewer than ${depth} blocks below its head`, { kept });
+});
+
+/*
+ * A burst of the account's items in Base's newest blocks, one in each of the
+ * ten below the latest, where the node answers at most two logs at once: the
+ * newest range, and those below it the burst reaches, are read down to
+ * ranges of one block. Then the chain reorganizes from the burst's newest
+ * block, which holds another of the account's transactions instead, and goes
+ * on a block. A new walk answers that transaction, and not the one it
+ * replaced: the first cached none of the ranges within Base's confirmations
+ * of its head. Before, a first page cached every range of one block there
+ * but the newest, and the new walk read the burst's newest block from KV,
+ * with the transaction replaced. The new walk asks the node again for none
+ * of the ranges further down that it answered for the first: KV holds them.
+ */
+t.test('a burst at the head read in ranges of one block is not cached, so a walk after a reorg of its newest block answers the new chain', async t => {
+  const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_005;
+  const burst: Item[] = Array.from({ length: 10 }, (_, index) => ({ network: 'base-mainnet' as const, block: latest - 1 - index }));
+  const replaced    = burst[0]!;
+  const replacement: Item = { ...replaced, n: 1 };
+  const aero  = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const depth = confirmationsOf('base-mainnet');
+
+  const before = await walk(t, 'burst-head', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items: burst, cap: 2 }, `limit=15&${aero}`);
+  t.same(before.pages.map(page => [ page.status, page.done ]), [ [ 200, true ] ], 'one page reads the history to its first block');
+  t.same(before.pages[0]!.items, burst.map(hashOf), 'and answers the burst, newest first');
+  t.ok(rangesAsked(before.asked, 1, 'base-mainnet').some(([ from, to ]) => from === replaced.block && to === replaced.block), 'reading its newest block alone');
+  const keptBefore = await rangesKept(before.env.kv_mainnet, 'base-mainnet');
+  t.ok(keptBefore.length > 0 && keptBefore.every(end => latest - end >= depth), `it caches the ranges further down, and none that ends fewer than ${depth} blocks below its head`, { kept: keptBefore });
+
+  const reorged = [ replacement, ...burst.slice(1) ];
+  const after = await walk(t, 'burst-reorged', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest + 1 }, items: reorged, cap: 2 }, `limit=15&${aero}`,
+    { env: before.env });
+  t.same(after.pages.flatMap(page => page.items), reorged.map(hashOf),
+    'after the reorg, a new walk answers the transaction that replaced the burst\'s newest item, and not the one it replaced');
+  const keptAfter = await rangesKept(after.env.kv_mainnet, 'base-mainnet');
+  t.ok(keptAfter.every(end => latest + 1 - end >= depth), `it caches none that ends fewer than ${depth} blocks below its head`, { kept: keptAfter });
+  const held  = (from: number, to: number) => reorged.filter(item => item.block >= from && item.block <= to).length;
+  const asked = [ ...after.asked.keys() ].flatMap(page => rangesAsked(after.asked, page, 'base-mainnet'));
+  t.ok(asked.length > 0, 'it asks the node for ranges');
+  t.same(asked.filter(([ from, to ]) => latest - to >= depth && held(from, to) <= 2), [],
+    'but for none the first walk cached: only for those too near the head, and those it refuses');
 });
 
 /*
@@ -1070,4 +1220,38 @@ t.test('several streams, two on one network and one in ranges of another size, p
     t.ok(pages.every(page => page.status === 200 && page.items.length <= 2), 'none answers more than the limit');
     t.same(pages.map(page => page.done), pages.map((_, index) => index === pages.length - 1), 'and only the last is done');
   }
+});
+
+/*
+ * An initiator filter that drops the items a page enriches, with the next
+ * page served by a node that refuses every call that spans more than 10,000
+ * blocks, as QuickNode does: the first page stops at an item the filter
+ * dropped, among the items of mainnet's newest range, so its cursor names
+ * that item and its block, and the next, refused that range, goes on in the
+ * finer range that holds the item. No page finds in KV the ranges the page
+ * before it read.
+ */
+t.test('a cursor at an item the filter dropped goes on in the finer range that holds it', async t => {
+  const latest = { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': FIRST['base-mainnet'] + 55_000_000 };
+  const items: Item[] = [
+    ...Array.from({ length: 55 }, (_, index): Item => ({ network: 'ethereum-mainnet', block: 22_900_000 - index * 10 })),
+    ...Array.from({ length: 5 }, (_, index): Item => ({ network: 'ethereum-mainnet', block: 22_800_000 - index * 10, from: OTHER })),
+  ];
+  const span = (page: number) => page === 2 ? { 'ethereum-mainnet': 10_000 } : undefined;
+  const { pages, asked, env } = await walk(t, 'filter-refused', { latest, items, span }, 'limit=15&initiated_by[]=other', {
+    between: async (_, { kv_mainnet }) => {
+      const { keys } = await kv_mainnet.list({ prefix: 'rawTransactionHistoryItems' });
+      await Promise.all(keys.map(({ name }) => kv_mainnet.delete(name)));
+    },
+  });
+
+  const kept = await env.kv_mainnet.get(pages[0]!.cursor, 'json') as { cursors: Record<string, { network: Network, transactionHash: string, itemBlock?: number | null }> };
+  const stopped = Object.values(kept.cursors).find(cursor => cursor.network === 'ethereum-mainnet')!;
+  t.same([ stopped.transactionHash, stopped.itemBlock ], [ hashOf(items[50]!), items[50]!.block ],
+    'the first page stops at an item the filter dropped, and its cursor names that item\'s block');
+  const [ resumed ] = rangesAsked(asked, 2, 'ethereum-mainnet');
+  t.ok(resumed !== undefined && resumed[1] - resumed[0] + 1 > 10_000, 'the next page asks first for the range the cursor stopped in, which the node refuses', { resumed });
+  t.ok(pages.every(page => page.status === 200), 'every page is answered', { statuses: pages.map(page => page.status), first: pages.find(page => page.status !== 200)?.items });
+  t.same(pages.flatMap(page => page.items), items.slice(55).map(hashOf), 'and the pages answer the five the filter keeps, once, newest first');
+  t.equal(pages[pages.length - 1]!.done, true, 'the last done');
 });
