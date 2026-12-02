@@ -434,3 +434,48 @@ t.test('a cursor moved to a range it has not taken names no transaction and no b
   t.same(Object.values(kept.cursors).map(stream => [ stream.blockNumber, stream.transactionHash, stream.itemBlock ]), [ [ 16_331_586, '0x0', null ] ],
     'its cursor, moved to the range below, names no transaction there, and no block');
 });
+
+/*
+ * A cursor names the head its pagination started from, the latest block its
+ * first page read, so that no page caches a range that ends too near it. A
+ * cursor kept before cursors named it has its own block stand in for it, the
+ * end of the range it stopped in, which is no later than that head: it goes
+ * on as the cursor that names the head does, and the cursors it hands out
+ * name its block as their head, in the place a new cursor names it.
+ */
+t.test('a cursor that names no head goes on, its own block standing in for it', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db, FLAGS_ETH_COMPUTATION_INDEX_BIAS: 'default' });
+
+  type Kept = { cursors: Record<string, { blockNumber: number, head?: number }> };
+  const cursor = await twoPages(t, env);
+  const kept   = await env.kv_mainnet.get(cursor, 'json') as Kept;
+  t.same(Object.values(kept.cursors).map(stream => [ stream.blockNumber, stream.head ]), [ [ 16_331_586, LATEST ] ],
+    'a cursor names the head its pagination started from');
+
+  // the same position, as a cursor was kept before
+  const before = createHash('sha256').update('a cursor kept before cursors named their head').digest('hex');
+  await env.kv_mainnet.put(before, JSON.stringify({
+    ...kept,
+    cursors: Object.fromEntries(Object.entries(kept.cursors).map(([ id, { head: _head, ...stream } ]) => [ id, stream ])),
+  }));
+
+  type Answer = { done: boolean, cursor: string, items: Array<{ transaction_hash: string }> };
+  const names  = await page(env, cursor);
+  const leaves = await page(env, before);
+  t.same([ names.status, leaves.status ], [ 200, 200 ], 'both go on');
+  const named = await names.json() as Answer;
+  const left  = await leaves.json() as Answer;
+  t.same(left.items.map(item => item.transaction_hash), [ transactionIn(15_500_000) ],
+    'the one that names no head answers the transaction after the last one it answered');
+  t.same({ ...left, cursor: '' }, { ...named, cursor: '' }, 'as the one that names it does');
+  const handed = await env.kv_mainnet.get(left.cursor, 'json') as Kept;
+  const own    = await env.kv_mainnet.get(named.cursor, 'json') as Kept;
+  t.same([ ...Object.values(handed.cursors), ...Object.values(own.cursors) ].map(stream => stream.head), [ 16_331_586, LATEST ],
+    'the cursor it hands out names its block as the head, where the other names the latest block');
+  const fresh  = await env.kv_mainnet.get((await read(await page(env))).cursor, 'json') as Kept;
+  const fields = (kept: Kept) => Object.values(kept.cursors).map(stream => Object.keys(stream));
+  t.same([ fields(handed), fields(own) ], [ fields(fresh), fields(fresh) ], 'each in the place a new cursor names it');
+});

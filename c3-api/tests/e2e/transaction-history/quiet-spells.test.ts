@@ -10,6 +10,7 @@ import * as cometModel from '../../../lib/model/comet.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 
 import { MAX_LOG_RANGES_PER_PAGE } from '../../../src/transaction-history-handler/transaction-history-items-handler.js';
+import { confirmationsOf } from '../../../lib/symbolic/index/transaction-history-index.js';
 
 import { makeTestEnv } from '../../util/test-env.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
@@ -232,6 +233,8 @@ type Walk = {
   env?:      Env,
   // what happens after a page is answered, before the next is asked
   between?:  (page: number, env: Env) => Promise<void>,
+  // the most pages the client asks for, if none is done before: a hundred, unless named
+  pages?:    number,
 };
 
 /*
@@ -239,7 +242,7 @@ type Walk = {
  * done: what each page answered. Ranges are cached as in production, while
  * the logs of a range are asked of the node every time the range is read.
  */
-async function walk(t: Test, name: string, history: Omit<History, 'asked'>, query: string, { snapshot = withBase(), vars = {}, env: earlier, between }: Walk = {}): Promise<{
+async function walk(t: Test, name: string, history: Omit<History, 'asked'>, query: string, { snapshot = withBase(), vars = {}, env: earlier, between, pages: most = 100 }: Walk = {}): Promise<{
   pages: Page[],
   asked: History['asked'],
   env:   Env,
@@ -255,7 +258,7 @@ async function walk(t: Test, name: string, history: Omit<History, 'asked'>, quer
 
   const pages: Page[] = [];
   let cursor: string | undefined;
-  for (let page = 1; page <= 100; page++) {
+  for (let page = 1; page <= most; page++) {
     const url = `https://api.test.local/account/${ACCOUNT}/transaction_history?${query}${cursor === undefined ? '' : `&cursor=${cursor}`}`;
     const response = await C3Api.fetch(new Request(url), { ...env, NODE_PROXY_KEY: `${name}.${page}` });
     if (response.status !== 200) {
@@ -280,6 +283,22 @@ function rangesAsked(asked: History['asked'], page: number, network: Network): A
   return (asked.get(page) ?? [])
     .filter(call => call.network === network && call.method === 'eth_getLogs')
     .map(call => [ call.fromBlock!, call.toBlock! ]);
+}
+
+/*
+ * The ranges of a network's history KV holds, by the block each ends at, read
+ * from the key it is kept under: the streams of this file have keys short
+ * enough for KV to take whole, which name the range.
+ */
+async function rangesKept(kv: Env['kv_mainnet'], network: Network): Promise<number[]> {
+  const { keys } = await kv.list({ prefix: 'rawTransactionHistoryItems' });
+  return keys.flatMap(({ name }) => {
+    const [ , end, kept ] = /;blockNumber:(\d+);.*;network:([a-z-]+);/.exec(name) ?? [];
+    if (end === undefined || kept === undefined) {
+      throw new Error(`a range is kept under a key that does not name it: ${name}`);
+    }
+    return kept === network ? [ Number(end) ] : [];
+  });
 }
 
 /*
@@ -563,8 +582,9 @@ for (const limit of [ 1, 5 ]) {
 /*
  * Base's latest block ends a range of level 0, so the newest range is one the
  * grid would cache: it is read from the node on every first page all the
- * same, since the head of a chain can change. Two first pages read the same
- * history against the same KV.
+ * same, since no page caches a range that ends within its network's
+ * confirmations of the head its pagination started from, as a reorg can still
+ * change it. Two first pages read the same history against the same KV.
  */
 t.test('the newest range is read from the node on every first page, even where the latest block ends a range', async t => {
   const latest = FIRST['base-mainnet'] + 3 * BASE;
@@ -584,6 +604,88 @@ t.test('the newest range is read from the node on every first page, even where t
     t.ok(rangesAsked(asked, page, 'base-mainnet').some(([ , to ]) => to === latest), `first page ${page} asks the node for the newest range`);
   }
   t.notOk(rangesAsked(asked, 2, 'base-mainnet').some(([ , to ]) => to === latest - BASE), 'while the second reads the range below it from the cache');
+});
+
+/*
+ * While QuickNode stands in for Alchemy, it refuses mainnet's ranges of a
+ * million blocks and of 100,000, and the newest range is read as one of
+ * 10,000 blocks, which ends at the latest block: here a range end of that
+ * level, so the grid alone would cache it. It holds two of the account's
+ * items, one in the latest block, and the pages answer one item each: the
+ * first the newer, and the next, which goes on in that range, the older.
+ * Then the chain reorganizes: the latest block holds another of the
+ * account's transactions instead, and the chain goes on a block. A new walk
+ * answers that transaction, and not the one it replaced: no page of the
+ * first walk cached the range, which ends within the confirmations of the
+ * head its pagination started from. Before, the next page, which knew no
+ * head, cached it, and the new walk read it from KV, with the transaction
+ * replaced.
+ */
+t.test('no page caches a range that ends near the head, so a walk after a reorg there answers the new chain', async t => {
+  const latest = FIRST['ethereum-mainnet'] + 767 * 10_000;
+  const replaced:    Item = { network: 'ethereum-mainnet', block: latest };
+  const older:       Item = { network: 'ethereum-mainnet', block: latest - 5_000 };
+  const replacement: Item = { network: 'ethereum-mainnet', block: latest, n: 1 };
+  const usdc  = `markets[]=1_${MARKET['ethereum-mainnet']}`;
+  const span  = { 'ethereum-mainnet': 10_000 };
+  const depth = confirmationsOf('ethereum-mainnet');
+
+  const before = await walk(t, 'reorg', { latest: { 'ethereum-mainnet': latest }, items: [ replaced, older ], span }, `limit=1&${usdc}`, { pages: 2 });
+  t.same(before.pages.map(page => page.items), [ [ hashOf(replaced) ], [ hashOf(older) ] ], 'the first page answers the newer item, and the next the older');
+  for (const page of [ 1, 2 ]) {
+    t.ok(rangesAsked(before.asked, page, 'ethereum-mainnet').some(([ from, to ]) => to === latest && to - from + 1 === 10_000), `page ${page} asks the node for the newest range`);
+  }
+  t.same((await rangesKept(before.env.kv_mainnet, 'ethereum-mainnet')).filter(end => latest - end < depth), [],
+    `and neither caches a range that ends fewer than ${depth} blocks below the head`);
+
+  const after = await walk(t, 'reorged', { latest: { 'ethereum-mainnet': latest + 1 }, items: [ replacement, older ], span }, `limit=1&${usdc}`,
+    { env: before.env, pages: 2 });
+  t.same(after.pages.map(page => page.items), [ [ hashOf(replacement) ], [ hashOf(older) ] ],
+    'after the reorg, a new walk answers the transaction that replaced the newer item, and not the one it replaced');
+  const kept = await rangesKept(after.env.kv_mainnet, 'ethereum-mainnet');
+  t.ok(kept.length > 0 && kept.every(end => latest + 1 - end >= depth), `it caches the ranges further down it reads, and none that ends fewer than ${depth} blocks below its head`, { kept });
+});
+
+/*
+ * A burst of the account's items in Base's newest blocks, one in each of the
+ * ten below the latest, where the node answers at most two logs at once: the
+ * newest range, and those below it the burst reaches, are read down to
+ * ranges of one block. Then the chain reorganizes from the burst's newest
+ * block, which holds another of the account's transactions instead, and goes
+ * on a block. A new walk answers that transaction, and not the one it
+ * replaced: the first cached none of the ranges within Base's confirmations
+ * of its head. Before, a first page cached every range of one block there
+ * but the newest, and the new walk read the burst's newest block from KV,
+ * with the transaction replaced. The new walk asks the node again for none
+ * of the ranges further down that it answered for the first: KV holds them.
+ */
+t.test('a burst at the head read in ranges of one block is not cached, so a walk after a reorg of its newest block answers the new chain', async t => {
+  const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_005;
+  const burst: Item[] = Array.from({ length: 10 }, (_, index) => ({ network: 'base-mainnet' as const, block: latest - 1 - index }));
+  const replaced    = burst[0]!;
+  const replacement: Item = { ...replaced, n: 1 };
+  const aero  = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const depth = confirmationsOf('base-mainnet');
+
+  const before = await walk(t, 'burst-head', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items: burst, cap: 2 }, `limit=15&${aero}`);
+  t.same(before.pages.map(page => [ page.status, page.done ]), [ [ 200, true ] ], 'one page reads the history to its first block');
+  t.same(before.pages[0]!.items, burst.map(hashOf), 'and answers the burst, newest first');
+  t.ok(rangesAsked(before.asked, 1, 'base-mainnet').some(([ from, to ]) => from === replaced.block && to === replaced.block), 'reading its newest block alone');
+  const keptBefore = await rangesKept(before.env.kv_mainnet, 'base-mainnet');
+  t.ok(keptBefore.length > 0 && keptBefore.every(end => latest - end >= depth), `it caches the ranges further down, and none that ends fewer than ${depth} blocks below its head`, { kept: keptBefore });
+
+  const reorged = [ replacement, ...burst.slice(1) ];
+  const after = await walk(t, 'burst-reorged', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest + 1 }, items: reorged, cap: 2 }, `limit=15&${aero}`,
+    { env: before.env });
+  t.same(after.pages.flatMap(page => page.items), reorged.map(hashOf),
+    'after the reorg, a new walk answers the transaction that replaced the burst\'s newest item, and not the one it replaced');
+  const keptAfter = await rangesKept(after.env.kv_mainnet, 'base-mainnet');
+  t.ok(keptAfter.every(end => latest + 1 - end >= depth), `it caches none that ends fewer than ${depth} blocks below its head`, { kept: keptAfter });
+  const held  = (from: number, to: number) => reorged.filter(item => item.block >= from && item.block <= to).length;
+  const asked = [ ...after.asked.keys() ].flatMap(page => rangesAsked(after.asked, page, 'base-mainnet'));
+  t.ok(asked.length > 0, 'it asks the node for ranges');
+  t.same(asked.filter(([ from, to ]) => latest - to >= depth && held(from, to) <= 2), [],
+    'but for none the first walk cached: only for those too near the head, and those it refuses');
 });
 
 /*
