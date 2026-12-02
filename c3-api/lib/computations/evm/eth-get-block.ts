@@ -22,6 +22,8 @@ type EthGetBlock = Compute.Spec<{
   },
   returns: {
     number: number,
+    // the block's hash, where the node names it: a block cached before blocks named it has none
+    hash?: string,
     timestamp: number,
     date: string,
     transactions: (
@@ -79,6 +81,7 @@ const ethGetBlock = implement({
           timestamp,
           date: Eth.Timestamp.toDateString(timestamp),
           number: parseInt(result.number, 16),
+          ...(typeof result.hash === 'string' ? { hash: result.hash } : {}),
           transactions: result.transactions,
         };
       },
@@ -88,6 +91,7 @@ const ethGetBlock = implement({
 
 interface eth_getBlockResponse {
   number:       Eth.Hex.String;
+  hash?:        Eth.Hex.String;
   timestamp:    Eth.Hex.String;
   transactions: (
     | Eth.Transaction[]
