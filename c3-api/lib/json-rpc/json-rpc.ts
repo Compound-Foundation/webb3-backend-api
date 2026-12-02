@@ -397,11 +397,13 @@ function isExecutionReverted(error: JsonRpcError): boolean {
 
 /*
  * The error the node provider proxy answers an eth_getLogs with when the
- * provider refused it because its logs do not fit one answer, where the
- * proxy reports that (node-provider-proxy, reportResponseTooLarge). -32005
- * is the code EIP-1474 gives a request over a limit. The proxy masks every
- * other error of a provider, so this one alone says something of the range:
- * read in parts, it holds fewer logs in each.
+ * provider refused it for its size, where the proxy reports that
+ * (node-provider-proxy, reportResponseTooLarge): its logs do not fit one
+ * answer, or it spans more blocks than the provider reads at once, as
+ * QuickNode refuses one of more than 10,000. -32005 is the code EIP-1474
+ * gives a request over a limit. The proxy masks every other error of a
+ * provider, so this one alone says something of the range: read in parts,
+ * each holds fewer logs and spans fewer blocks.
  */
 const RESPONSE_TOO_LARGE = { code: -32005, message: 'response too large' } as const;
 
@@ -688,7 +690,7 @@ export {
   postBatch,
   formatError,
   isExecutionReverted,
-  // the node provider proxy's answer to logs that do not fit one answer
+  // the node provider proxy's answer to a range of logs a provider refused for its size
   RESPONSE_TOO_LARGE,
   isResponseTooLarge,
   // a request the node did not serve

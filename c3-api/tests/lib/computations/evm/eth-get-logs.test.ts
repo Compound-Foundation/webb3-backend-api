@@ -29,7 +29,11 @@ const debug = Debug.MakeLogger([]).configure(process.env);
 const CONTRACT = '0x784efeb622244d2348d4f2522f8860b96fbece89';
 const TOPIC    = '0xfa56f7b24f17183d81894d3ac2ee654e3c26388d17a28dbd9549b8114304e1f4';
 
-type Node = { cap: number, blocks: number[], asked: Array<[ number, number ]>, error?: jsonRpc.Error };
+type Node = {
+  cap: number, blocks: number[], asked: Array<[ number, number ]>, error?: jsonRpc.Error,
+  // the first blocks of the ranges whose request the node answers 20 ms late, and of those it answers with HTTP 503
+  late?: number[], down?: number[],
+};
 
 function logAt(block: number, index: number) {
   return {
@@ -53,6 +57,13 @@ function serve(node: Node): void {
     const request = new Request(input, init);
     const body = await request.json() as { id: number, method: string, params: any[] } | Array<{ id: number, method: string, params: any[] }>;
     const calls = body instanceof Array ? body : [ body ];
+    const firstBlocks = calls.map(({ params }) => parseInt(params[0].fromBlock, 16));
+    if (firstBlocks.some(block => node.late?.includes(block))) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    if (firstBlocks.some(block => node.down?.includes(block))) {
+      return new Response('no provider', { status: 503 });
+    }
     const responses = calls.map(({ id, method, params }) => {
       if (method !== 'eth_getLogs') {
         throw new Error(`the node is not asked ${method}`);
@@ -145,3 +156,49 @@ t.test('an answer longer than maxBytes fails as logs too large, and one within i
   t.same(blocksOf(await logsOf({ cap: 10_000, blocks: blocks.slice(0, 2), asked: [] }, [ 0, 9_999_999 ], 4_096)), blocks.slice(0, 2),
     'and two are the logs');
 });
+
+/*
+ * The evaluator may give evmRpc two reads in one batch, as the working-set
+ * evaluator does with batching on, where the recursive one gives it each
+ * alone, and evmRpc asks each in a request of its own. Either way each read takes at most `maxBytes` of its own
+ * answer: an answer longer than that fails as logs too large beside an empty
+ * one, and two answers within it are each read, however long they are
+ * together, as the logs of their own reads, whichever is answered first. Of
+ * two requests that fail, an answer too long or one not served, the failure
+ * is the older read's, as when the reads are asked one after another.
+ */
+for (const mode of [ { evaluatorAlgorithm: 'recursive' }, { evaluatorAlgorithm: 'workingset', batchingEnabled: true } ] as const) {
+  t.test(`each of two reads takes at most maxBytes of its answer, batched or not (${mode.evaluatorAlgorithm})`, async t => {
+    const maxBytes = 10 * JSON.stringify(logAt(7, 0)).length;
+    // two reads at once, one of `older` logs from block 7 and one of `newer` from block 10,000,007: their logs, or why they failed
+    async function bothReads(older: number, newer: number, answers: Pick<Node, 'late' | 'down'> = {}) {
+      const blocks = [ ...Array.from({ length: older }, (_, index) => 7 + index), ...Array.from({ length: newer }, (_, index) => 10_000_007 + index) ];
+      serve({ cap: 10_000, blocks, asked: [], ...answers });
+      const evaluator = Evaluator.instantiate<evm.EthGetLogs>(evm.applyIndexBias('default', evm) as any, {
+        cache: new MemoryCache({}, [ BigFixnum.JsonReviver, BigNumber.JsonReviver ]),
+        debug,
+        flags: mode,
+      });
+      const read = (blockRange: [ number, number ]) => evaluator.pull1({ ethGetLogs: {
+        apiHost: 'api.test', nodeHost: 'node.test', nodeKey: 'key', network: 'base-mainnet',
+        addresses: [ CONTRACT ], filter: [ [ TOPIC ] ], blockRange, maxBytes,
+      } });
+      return evaluator.evaluate(evaluator.join([
+        [ read([ 0, 9_999_999 ]), read([ 10_000_000, 19_999_999 ]) ],
+        ([ older, newer ]) => [ ...older, ...newer ],
+      ])).then(logs => logs, (error: unknown) => error);
+    }
+    const long = await bothReads(15, 0);
+    t.ok(isLogsTooLarge(long) && jsonRpc.isBodyTooLarge(long) && long.maxBytes === maxBytes, 'an answer of 1.5 × maxBytes beside an empty one fails as logs too large',
+      { failure: long instanceof Error ? long.message : long });
+    const within = await bothReads(8, 8, { late: [ 0 ] });
+    t.same(Array.isArray(within) ? blocksOf(within) : within, [ ...Array.from({ length: 8 }, (_, index) => 7 + index), ...Array.from({ length: 8 }, (_, index) => 10_000_007 + index) ],
+      'two of 0.8 × maxBytes each are read, each as the logs of its own read, the older answered last');
+    const longFirst = await bothReads(15, 0, { down: [ 10_000_000 ] });
+    t.ok(isLogsTooLarge(longFirst), 'an answer of 1.5 × maxBytes before a read not served fails as logs too large',
+      { failure: longFirst instanceof Error ? longFirst.message : longFirst });
+    const downFirst = await bothReads(0, 15, { late: [ 0 ], down: [ 0 ] });
+    t.ok(jsonRpc.isNotServed(downFirst) && !isLogsTooLarge(downFirst), 'a read not served, answered last, before an answer of 1.5 × maxBytes fails as not served',
+      { failure: downFirst instanceof Error ? downFirst.message : downFirst });
+  });
+}

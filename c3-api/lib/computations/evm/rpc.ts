@@ -1,5 +1,6 @@
 import * as Eth      from '../../eth-constants.js';
 import * as jsonRpc  from '../../json-rpc.js';
+import * as Fallible from '../../fallible/fallible.js';
 import { keccak256 } from '../../hash.js';
 
 import * as Key     from '../../symbolic/key.js';
@@ -12,8 +13,10 @@ import type * as Json from '../../json-types.js';
 type EvmRpc = Compute.Batch.Spec<{
   name: 'evmRpc',
   /*
-   * `maxBytes`, when given, is the most of the answer read for each call it
-   * holds: a longer answer fails as BodyTooLarge (json-rpc.ts, postBatch).
+   * `maxBytes`, when given, is the most of each call's answer read: a longer
+   * answer fails as BodyTooLarge (json-rpc.ts, postBatch). Each call is then
+   * asked in a request of its own, so that no answer takes another's share,
+   * however the evaluator batched the calls.
    */
   frame: { apiHost:string , nodeHost:string, nodeKey:string, network: KnownNetwork.Name, maxBytes?: number },
   item:  jsonRpc.Call,
@@ -29,12 +32,34 @@ const evmRpc = Compute.Batch.Functor<EvmRpc>({}).implement({
     });
   },
   async compute({ frame, items }) {
-    return jsonRpc.postBatch({
-      calls:    items,
+    const post = (calls: jsonRpc.Call[]) => jsonRpc.postBatch({
+      calls,
       endpoint: Eth.nodeEndpoint(frame.nodeHost, frame.nodeKey, frame.network),
-      headers: { origin: frame.apiHost },
-      maxBytes: frame.maxBytes === undefined ? undefined : frame.maxBytes * items.length,
+      headers:  { origin: frame.apiHost },
+      maxBytes: frame.maxBytes,
     });
+    if (frame.maxBytes === undefined) {
+      return post(items);
+    }
+    /*
+     * The requests go out at once. Once all have settled, the answers are
+     * returned in the order of their calls, or else the failure of the first
+     * call, in that order, whose request failed: as when the calls are asked
+     * one after another. A call answered with an error is an answer here,
+     * which its reader fails.
+     */
+    const answers = await Promise.allSettled(items.map(call => post([ call ])));
+    const responses: jsonRpc.Response<Json.Value>[] = [];
+    for (const answer of answers) {
+      if (answer.status === 'rejected') {
+        throw answer.reason;
+      }
+      if (Fallible.isFailure(answer.value)) {
+        return answer.value;
+      }
+      responses.push(...Fallible.must(answer.value));
+    }
+    return responses;
   },
 });
 
