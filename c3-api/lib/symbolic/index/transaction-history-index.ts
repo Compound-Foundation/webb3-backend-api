@@ -31,7 +31,8 @@ function firstBlockOf({ marketContracts, rewardsContract }: {
  * weeks, or more where a network had a larger range already. The size sets
  * what reading a history costs: a page reads a bounded number of ranges, the
  * newest range is read from the node again on every first page, which does
- * not cache it, and a node refuses a range that holds too many logs.
+ * not cache it, and a node refuses a range for its size: the logs it holds,
+ * or the blocks it spans.
  *
  * The sizes are written out, not computed from block times: the ranges are a
  * grid that cached ranges and cursors are kept against, while block times
@@ -76,22 +77,28 @@ function strideOf(network: KnownNetwork.Name): number {
  * The blocks a range of a network's history spans at a level: its stride at
  * level 0, and a tenth of it at each level below, so every range end of a
  * level is a range end of the levels below it too, and ten ranges of a level
- * span one range of the level above. A range the node refuses because its
- * logs do not fit one answer, or whose answer is longer than its reader
- * takes, is read again as the ten of the level below (the transaction
- * history's reader). A provider answers a range of up to 2,000 blocks
- * whatever it holds (Alchemy), so the finest level a network has is the first
- * whose ranges are no longer than that: one refused there fails the page.
+ * span one range of the level above. A range the node refuses for its size,
+ * or whose answer is longer than its reader takes, is read again as the ten
+ * of the level below (the transaction history's reader), down to the last
+ * level whose ranges are a whole number of blocks: one block on Ethereum,
+ * Optimism, Arbitrum and Base, two on Polygon. One refused there, or whose
+ * answer is still longer than its reader takes, fails the page. The oldest
+ * range of a level also holds the stream's first block (rangeStartOf), so
+ * the oldest of the finest level spans two blocks, three on Polygon.
+ *
+ * The levels go on below the 2,000 blocks a provider answers whatever they
+ * hold (Alchemy): the reader's own limit on an answer refuses ranges a
+ * provider answers, and their logs, read in shorter ranges, fit within it.
+ * A range refused for its size is read again by one rule, whichever refused
+ * it.
  */
-const UNCAPPED_BLOCKS = 2_000;
-
 function strideAt(network: KnownNetwork.Name, level: number): number {
   return strideOf(network) / 10 ** level;
 }
 
 function finestLevelOf(network: KnownNetwork.Name): number {
   let level = 0;
-  while (strideAt(network, level) > UNCAPPED_BLOCKS && Number.isInteger(strideAt(network, level + 1))) {
+  while (Number.isInteger(strideAt(network, level + 1))) {
     level += 1;
   }
   return level;
