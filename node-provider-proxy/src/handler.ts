@@ -364,8 +364,8 @@ export async function handleRequest(
       network: canonicalName,
       endpoint: nodeEndpoint,
     });
-    // logs too many for one answer, which the client can read in parts: answered as such, not retried
-    if (settings.reportResponseTooLarge && isRefusalForSize(rpc, response.error)) {
+    // a range refused for its size (its logs, or the blocks it spans), which the client can read in parts: answered as such, not retried
+    if (settings.reportResponseTooLarge && isRefusalForSize(rpc, response.error, { span: true })) {
       maskedResponses.push({ ...response, error: { ...jsonRpc.RESPONSE_TOO_LARGE } });
       continue;
     }
@@ -423,7 +423,8 @@ export async function handleRequest(
           network: canonicalName,
           endpoint: fallback,
         });
-        if (settings.reportResponseTooLarge && isRefusalForSize(rpc, response.error)) {
+        // a refusal for the logs is answered as such; one for the span fails as before, to be asked again: the first provider failed the call for a reason its span says nothing of
+        if (settings.reportResponseTooLarge && isRefusalForSize(rpc, response.error, { span: false })) {
           maskedResponses.push({ ...response, error: { ...jsonRpc.RESPONSE_TOO_LARGE } });
           continue;
         }
@@ -475,15 +476,30 @@ function isFailure(response: jsonRpc.Response): response is jsonRpc.Response & {
 /*
  * A provider's refusal of an eth_getLogs whose logs do not fit one answer, as
  * Alchemy words it — "Log response size exceeded", over 10,000 logs — and as
- * Infura does: "query returned more than 10000 results". The same range asked
- * in parts is answered. Where the settings say so, the proxy answers it with
- * its own error rather than retry it at the fallback, which answers an
- * eth_getLogs in ranges of at most 10,000 blocks, and mask it. An answer whose
- * id names no call refuses nothing the proxy knows of.
+ * Infura does: "query returned more than 10000 results". With `span`, it is
+ * also the refusal of a range that spans more blocks than the provider reads
+ * at once, however few logs they hold, as QuickNode, Ethereum's fallback,
+ * words it: "eth_getLogs and eth_newFilter are limited to a 10,000 blocks
+ * range" (the singular "block range" is matched too), and before that
+ * "eth_getLogs is limited to a 10,000 range". Either way the same range asked
+ * in parts is answered. Where the settings say so, the proxy answers such a
+ * refusal with its own error rather than retry it at the fallback and mask it.
+ *
+ * A refusal for the span does not count when it answers a call the proxy asks
+ * again, one by one, of the next provider (retryIndividualFailedRpcs), after
+ * the first provider failed it for another reason, such as a rate limit: that
+ * call is masked as before, since the span says nothing of that reason, and
+ * every part would go to that provider first again. The client asks again
+ * instead. So for c3-api's reads, a span refusal counts while QuickNode is
+ * Ethereum's active fallback, which they then go to first. A refusal for the
+ * logs counts from either provider. An answer whose id names no call refuses
+ * nothing the proxy knows of.
  */
-function isRefusalForSize(rpc: jsonRpc.Request | undefined, error: jsonRpc.Error): boolean {
-  return rpc?.method === 'eth_getLogs'
-    && /log response size exceeded|query returned more than \d+ results/i.test(error.message);
+function isRefusalForSize(rpc: jsonRpc.Request | undefined, error: jsonRpc.Error, { span }: { span: boolean }): boolean {
+  return rpc?.method === 'eth_getLogs' && (false
+    || /log response size exceeded|query returned more than \d+ results/i.test(error.message)
+    || (span && /limited to a [\d,]+ (?:blocks? )?range/i.test(error.message))
+  );
 }
 
 function findMatchingEndpoint(

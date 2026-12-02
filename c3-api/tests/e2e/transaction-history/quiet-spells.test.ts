@@ -79,6 +79,8 @@ type History = {
   cap?:   number | ((page: number) => number | undefined),
   // what the node refuses such a call with: the proxy's RESPONSE_TOO_LARGE, unless named
   refusal?: jsonRpc.Error,
+  // the most blocks the node reads in one call, by network: it refuses a call that spans more as one over `cap`, whatever it holds, as QuickNode does past 10,000
+  span?:  Partial<Record<Network, number>>,
   // the calls the node does not serve, answered as the proxy masks an error
   unserved?: (network: Network, call: Call) => boolean,
   // what the node was asked, by the page that asked it
@@ -156,6 +158,10 @@ function answer(history: History, network: Network, call: Call, page: number): o
     }
     case 'eth_getLogs': {
       const [ { address, fromBlock, toBlock, topics } ] = params as [ { address: string[], fromBlock: string, toBlock: string, topics: Condition[] } ];
+      const span = history.span?.[network];
+      if (span !== undefined && parseInt(toBlock, 16) - parseInt(fromBlock, 16) + 1 > span) {
+        return { error: history.refusal ?? jsonRpc.RESPONSE_TOO_LARGE };
+      }
       const matches = (condition: Condition, topic: string | undefined) => (
         condition === null || [ condition ].flat().some(value => value.toLowerCase() === topic)
       );
@@ -347,8 +353,8 @@ t.test('a page whose budget is spent in the middle of finer ranges goes on in th
 
 /*
  * A node that refuses every range, however few blocks it spans: Base's
- * newest range is read again at each level below, down to ranges of 1,000
- * blocks, and the page fails with 503 when the node refuses those too.
+ * newest range is read again at each level below, down to ranges of one
+ * block, and the page fails with 503 when the node refuses those too.
  */
 t.test('a range the node refuses down to its finest level fails the page', async t => {
   const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
@@ -360,8 +366,86 @@ t.test('a range the node refuses down to its finest level fails the page', async
   t.match(pages[0]!.items[0], /"code":"UPSTREAM_UNAVAILABLE"/, 'as a node that did not serve it');
   const newest = rangesAsked(asked, 1, 'base-mainnet').filter(([ , to ]) => to === latest);
   const spans = [ ...new Set(newest.map(([ from, to ]) => to - from + 1)) ].sort((a, b) => b - a);
-  t.same(spans, [ 9_000_000, 1_000_000, 100_000, 10_000, 1_000 ], 'after asking for the newest range at every level, down to 1,000 blocks');
-  t.ok(newest.length <= 2 * 5, 'with at most two reads at each');
+  t.same(spans, [ 9_000_000, 1_000_000, 100_000, 10_000, 1_000, 100, 10, 1 ], 'after asking for the newest range at every level, down to one block');
+  t.ok(newest.length <= 2 * 8, 'with at most two reads at each');
+});
+
+/*
+ * A burst of 600 of the account's logs in one range of 1,000 Base blocks,
+ * with an item above it and one below. The node answers up to 10,000 logs a
+ * call, as a provider does, so only the reader refuses the burst: an answer
+ * of 600 logs is longer than the 256 KiB it reads of one, about 390 logs. The
+ * ranges that hold the burst are read again at each level below, down to its
+ * range of 1,000 blocks, which is read as ten ranges of 100 blocks, 60 logs
+ * each. When ranges of 1,000 blocks were the finest, every page that reached
+ * the burst failed with 503.
+ */
+t.test('a burst too long for one answer in 1,000 blocks is read in ranges of 100 blocks', async t => {
+  const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
+  const end    = FIRST['base-mainnet'] + 2 * BASE + 5_000_000;
+  const items: Item[] = [
+    { network: 'base-mainnet', block: latest - 500_000 },
+    ...Array.from({ length: 600 }, (_, index) => ({ network: 'base-mainnet' as const, block: end - Math.floor(index * 5 / 3) })),
+    { network: 'base-mainnet', block: FIRST['base-mainnet'] + BASE + 5_000_000 },
+  ];
+  const aero = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const { pages, asked } = await walk(t, 'burst', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items, cap: 10_000 }, `limit=15&${aero}`);
+
+  t.ok(pages.every(page => page.status === 200), 'every page is answered', { statuses: pages.map(page => page.status) });
+  t.same(pages.flatMap(page => page.items), items.map(hashOf), 'the pages answer every item once, newest first');
+  t.equal(pages[pages.length - 1]!.done, true, 'and the last is done');
+  // the ranges asked within the burst's 1,000 blocks
+  const burst = new Set([ ...asked.values() ].flat()
+    .filter(call => call.network === 'base-mainnet' && call.method === 'eth_getLogs' && call.fromBlock! > end - 1_000 && call.toBlock! <= end)
+    .map(call => `${call.fromBlock}-${call.toBlock}`));
+  t.same([ ...burst ].sort(), [ `${end - 999}-${end}`, ...Array.from({ length: 10 }, (_, index) => `${end - 99 - index * 100}-${end - index * 100}`) ].sort(),
+    'asking for the burst\'s range of 1,000 blocks, and for its ten ranges of 100');
+});
+
+/*
+ * The same burst in one block. eth_getLogs reads no part of a block, so the
+ * range of that block alone, which the reader refuses as it does the ranges
+ * above it, fails the page with 503.
+ */
+t.test('a block whose logs are too long for one answer fails the page', async t => {
+  const latest = FIRST['base-mainnet'] + 2 * BASE + 9_000_000;
+  const end    = FIRST['base-mainnet'] + 2 * BASE + 5_000_000;
+  const items: Item[] = [
+    { network: 'base-mainnet', block: latest - 500_000 },
+    ...Array.from({ length: 600 }, (_, n) => ({ network: 'base-mainnet' as const, block: end, n })),
+  ];
+  const aero = `markets[]=8453_${MARKET['base-mainnet']}`;
+  const { pages, asked } = await walk(t, 'block', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items, cap: 10_000 }, `limit=15&${aero}`);
+
+  t.same(pages.map(page => page.status), [ 503 ], 'the page fails');
+  t.match(pages[0]!.items[0], /"code":"UPSTREAM_UNAVAILABLE"/, 'as a node that did not serve it');
+  t.ok(rangesAsked(asked, 1, 'base-mainnet').some(([ from, to ]) => from === end && to === end), 'after asking for the block alone');
+});
+
+/*
+ * While QuickNode serves Ethereum, as the fallback when Alchemy fails, it
+ * refuses every call that spans more than 10,000 blocks, whatever it holds,
+ * and the proxy reports that as it does a range too full for one answer.
+ * Mainnet's ranges of a million blocks and of 100,000 are refused, and read
+ * again as ranges of 10,000, and the oldest, which holds the first block too,
+ * as ranges of 1,000, down to the first block, near which the account has
+ * its one item. The client follows the cursors.
+ */
+t.test('ranges the node refuses for the blocks they span are read in shorter ones, down to the first block', async t => {
+  const item: Item = { network: 'ethereum-mainnet', block: FIRST['ethereum-mainnet'] + 123_456 };
+  const usdc = `markets[]=1_${MARKET['ethereum-mainnet']}`;
+  const { pages, asked } = await walk(t, 'span', { latest: { 'ethereum-mainnet': MAINNET_LATEST }, items: [ item ], span: { 'ethereum-mainnet': 10_000 } }, `limit=15&${usdc}`);
+
+  t.ok(pages.every(page => page.status === 200), 'every page is answered', { statuses: pages.map(page => page.status) });
+  t.same(pages.flatMap(page => page.items), [ hashOf(item) ], 'they answer the item once');
+  t.equal(pages[pages.length - 1]!.done, true, 'and the last is done');
+  const calls = [ ...asked.values() ].flat().filter(call => call.network === 'ethereum-mainnet' && call.method === 'eth_getLogs');
+  const answered = calls.filter(call => call.toBlock! - call.fromBlock! + 1 <= 10_000).sort((a, b) => a.fromBlock! - b.fromBlock!);
+  // the block up to which the answered calls read mainnet from its first block, without a gap
+  const reached = answered.reduce((reach, call) => call.fromBlock! <= reach + 1 ? Math.max(reach, call.toBlock!) : reach, FIRST['ethereum-mainnet'] - 1);
+  t.ok(answered.length < calls.length && reached === MAINNET_LATEST,
+    'the node refused the longer calls, and answered calls of at most 10,000 blocks over every block from the first to the latest',
+    { pages: pages.length, calls: calls.length, refused: calls.length - answered.length, reached });
 });
 
 /*
@@ -504,6 +588,54 @@ t.test('a walk over finer ranges KV holds stays at their level', async t => {
   for (const [ walked, which ] of [ [ cold, 'first' ], [ warm, 'second' ] ] as const) {
     t.equal(new Set(refused(walked.asked)).size, refused(walked.asked).length, `the ${which} walk asks for no refused range twice`);
   }
+});
+
+/*
+ * Mainnet's USDC market logs 60 actions a block in the 100 blocks of one
+ * range of level 4, which only the first of a range's two reads matches, as
+ * when the account supplies collateral to another. The pages ask for the
+ * WETH market, which shares the stream, so they read on through those blocks
+ * to a WETH item below them, after one above. A range of ten blocks there
+ * holds 600 logs in that read, an answer longer than the 256 KiB the reader
+ * takes, and is refused, while a range of one block holds 60, too few to keep
+ * the stream at its level: after every ten of them, the stream goes back up
+ * to the next range of ten blocks, which is refused again. Nothing is loaded
+ * ahead past such a range until it is taken, so a range of ten blocks is
+ * asked for at most twice on a page: once loaded ahead beside the first of
+ * them, which the node refuses, and once when the stream goes back up to it.
+ * When the ranges past it were loaded ahead, each refusal dropped them, and
+ * a page asked for one up to eight times.
+ */
+t.test('a stream that goes back up to a range the node refuses loads nothing past it until it is taken', async t => {
+  const WETH_MARKET = '0xa17581a9e3356d9a858b789d68b4d866e593ae94';
+  // a range end of level 4, about half a million blocks below the latest
+  const end = FIRST['ethereum-mainnet'] + 7_168_400;
+  const weth: Item[] = [ end + 5_000, end - 5_000 ].map(block => ({ network: 'ethereum-mainnet' as const, block, logs: [ { market: WETH_MARKET } ] }));
+  const items: Item[] = [
+    ...weth,
+    ...Array.from({ length: 100 * 60 }, (_, index) => ({
+      network: 'ethereum-mainnet' as const, block: end - Math.floor(index / 60), n: index % 60, logs: [ { account: 'first' as const } ],
+    })),
+  ];
+  const { pages, asked } = await walk(t, 'climbs', { latest: { 'ethereum-mainnet': MAINNET_LATEST }, items }, `limit=15&markets[]=1_${WETH_MARKET}`);
+
+  t.ok(pages.every(page => page.status === 200), 'every page is answered', { statuses: pages.map(page => page.status) });
+  t.same(pages.flatMap(page => page.items), weth.map(hashOf), 'the pages answer the two WETH items once each, newest first');
+  t.equal(pages[pages.length - 1]!.done, true, 'and the last is done');
+  // how often each page asked for each range of more than one block that reaches into the 100 blocks, all of which the node refuses
+  const asks = new Map<string, { page: number, range: string, blocks: number, times: number }>();
+  for (const [ page, calls ] of asked) {
+    for (const { network, method, fromBlock, toBlock } of calls) {
+      if (network === 'ethereum-mainnet' && method === 'eth_getLogs' && fromBlock! < toBlock! && fromBlock! <= end && toBlock! > end - 100) {
+        const range = `${fromBlock}-${toBlock}`;
+        const ask = asks.get(`${page}:${range}`) ?? { page, range, blocks: toBlock! - fromBlock! + 1, times: 0 };
+        asks.set(`${page}:${range}`, { ...ask, times: ask.times + 1 });
+      }
+    }
+  }
+  t.ok([ ...asks.values() ].some(ask => ask.blocks === 10), 'the node refuses the ranges of ten blocks there');
+  t.same([ ...asks.values() ].filter(ask => ask.times > (ask.blocks === 10 ? 2 : 1)), [],
+    'and a page asks for each at most twice, and for each longer range it refuses once');
 });
 
 /*

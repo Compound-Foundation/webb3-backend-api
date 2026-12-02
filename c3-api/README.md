@@ -223,17 +223,23 @@ markets that share a rewards contract are read together. A range costs at
 most one KV read, two calls to the proxy and one KV write, and no more than
 256 KiB of each answer is read, about 390 logs. A range the proxy answers
 with `response too large`, because it holds more of the account's logs than
-a provider answers at once, or whose answer is longer than that, is read
-again as ten ranges a tenth its size, and each of those that is refused too,
-or whose answer is longer than 256 KiB, as ten again, down to ranges of at
-most 2,000 blocks; one of those refused too, or still longer than 256 KiB,
-fails the page with `503` every time. Each is a range of its own: cached,
+a provider answers at once or spans more blocks than the provider reads at
+once, or whose answer is longer than 256 KiB, is read again as ten ranges a
+tenth its size, and each of those that is refused too, or whose answer is
+longer than 256 KiB, as ten again, down to ranges of one block (two on
+Polygon); one of those refused too, or still longer than 256 KiB, fails the
+page with `503` every time. Each is a range of its own: cached,
 counted against the budget, and kept in the cursor, so a page can stop among
 them and the next goes on there. A stream that takes a finer range of 80
 logs or more lines up its later ranges at that level, until it takes one
 with fewer; a range already started or lined up, and a page's first range,
 keep their own level, so the coarser range just past a refused one can still
-be asked for once and refused. A range holds at most about 1.6 MB while it
+be asked for and refused. Nothing is lined up past a coarser range a stream
+goes back up to until it is taken, so its refusal drops no range loaded
+ahead; the refusal of any other range drops those loaded ahead past it,
+whose blocks the stream reads again once it reaches them, as the same ranges
+or, past dense finer ones, at the finer level, so a range can be asked for
+more than once on a page. A range holds at most about 1.6 MB while it
 loads, and a page loads at most ten ranges ahead across its streams, besides
 the one each of them reads next, so a very active account's pages take less
 than 128 MB of a Node heap, the memory a Worker's isolate has
@@ -710,10 +716,12 @@ NOTE that the node endpoint for the network _must_ support all of the
 `lib/computations/evm`. For example, `lib/computations/evm/eth-call.ts`
 requires `eth_call` support; `lib/computations/evm/eth-get-logs.ts`
 requires `eth_getLogs` support, with block ranges of any size; a range
-whose logs do not fit a single answer, which the node provider proxy
-answers with `response too large` when a provider refuses it so, is read
-again in finer ranges by the transaction history, and fails the other routes
-that read logs; and so on.
+whose logs do not fit a single answer, or that spans more blocks than the
+provider reads at once, which the node provider proxy answers with
+`response too large` when it knows the provider's refusal
+(`isRefusalForSize` in `node-provider-proxy/src/handler.ts`), is read again
+in finer ranges by the transaction history, and fails the other routes that
+read logs; and so on.
 
 1. Adding a network description
 
