@@ -510,6 +510,7 @@ const rawTransactionHistoryItems = implement({
               network,
               actions: [action],
               blockNumber: parseInt(log.blockNumber, 16),
+              blockHash: log.blockHash,
             });
           }
           prevHash = curHash;
