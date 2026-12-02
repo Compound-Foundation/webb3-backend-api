@@ -901,7 +901,9 @@ answers `409`, and the client
 restarts pagination without a cursor. A reorg that breaks one of a page's
 reads, as an item's block that no longer holds its transaction, fails the
 page instead, with `500` or `503`; asked again, it answers `409`, or,
-without a cursor, the chain as it is now. `markets[]` is checked first as far as
+without a cursor, the chain as it is now. A page whose node has no block at
+the head its pagination started from, a first page too, fails with `503`,
+worth asking again. `markets[]` is checked first as far as
 it can be without the registry, so a testnet market is refused as above,
 cursor or not. The cursor is then judged before the filter's markets are
 resolved against the active version: a version that no longer serves the

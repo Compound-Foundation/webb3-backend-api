@@ -90,8 +90,13 @@ function onlyMigratorActions(actions: RawTransactionHistoryAction[]) {
 const { implement, pipe1, pipe, value, join } = Compute.Functor<EnrichTransactionHistoryItem>({});
 
 const enrichTransactionHistoryItem = implement({
-  // 7: keyed by what history reads, so a change to a feed or an exception keeps the items
-  version: 7,
+  /*
+   * 7: keyed by what history reads, so a change to a feed or an exception
+   * keeps the items; 8: an item is kept only once it settles, and none kept
+   * before is read, since one could be in a block near the head that a reorg
+   * has since replaced, at the same height, with a block of another time
+   */
+  version: 8,
   // every item but one too near the head, which is enriched anew on every page that answers it, until it settles; it is no part of the key
   index: Index.Make<EnrichTransactionHistoryItem['expects']>({
     covers:   ()      => true,
@@ -104,7 +109,7 @@ const enrichTransactionHistoryItem = implement({
       accountAddress,
       // the enriched item carries what the version says about the markets of its network that history reads
       registry: catalog.historyKeyFor(network),
-      // without the block's hash, which the enriched item does not carry, so an item keeps the key it had before items named it
+      // without the block's hash, which the enriched item does not carry, so a settled item has one key whether its raw item names the hash or comes from a range kept before items named it
       itemHash: await sha256(Key.toKey('', item)),
     });
   },
