@@ -890,8 +890,10 @@ answered whole then and now answers only in finer ranges goes on in the finer
 range that holds the item it stopped at, which it names by its block; one
 kept before cursors named that block, whose item could be in any of the finer
 ranges, is ended then, once. So is a cursor whose item a reorg near the head
-has dropped from its range, or moved into a block of another hash, since
-which of the range's items the client has can no longer be told. The request
+has dropped from its range, or moved into a block of another hash, and any
+cursor once a reorg has replaced the block its pagination started from, the
+head its first page read, which every page after the first reads again from
+the node: which items the client has can no longer be told. The request
 answers `409`, and the client
 restarts pagination without a cursor. `markets[]` is checked first as far as
 it can be without the registry, so a testnet market is refused as above,
