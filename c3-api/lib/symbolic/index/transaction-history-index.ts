@@ -110,7 +110,8 @@ function confirmationsOf(network: KnownNetwork.Name): number {
  * Whether a range that ends at a block may be cached, in a pagination that
  * started at `head`, the latest block its first page read: only once it ends
  * at least the network's confirmations below that head. The newest range,
- * which ends at the head itself, never is.
+ * which ends at the head itself, never is. So is an item in a block, as the
+ * history enriches it.
  */
 function isSettled(network: KnownNetwork.Name, end: Eth.BlockNumber, head: Eth.BlockNumber): boolean {
   return head - end >= confirmationsOf(network);
