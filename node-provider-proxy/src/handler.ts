@@ -198,6 +198,21 @@ export async function handleRequest(
   }
 
   /*
+   * A request that asks for a single provider (`X-Single-Provider: true`) is
+   * answered by the provider selected above, or not at all: none of its
+   * calls is asked of another provider, whose chain can differ from that
+   * one's near the head, whatever the settings say. A call the provider
+   * fails is answered with its error, and a request it fails whole with
+   * 503; the fallback such a failure activates still takes the next
+   * requests, every call of each. c3-api's transaction history asks so for
+   * the ranges of logs it reads near the head, and for the check of the head
+   * they are bound to.
+   */
+  const singleProvider            = request.headers.get('x-single-provider') === 'true';
+  const retryIndividualFailedRpcs = settings.retryIndividualFailedRpcs && !singleProvider;
+  const retryWithActiveFallback   = settings.retryWithActiveFallback   && !singleProvider;
+
+  /*
    * Perform the JSON-RPC call against the selected endpoint.
    *
    * If there is only one call to make, unwrap it. This improves the
@@ -322,11 +337,11 @@ export async function handleRequest(
      */
     const answered    = error instanceof PartlyAnswered ? error.answered   : [];
     const failedCalls = error instanceof PartlyAnswered ? error.unanswered : rpcs;
-    if (error instanceof PartlyAnswered && settings.retryIndividualFailedRpcs) {
+    if (error instanceof PartlyAnswered && retryIndividualFailedRpcs) {
       // asked below, with the calls that fail one by one
       responses.push(...answered);
       unanswered = failedCalls;
-    } else if (settings.retryWithActiveFallback) {
+    } else if (retryWithActiveFallback) {
       // retry with fallback on behalf of client
       try {
         responses.push(...answered, ...await performRpcs_reportLatency(failedCalls, fallback));
@@ -369,7 +384,7 @@ export async function handleRequest(
       maskedResponses.push({ ...response, error: { ...jsonRpc.RESPONSE_TOO_LARGE } });
       continue;
     }
-    if (!settings.retryIndividualFailedRpcs) {
+    if (!retryIndividualFailedRpcs) {
       erroredResponses.push(response);
     }
     erroredRpcs.push(rpc);
@@ -381,7 +396,7 @@ export async function handleRequest(
    */
   const retried: jsonRpc.Response[] = [];
   const retrying = [ ...erroredRpcs, ...unanswered ];
-  if (settings.retryIndividualFailedRpcs && retrying.length > 0) {
+  if (retryIndividualFailedRpcs && retrying.length > 0) {
     // TODO: per-app-key configurable settings.
     // const expirationTtl = settings.defaultFallbackExpirationTtlSeconds;
     const fallback = findNewProvider(nodeEndpoint, availableEndpoints);

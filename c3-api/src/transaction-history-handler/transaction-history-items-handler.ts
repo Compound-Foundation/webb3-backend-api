@@ -702,16 +702,18 @@ async function getTransactionHistory(
 
     /*
      * Whether the head a pagination started from is still the chain's block
-     * at its height (Cursor.headHash), asked of the node past every cache. A
-     * reorg at or below the head replaces it, and the client starts over. A
-     * node with no block there fails the page, but on the page that read the
-     * head, seconds before (`readNow`): that node has not caught up with the
-     * one that answered, and the next page asks again.
+     * at its height (Cursor.headHash), asked of the node past every cache,
+     * and of the provider the proxy asks first, as the ranges near the head
+     * are (singleProvider). A reorg at or below the head replaces it, and the
+     * client starts over. A node with no block there fails the page, the
+     * first one too: whether it is behind the node that answered the head or
+     * a reorg left the chain shorter than the head, what the page read there
+     * cannot be told to stand, and the client asks again.
      */
-    async function headStands(network: KnownNetwork.Name, head: Eth.BlockNumber, headHash: string, readNow: boolean): Promise<void> {
+    async function headStands(network: KnownNetwork.Name, head: Eth.BlockNumber, headHash: string): Promise<void> {
       const method = 'eth_getBlockByNumber';
       const [ response ] = await evaluate(pull1({ evmRpc: {
-        frame: { apiHost, nodeHost, nodeKey, network },
+        frame: { apiHost, nodeHost, nodeKey, network, singleProvider: true },
         items: [ { method, params: [ Eth.Hex.fromNumber(head), false ] } ],
       } }));
       if (response?.error !== undefined) {
@@ -719,9 +721,6 @@ async function getTransactionHistory(
       }
       const hash = (response?.result as { hash?: unknown } | null | undefined)?.hash;
       if (typeof hash !== 'string') {
-        if (readNow) {
-          return;
-        }
         throw new jsonRpc.NotServed(`${method}: no block at ${head}, the head of the pagination`);
       }
       if (hash !== headHash) {
@@ -742,7 +741,7 @@ async function getTransactionHistory(
       for (const stream of streamEvents) {
         const cursor = cursors[streamKeyOf(stream)];
         if (cursor !== undefined && cursor.headHash !== null) {
-          checks[stream.network] ??= observed(headStands(stream.network, cursor.head, cursor.headHash, latestBlockPromises[stream.network] !== undefined));
+          checks[stream.network] ??= observed(headStands(stream.network, cursor.head, cursor.headHash));
         }
       }
       await Promise.all(Object.values(checks));
