@@ -228,9 +228,15 @@ latest block its first page read (`CONFIRMATIONS` in
 more than the 64 slots of two epochs, and 4,500 on Base), since a reorg can still
 change it and KV would keep it as it was for good: every page that reads
 such a range asks the proxy for it, even one the page before it loaded
-ahead. Nor does a page cache an item in a block that near the head enriched,
-whose time a reorg can change with its block: every page that answers it
-enriches it anew. A range the proxy answers
+ahead, and asks for it with `X-Single-Provider: true`, so that the proxy
+answers it from the provider it asks first, or fails the page with `503`:
+the proxy asks a call one provider failed of the next, on Ethereum
+QuickNode, whose chain can differ near the head from the one the head check
+below asks. Nor does a page cache an item in a block that near the head
+enriched, whose time a reorg can change with its block: every page that
+answers it enriches it anew. Items are kept enriched under version 8 of
+`enrichTransactionHistoryItem`, and none kept under an older one is read,
+since those were kept however near the head their blocks were. A range the proxy answers
 with `response too large`, because it holds more of the account's logs than
 a provider answers at once or spans more blocks than the provider reads at
 once, or whose answer is longer than 256 KiB, is read again as ten ranges a
@@ -250,12 +256,14 @@ which the cursor tells by the hash it keeps of its item's block, and any
 cursor once a reorg has replaced the head its pagination started from, even
 past the range the cursor stopped in, which it tells by the hash it keeps of
 that head: every page, once it has read, asks the proxy for the head's
-block, past every cache, once for each network the pagination reads, even
-one whose streams it has read to their first blocks, so that it answers
-nothing read across a reorg, before it or while it read. A first page read
-across one answers `409` too, and the client asks for it again; one whose
-proxy has no block at the head yet, seconds after another answered it, is
-answered, and a later page fails with `503` instead. A reorg that breaks
+block, past every cache and of a single provider, as it asks for the ranges
+near the head, once for each network the pagination reads, even one whose
+streams it has read to their first blocks, so that it answers nothing read
+across a reorg, before it or while it read. A first page read across one
+answers `409` too, and the client asks for it again. A page whose proxy has
+no block at the head fails with `503`, the first one too: the proxy can be
+behind the node that answered the head, or a reorg can have left the chain
+shorter than the head, and the client asks again. A reorg that breaks
 one of a page's reads, as an item's block that no longer holds its
 transaction, fails the page before it asks for the heads, with `500` or
 `503`, and asked again it answers `409`, or, without a cursor, the chain as
