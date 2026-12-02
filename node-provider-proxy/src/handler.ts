@@ -178,8 +178,24 @@ export async function handleRequest(
    *    default:
    *      active-fallback: JSON filter the selected endpoint must match
    */
+  /*
+   * A request that asks for a single provider (`X-Single-Provider: true`) is
+   * answered by the network's top-ranked provider, or not at all, whatever
+   * the settings say: it does not follow the active fallback, and none of
+   * its calls is asked of another provider, since another provider's chain
+   * can differ from that one's near the head. A call the provider fails is
+   * answered with its error, and a request it fails whole with 503; the
+   * fallback such a failure activates takes the next requests that do not
+   * ask so. c3-api's transaction history asks so for what it reads at and
+   * near the head, and for the check of the head that binds it, so that all
+   * of it comes from one chain.
+   */
+  const singleProvider            = request.headers.get('x-single-provider') === 'true';
+  const retryIndividualFailedRpcs = settings.retryIndividualFailedRpcs && !singleProvider;
+  const retryWithActiveFallback   = settings.retryWithActiveFallback   && !singleProvider;
+
   const prefix = `provider:${app}:${canonicalName}`;
-  const activeFallback = await kv.get(`${prefix}:active-fallback`);
+  const activeFallback = singleProvider ? null : await kv.get(`${prefix}:active-fallback`);
   // default to the top-ranked endpoint for the target chain network.
   let nodeEndpoint = availableEndpoints[0];
   // if there is a valid active-fallback, treat it as a JSON filter.
@@ -196,21 +212,6 @@ export async function handleRequest(
       }));
     }
   }
-
-  /*
-   * A request that asks for a single provider (`X-Single-Provider: true`) is
-   * answered by the provider selected above, or not at all: none of its
-   * calls is asked of another provider, whose chain can differ from that
-   * one's near the head, whatever the settings say. A call the provider
-   * fails is answered with its error, and a request it fails whole with
-   * 503; the fallback such a failure activates still takes the next
-   * requests, every call of each. c3-api's transaction history asks so for
-   * the ranges of logs it reads near the head, and for the check of the head
-   * they are bound to.
-   */
-  const singleProvider            = request.headers.get('x-single-provider') === 'true';
-  const retryIndividualFailedRpcs = settings.retryIndividualFailedRpcs && !singleProvider;
-  const retryWithActiveFallback   = settings.retryWithActiveFallback   && !singleProvider;
 
   /*
    * Perform the JSON-RPC call against the selected endpoint.
@@ -315,7 +316,8 @@ export async function handleRequest(
      * will set a Retry-After header asking the client to wait some time.
      *
      * A fallback set here does not shorten the wait: a 503 asks for the
-     * same Retry-After, and the client's retry goes to the fallback.
+     * same Retry-After, and the client's retry goes to the fallback, unless
+     * it asks for a single provider, which is the top-ranked one again.
      *
      */
     // TODO: per-app-key configurable settings.
