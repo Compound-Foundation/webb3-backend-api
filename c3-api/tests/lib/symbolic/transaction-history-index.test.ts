@@ -12,6 +12,7 @@ import { BigNumber }  from '../../../lib/bignumber.js';
 import { BigFixnum }  from '../../../lib/bigfixnum.js';
 import {
   TransactionHistoryIndex,
+  finerRangeHolding,
   finestLevelOf,
   firstBlockOf,
   precedingPosition,
@@ -273,6 +274,44 @@ t.test('a refused range is read at the first level below whose range spans fewer
   t.equal(refinedLevel(ranges, { blockNumber: end, level: 4 }), 5, 'a range of 1,000 blocks is read as ranges of 100');
   t.equal(refinedLevel(ranges, { blockNumber: end, level: finestLevelOf('base-mainnet') }), null, 'a range of the finest level, one block, has none below');
   t.equal(refinedLevel(ranges, { blockNumber: stream.firstBlock + 1, level: 0 }), null, 'nor has a stream no longer than its oldest range of the finest level, whose every level spans the same blocks');
+});
+
+/*
+ * A refused range that a resumed cursor stopped in is read again from the
+ * finer range that holds the item the cursor stopped at: of the finer ranges
+ * the range is read as, the one whose blocks hold the item's block. Every
+ * block of the range is in one of them, and a block outside it in none.
+ */
+t.test('the finer range that holds a block of a refused range is the one of its finer ranges whose blocks hold it', async t => {
+  const { stream, context } = streamOf('base-mainnet');
+  const ranges = context(0);
+  const first  = stream.firstBlock;
+  const end    = first + 7 * 10_000_000;
+  for (const [ refused, what ] of [
+    [ { blockNumber: end, level: 0 },                'a range in the middle of the stream' ],
+    [ { blockNumber: end + 4_321_987, level: 0 },    'the newest range, which ends at the latest block' ],
+    [ { blockNumber: end + 400_000, level: 0 },      'the newest range, younger than a range of level 1' ],
+    [ { blockNumber: first + 10_000_000, level: 0 }, 'the oldest range, which holds the first block too' ],
+    [ { blockNumber: end - 3_000, level: 4 },        'a range of 1,000 blocks' ],
+  ] as const) {
+    const finer = refinedLevel(ranges, refused)!;
+    const start = rangeStartOf({ ...context(refused.blockNumber), stride: strideAt('base-mainnet', refused.level) });
+    const fine  = walkFrom('base-mainnet', { blockNumber: refused.blockNumber, level: finer }, position => position.level < finer);
+    t.ok(covers(fine, start, refused.blockNumber), `${what}: its finer ranges cover it`, { start, fine });
+    // the first two and the last two blocks of each finer range
+    const blocks = [ ...new Set(fine.flatMap(({ from, to }) => [ from, from + 1, to - 1, to ]).filter(block => block >= start && block <= refused.blockNumber)) ];
+    t.same(
+      blocks.map(block => finerRangeHolding(ranges, refused, finer, block)),
+      blocks.map(block => ({ blockNumber: fine.find(({ from, to }) => from <= block && block <= to)!.to, level: finer })),
+      `${what}: each block is in the finer range whose blocks hold it`,
+    );
+    t.same([ finerRangeHolding(ranges, refused, finer, start - 1), finerRangeHolding(ranges, refused, finer, refused.blockNumber + 1) ], [ null, null ],
+      `${what}: and a block below it or above it is in none`);
+  }
+  t.same(finerRangeHolding(ranges, { blockNumber: end, level: 0 }, 1, end - 1_234_567), { blockNumber: end - 1_000_000, level: 1 },
+    'a block is in the finer range that ends at the first range end of its level at or after it');
+  t.same(finerRangeHolding(ranges, { blockNumber: first + 10_000_000, level: 0 }, 1, first), { blockNumber: first + 1_000_000, level: 1 },
+    'and the first block is in the oldest finer range, which ends a stride of its level above it');
 });
 
 /*
