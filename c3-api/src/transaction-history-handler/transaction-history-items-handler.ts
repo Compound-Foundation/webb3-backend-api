@@ -793,8 +793,19 @@ async function getTransactionHistory(
               // the range a resumed cursor stopped in: only the items older than the one it stopped at
               const resumed = resumeAt[streamId];
               if (resumed !== undefined && resumed.end === end) {
-                const offset = rawItems.findIndex(item => item.transactionHash === resumed.transactionHash);
-                if (offset !== -1) {
+                if (resumed.transactionHash !== '0x0') {
+                  const offset = rawItems.findIndex(item => item.transactionHash === resumed.transactionHash);
+                  /*
+                   * The item the cursor stopped at is not in its range any
+                   * more: a reorg near the head dropped it since the page
+                   * that handed the cursor out, and which of the range's
+                   * items the client has can no longer be told. Answering
+                   * the range whole would answer some of them again, so the
+                   * client starts over, once.
+                   */
+                  if (offset === -1) {
+                    throw rangesChanged();
+                  }
                   rawItems = rawItems.slice(0, offset);
                 }
                 delete resumeAt[streamId];
