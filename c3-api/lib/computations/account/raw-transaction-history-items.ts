@@ -51,13 +51,15 @@ const {
  * The tokens an event names, as the pinned version describes them.
  *
  * An event carries an address and a raw amount; the symbol and the scale it
- * has to be read at come from the registry. A token the version does not
- * describe — a collateral a market listed, or a reward token it started
- * paying, after the version's import — is read at the decimals it reports
- * itself (erc20Decimals): its scale is what makes a raw amount a number of
- * tokens, and the 18 this used to assume made a 6-decimal token's amounts a
- * trillionth of what they were. Nothing names it until a version describes
- * it, so it is reported with its address and no symbol, rather than dropped.
+ * has to be read at come from the registry, from whichever market of the
+ * network that is not disabled has the token (catalog.ts, tokenAt). A token
+ * none of them has, such as a collateral a market listed, or a reward token
+ * it started paying, after the version's import, is read at the decimals it
+ * reports itself (erc20Decimals): its scale is what makes a raw amount a
+ * number of tokens, and the 18 this used to assume made a 6-decimal token's
+ * amounts a trillionth of what they were. Nothing names it until a version
+ * describes it, so it is reported with its address and no symbol, rather
+ * than dropped.
  */
 
 /*

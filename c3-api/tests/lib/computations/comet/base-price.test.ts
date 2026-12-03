@@ -20,9 +20,10 @@ import '../../../../shim/node-self.js';
 
 /*
  * The price of a market's base asset, on both real evaluators: the working
- * set the routes that read many markets run, and the recursive one the
- * history runs. It is read from the base feed the registry version names,
- * and where that one reverts, from the feed the Comet names at the block.
+ * set every market route runs, the history among them, and the recursive
+ * one, which must answer the same. It is read from the base feed the
+ * registry version names, and where that one reverts, from the feed the
+ * Comet names at the block.
  * The reads below it answer from a table instead of a node.
  *
  * A feed that reverts is logged once a minute per network and feed, in the
@@ -139,8 +140,8 @@ t.test('where the base feed reverts, the price is read through the feed the Come
  * sent shows the difference — a price read is the same call whatever case
  * its address is written in — so the keys a read is computed under do:
  * getPrice is indexed here, which it is not in a route, so each of them is
- * in the cache. The history's recursive evaluator keeps nothing a getPrice
- * computes, and would read it again.
+ * in the cache. The recursive evaluator keeps nothing a getPrice computes,
+ * and would read it again.
  */
 t.test('where the Comet names the very feed that reverts, it is the same read: its error, logged once', onEachEvaluator(async (t, algorithm) => {
   const logged = consoleLines(t, [ 'warn' ]);

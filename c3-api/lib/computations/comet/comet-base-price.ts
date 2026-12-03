@@ -14,13 +14,12 @@ import type { GetPrice, PriceRead } from './get-price.js';
  *
  * The feed is read at the address the call answers, checksummed as the
  * version's feeds are, and never lowercased: the read is made under the same
- * key as basePrice's own, so an evaluator that keeps what it computed (the
- * working set, on the routes that read many markets) does not make it again.
- * The history's recursive evaluator keeps nothing a getPrice computes, and
- * reads it again. It is read at the scale the version states for it, and a
- * feed the version does not describe at eight decimals (decimalsOf). Its
- * revert is not reported here: basePrice reports the version's feed where
- * neither answers.
+ * key as basePrice's own, so the working set, which every market route runs,
+ * the history among them, does not make it again. The recursive evaluator
+ * keeps nothing a getPrice computes, and would read it again. It is read at
+ * the scale the version states for it, and a feed the version does not
+ * describe at eight decimals (decimalsOf). Its revert is not reported here:
+ * basePrice reports the version's feed where neither answers.
  *
  * A Comet always answers baseTokenPriceFeed(). Where one reverts it, the
  * revert is answered as a price that could not be read, so basePrice answers
