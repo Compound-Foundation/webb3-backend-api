@@ -1378,6 +1378,34 @@ t.test('a page whose budget is spent answers what it has, done: false, and the n
 });
 
 /*
+ * The account's first page holds nothing and is not done, as above, and its
+ * cursor holds the positions the account's history was read to. Another
+ * account's history can hold items in the ranges they have passed: sent for
+ * another account, the cursor is refused, where before it went on from them,
+ * past such items. Sent for the account, written as a wallet writes it, in
+ * mixed case, it goes on.
+ */
+t.test('a cursor sent for another account is refused, and goes on for its own, in whatever case', async t => {
+  const latest = FIRST['base-mainnet'] + (MAX_LOG_RANGES_PER_PAGE + 50) * BASE - 1;
+  const item: Item = { network: 'base-mainnet', block: latest - (MAX_LOG_RANGES_PER_PAGE + 30) * BASE + 5_000_000 };
+  const { pages, env } = await walk(t, 'wallets', { latest: { 'ethereum-mainnet': MAINNET_LATEST, 'base-mainnet': latest }, items: [ item ] }, 'limit=15', { pages: 1 });
+  const [ first ] = pages as [ Page ];
+  t.same([ first.status, first.itemCount, first.done ], [ 200, 0, false ], 'the first page holds no item, and is not done');
+
+  const next = (account: string, page: number) => C3Api.fetch(
+    new Request(`https://api.test.local/account/${account}/transaction_history?limit=15&cursor=${first.cursor}`),
+    { ...env, NODE_PROXY_KEY: `wallets.${page}` },
+  );
+  const other = await next(OTHER, 2);
+  t.same([ other.status, await other.text() ], [ 400, 'Cursor is for another account' ], 'sent for another account, the cursor is refused');
+  const own = await next('0x420f253087044b8BCf028dd89F8fe83Ba6275E84', 3);
+  t.equal(own.status, 200, 'sent for the account, in mixed case, it is answered');
+  const body = await own.json() as { done: boolean, items: Array<{ transaction_hash: string }> };
+  t.same([ body.items.map(answered => answered.transaction_hash), body.done ], [ [ hashOf(item) ], true ],
+    'with the item, read on from where the first page stopped, and done');
+});
+
+/*
  * Mainnet's items, among them two transactions of one block and the items
  * either side of a block that ends a range, and Base's, some of them in the
  * newest ranges and the rest more ranges below than a page's budget. Paged

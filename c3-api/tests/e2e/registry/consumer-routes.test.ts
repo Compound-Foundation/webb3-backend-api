@@ -663,10 +663,11 @@ function noHistory(call: Call): object {
 }
 
 /*
- * A cursor's id is the digest of what it holds, and names no account: the
- * same page asked twice, or the first pages of two accounts without history
- * at one block, keep one cursor. KV takes one write a second to a key, and
- * the write it refuses with 429 is of the cursor it took a moment before.
+ * A cursor's id is the digest of what it holds, the account among it: the
+ * same page asked thrice, the account named in mixed case and in lowercase,
+ * keeps one cursor, and another account's first page at that block one of
+ * its own. KV takes one write a second to a key, and the write it refuses
+ * with 429 is of the cursor it took a moment before.
  */
 t.test('a page whose cursor KV has just kept is answered, though KV refuses to write it again', async t => {
   const registry = await activeRegistryDatabase();
@@ -688,13 +689,14 @@ t.test('a page whose cursor KV has just kept is answered, though KV refuses to w
   const account = '0x420f253087044b8BCf028dd89F8fe83Ba6275E84';
   const another = '0x2000000000000000000000000000000000000002';
   const cursors: string[] = [];
-  for (const asking of [ account, account, another ]) {
+  for (const asking of [ account, account, account.toLowerCase(), another ]) {
     const { response } = await answering(noHistory, () => get(env, `/account/${asking}/transaction_history`));
     t.equal(response.status, 200, `a first page of ${asking} is answered`);
     cursors.push((await response.json() as { cursor: string }).cursor);
   }
-  const [ cursor ] = cursors;
-  t.same(cursors, [ cursor, cursor, cursor ], 'with the one cursor every page of them is at');
+  const [ cursor, , , elsewhere ] = cursors;
+  t.same(cursors.slice(0, 3), [ cursor, cursor, cursor ], 'with the one cursor every page of the account is at, in either case');
+  t.not(elsewhere, cursor, 'and another account\'s first page with one of its own');
   t.ok(await kv.get(cursor!), 'which KV keeps');
   t.same(warnings, [ 1, 2 ].map(() => `history cursor written twice in a second: KV PUT failed: 429 Too Many Requests: ${cursor}`),
     'and the log says each time KV refused to write it again');

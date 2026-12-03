@@ -946,6 +946,9 @@ restarts pagination without a cursor, as above:
 
 A value of any other form is not a cursor, and is a `400` with the text
 `Cursor is invalid`.
+A cursor is for the account it was handed out for, whatever the case of the
+address: sent for another account, whose history its positions say nothing
+of, it is a `400` with the text `Cursor is for another account`.
 
 A page reads a bounded number of ranges of blocks and enriches a bounded
 number of items, so it can hold fewer items than `limit`, or none, while
