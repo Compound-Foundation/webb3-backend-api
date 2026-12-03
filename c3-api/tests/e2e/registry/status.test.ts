@@ -6,8 +6,8 @@ import type { Env } from '../../../entrypoint.js';
 import type { Address } from '../../../lib/model/comet-registry.js';
 import { POINTER_KEY, activeSnapshot, cacheDepsOf } from '../../../src/registry/cache.js';
 import { CHECK_KEY, checkChain } from '../../../src/registry/drift.js';
-import { FAILURE_KEY } from '../../../src/registry/notifications.js';
-import { activateVersion } from '../../../src/registry/repository.js';
+import { activateVersion, activationStatements } from '../../../src/registry/repository.js';
+import { registryStatus } from '../../../src/registry/status.js';
 
 import { FakeChain, fakeChain } from '../../util/fake-chain.js';
 import { quietLog } from '../../util/quiet-log.js';
@@ -31,7 +31,7 @@ const auth     = { 'Authorization': `Bearer ${ADMIN_TOKEN}` };
 type Status = {
   environment: string,
   configuration: { invalid: string[] },
-  active: { versionId: string, checksum: string, activatedBy: string | null, approvedBy: string | null } | null,
+  active: { versionId: string, checksum: string, activatedAt: string | null, activatedBy: string | null, approvedBy: string | null } | null,
   cache: { snapshotCached: boolean, pointerAgeSeconds: number | null },
   sync: {
     lastRun: { id: string, status: string, failedCount: number, lastError: string | null } | null,
@@ -52,7 +52,7 @@ type Status = {
     drifts:     Array<Record<string, unknown>>,
     unreadable: Array<{ chainId: number, network: string, error: string }>,
   } | null,
-  notifications: { webhook: string, failure: Record<string, unknown> | null },
+  notifications: { webhook: string },
   alerts: string[],
 };
 
@@ -129,7 +129,7 @@ t.test('a healthy registry raises nothing', async t => {
   t.equal(healthy.sync.lastRun?.status, 'completed');
   t.same(healthy.alerts, [], 'so there is nothing to alert on');
   t.same(healthy.configuration, { invalid: [] }, 'every registry setting is one the registry takes');
-  t.same(healthy.notifications, { webhook: 'off', failure: null }, 'and no webhook is set, so nothing is announced');
+  t.same(healthy.notifications, { webhook: 'off' }, 'and no webhook is set, so nothing is announced');
   t.equal(healthy.environment, 'local');
 });
 
@@ -283,6 +283,11 @@ t.test('a version waiting to be switched on is raised until somebody approves it
      VALUES (?1, ?2, ?3, ?4, 'bob', 'read it', ?5, ?6)`
   ).bind(randomUUID(), newer, checksum, active, new Date(yesterday).toISOString(), new Date(yesterday + 3_600_000).toISOString()).run();
   t.same((await status()).alerts, [ 'candidate-awaiting-activation', 'candidate-awaiting-approval' ], 'an approval past its expiry is none');
+  // a status that took its instant inside that hour, as one whose reads reached the database after the expiry
+  const env  = await server.getWorker<Env>().getEnv();
+  const late = await registryStatus(env, { ...cacheDepsOf(env, quietLog), now: () => new Date(yesterday + 1_800_000) });
+  t.same([ late.alerts.includes('candidate-awaiting-approval'), late.candidates.validated[0]?.approval ], [ true, null ],
+    'nor to a status whose instant was before the expiry: the database\'s clock judges it as well');
 
   const approval = await approveSeeded(db, newer, 'bob');
   const approved = await status();
@@ -305,6 +310,85 @@ t.test('a version waiting to be switched on is raised until somebody approves it
     'and the status names who approved the move');
   await activateVersion(db, { versionId: hotfix, action: 'rollback', actor: 'test-admin', reason: 'go back' });
   t.equal((await status()).active?.approvedBy, null, 'while a rollback, which nobody approves, names nobody');
+});
+
+/*
+ * The status names the move that switched the version on: the last one the
+ * database wrote onto it. Workers' clocks need not agree, so that move can
+ * carry an earlier instant than one written before it, as the second
+ * activation of the second version does here.
+ */
+t.test('the version on is named with the move written last onto it, whatever instants the moves carry', async t => {
+  const db = await freshDatabase();
+  const versions: string[] = [];
+  for (const attempt of [ 1, 2, 3 ]) {
+    const { versionId } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt });
+    await validateSeeded(db, versionId);
+    versions.push(versionId);
+  }
+  const [ first, second, third ] = versions as [ string, string, string ];
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const written = async (versionId: string, at: string, approver: string, actor: string) => {
+    const approval = await approveSeeded(db, versionId, approver);
+    await db.batch(activationStatements(db, { activationId: randomUUID(), versionId, action: 'activate', actor, reason: 'test', at, approvalId: approval.id }));
+  };
+  await written(first, ago(30), 'bob', 'alice');
+  await written(second, ago(10), 'bob', 'alice');
+  await written(third, ago(5), 'bob', 'alice');
+  const last = ago(20);
+  await written(second, last, 'carol', 'dave');
+
+  const { active } = await status();
+  t.same(
+    [ active?.versionId, active?.activatedAt, active?.activatedBy, active?.approvedBy ],
+    [ second, last, 'dave', 'carol' ],
+    'the move named is the one written last, with who made and approved it',
+  );
+});
+
+/*
+ * Before any version has been switched on, every validated version waits to
+ * be switched on: the first bring-up's version is listed, and raised until
+ * somebody approves it.
+ */
+t.test('before any activation, a validated version waits to be switched on', async t => {
+  const db = await freshDatabase();
+  const { versionId: first } = await seedCandidate(db, snapshot, { versionId: randomUUID() });
+  await validateSeeded(db, first);
+
+  const waiting = await status();
+  t.same(waiting.candidates.validated.map(({ versionId }) => versionId), [ first ], 'it is listed');
+  t.ok(waiting.alerts.includes('candidate-awaiting-activation'), 'as waiting to be switched on');
+  t.ok(waiting.alerts.includes('candidate-awaiting-approval'), 'and to be approved, nobody having approved it');
+
+  const approval = await approveSeeded(db, first, 'bob');
+  const approved = await status();
+  t.same(approved.candidates.validated[0]?.approval, { id: approval.id, actor: 'bob', expiresAt: approval.expiresAt },
+    'until somebody approves it, whose approval is named');
+  t.same([ approved.alerts.includes('candidate-awaiting-activation'), approved.alerts.includes('candidate-awaiting-approval') ], [ true, false ],
+    'and it still waits to be switched on, no longer for an approval');
+});
+
+/*
+ * A version waits to be switched on when it is newer than every version ever
+ * switched on, in the order the version listing uses: by creation, then
+ * attempt, then id. A later attempt created at the same instant as the one
+ * on is newer, so it is listed and raised like any other.
+ */
+t.test('a later attempt created at the instant of the one on waits to be switched on', async t => {
+  const db = await freshDatabase();
+  const at = new Date().toISOString();
+  const { versionId: active } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 1, createdAt: at });
+  await activateSeeded(db, active);
+  await db.prepare(`UPDATE registry_state SET last_upstream_checked_at = ?1 WHERE singleton_id = 1`)
+    .bind(new Date().toISOString()).run();
+  t.equal((await server.fetch('/registry/v1/active')).status, 200);
+
+  const { versionId: later } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 2, createdAt: at });
+  await validateSeeded(db, later);
+  const waiting = await status();
+  t.same(waiting.candidates.validated.map(({ versionId }) => versionId), [ later ], 'it is listed');
+  t.same(waiting.alerts, [ 'candidate-awaiting-activation', 'candidate-awaiting-approval' ], 'and raised, nobody having approved it');
 });
 
 t.test('a version skipped for a newer one is not raised again when the version before both is switched on again', async t => {
@@ -761,10 +845,10 @@ t.test('a setting the environment does not take is raised at once, by name', asy
 /*
  * The webhook a move or an approval is announced to is a secret, and a
  * secret set to something no message can go to is raised as any setting is.
- * A message given up is raised while the webhook is on, until a later one is
- * sent: a channel that has stopped hearing of changes says nothing by itself.
+ * The status says whether one is set, never where; a message given up is the
+ * log's to say.
  */
-t.test('the webhook is raised when it is set wrong, and when a message to it was given up', async t => {
+t.test('the webhook is named by whether it is set, and raised when it is set wrong', async t => {
   const db = await freshDatabase();
   const { versionId } = await seedCandidate(db, snapshot);
   await activateSeeded(db, versionId);
@@ -776,30 +860,19 @@ t.test('the webhook is raised when it is set wrong, and when a message to it was
   const invalid = await status();
   t.same(invalid.alerts, [ 'configuration-invalid' ], 'a webhook that is no https URL is a setting the registry does not take');
   t.same(invalid.configuration.invalid, [ 'COMET_REGISTRY_WEBHOOK_URL' ], 'named by its secret');
-  t.same(invalid.notifications, { webhook: 'invalid', failure: null }, 'to which nothing is announced');
+  t.same(invalid.notifications, { webhook: 'invalid' }, 'to which nothing is announced');
   t.notOk(JSON.stringify(invalid).includes('status-secret'), 'and whose value the status never repeats');
 
   await withSecrets({ COMET_REGISTRY_WEBHOOK_URL: 'https://hooks.example.test/services/T0/B0/status-secret' });
-  const { kv_registry } = await server.getWorker<Env>().getEnv();
-  const failure = {
-    at:           new Date().toISOString(),
-    activationId: randomUUID(),
-    kind:         'activate',
-    versionId,
-    status:       410,
-    reason:       'the webhook answered 410',
-  };
-  await kv_registry.put(FAILURE_KEY, JSON.stringify(failure));
-  const failing = await status();
-  t.same(failing.alerts, [ 'notification-failing' ], 'a message given up while a webhook is set is raised');
-  t.same(failing.notifications, { webhook: 'on', failure: { ...failure, approvalId: null } },
-    'naming the move, and what the webhook answered, and no approval');
-  t.notOk(JSON.stringify(failing).includes('status-secret'), 'never the webhook');
+  const on = await status();
+  t.same(on.alerts, [], 'an https webhook raises nothing');
+  t.same(on.notifications, { webhook: 'on' }, 'and is on');
+  t.notOk(JSON.stringify(on).includes('status-secret'), 'never named');
 
   await withSecrets({});
   const off = await status();
   t.same(off.alerts, [], 'with no webhook set nothing is meant to be announced, and nothing is raised');
-  t.same(off.notifications, { webhook: 'off', failure: null }, 'nor is a record left from before reported');
+  t.same(off.notifications, { webhook: 'off' }, 'and it is off');
 });
 
 t.test('the status is behind the admin token', async t => {

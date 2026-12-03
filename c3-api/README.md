@@ -56,7 +56,12 @@ the hashes of two admin tokens of your own into `.dev.vars`, as entries of
 approves the version and the other switches it on — before starting the
 worker ([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and follow
 [Bringing an environment up for the first time](./REGISTRY_RUNBOOK.md#bringing-an-environment-up-for-the-first-time)
-with `API=http://localhost:8787`.
+from the root of the checkout, with your first token in `TOKEN`, and your
+second in it for step 5, the scripts its requests check the routing with
+built,
+`(cd c3-api && npx tsc -p tsconfig.scripts.json)`, and
+`export API=http://localhost:8787 NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`:
+`NO_PROXY` and `no_proxy` keep the token off any proxy set for plain http.
 
 Then hit an endpoint:
 
@@ -82,8 +87,10 @@ Migrations are numbered in the order they are applied, not by feature:
 `0001` is the Comet registry schema, `0002` marks the markets nobody has
 reviewed yet, `0003` adds how the frontend lists a market — its slug and
 whether it is institutional — `0004` drops the columns and indexes nothing
-uses, and `0011` adds the approvals an activation needs. `0005` to `0010`
-are left to work merged later, which an environment applies after `0011`:
+uses, `0011` adds the approvals an activation needs, and `0012` takes
+approvals and moves in the order the database recorded them, and an
+approval's expiry by the database's clock as well. `0005` to `0010` are left
+to work merged later, which an environment applies after `0012`:
 `wrangler d1 migrations apply` applies every file not applied yet, by name.
 
 Apply migrations to the local Miniflare database under `.wrangler/state`:
@@ -101,17 +108,26 @@ npm run d1:migrate:stage
 npm run d1:migrate:production
 ```
 
-The Comet registry also binds `kv_registry` for its snapshot cache, its last
-check of the chain and the last announcement it gave up, two rate limiters
-for its administrative routes, and an hourly Cron trigger for its resumable
-sync.
+The Comet registry also binds `kv_registry` for its snapshot cache and its
+last check of the chain, two rate limiters for its administrative routes,
+and an hourly Cron trigger for its resumable sync.
 `REGISTRY_ADMIN_AUTH_RATE_LIMITER` counts every request under
-`/registry/v1/admin/` before its token is checked, 60 a minute for each
+`/registry/v1/admin/` that comes over `https`, or over `http` to a worker
+run on your own machine, before its token is checked, 60 a minute for each
 client address (`CF-Connecting-IP`; an IPv6 client by its /64), so wrong
 tokens and unknown paths are paid for too; `REGISTRY_ADMIN_RATE_LIMITER`
 counts every authenticated one on a route its token's role reaches, reads as
 well as commands, 30 a minute for each admin token and route family. Every
-environment gives each its own namespace id. One invocation imports
+environment gives each its own namespace id. Both are Workers Rate Limiting
+bindings, and count approximately: each Cloudflare location counts on its
+own, and, in the words of Cloudflare's
+[Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+page (last updated Nov 12, 2026), "Counts are eventually consistent: each
+check uses a local count, and updates reach other running instances in the
+background." A fast burst therefore gets past a budget before the refusals
+start ([API.md](./API.md#registry-v1)). A strict count would take a Durable
+Object in front of every administrative request, which tokens of 32 random
+bytes do not need. One invocation imports
 `COMET_SYNC_MARKETS_PER_INVOCATION` markets and leaves the rest to the next
 one, resuming from the checkpoints in `APP_DB`; upstream is checked for a new
 commit once per `COMET_UPSTREAM_CHECK_INTERVAL_S`. The chain is read again for
@@ -146,16 +162,24 @@ never used: the import refuses to start over one of its own, a read takes
 the default in its place, and `GET /registry/v1/admin/status` names it under
 the alert `configuration-invalid`, as it does a `COMET_SOURCE_REPOSITORY` or
 `COMET_SOURCE_REF` that names no source, and a `COMET_REGISTRY_WEBHOOK_URL`
-that is not an `https` URL, to which nothing is announced. That one is a
-secret, corrected with `npx wrangler secret put` rather than a deploy.
+that is not an `https` URL, or carries a username or a password, to which
+nothing is announced. That one is a
+secret: correct it by putting it again, as step 3 of
+[Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes) does, rather
+than by a deploy.
 
 The secrets, and every other value an environment sets outside
 `wrangler.toml` — the registry's among them, such as
-`COMET_REGISTRY_ADMIN_TOKENS` and `COMET_REGISTRY_WEBHOOK_URL` — are listed in
+`COMET_GITHUB_TOKEN` and `COMET_REGISTRY_WEBHOOK_URL` — are listed in
 [./.dev.vars.example](./.dev.vars.example). Copy it to
-`.dev.vars` for local runs; deployed environments set them with
-`npx wrangler secret put <NAME> --env <environment>`, never in
-`wrangler.toml`. Stage and production set `COMET_GITHUB_TOKEN`: without a
+`.dev.vars` for local runs. Deployed environments set them, never in
+`wrangler.toml`, from `c3-api`, with the account check of
+[Before you start](./REGISTRY_RUNBOOK.md#before-you-start) first:
+`npx tsc -p tsconfig.scripts.json && ENVIRONMENT=<environment> node dist/scripts/environment-address.js > /dev/null && npx wrangler kv key list --binding kv_mainnet --env <environment> --remote --prefix account-check > /dev/null && npx wrangler secret put <NAME> --env <environment>`.
+The admin token list, `COMET_REGISTRY_ADMIN_TOKENS`, goes in
+only as step 4 of [The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)
+puts it, after its check. Every deployed environment sets
+`COMET_GITHUB_TOKEN`: without a
 token GitHub allows 60 API requests an hour per address, and a Worker shares
 its address with every other Worker that leaves Cloudflare through it.
 
@@ -336,7 +360,10 @@ approving and activating a version; see the admin routes in
 [./API.md](./API.md). Each administrative token has a name and a role, and
 an environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
 ([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)); without that
-list, the admin API refuses every request. Every change a token makes is
+list, the admin API refuses every request. It takes requests over `https`
+only, and refuses one sent over plain `http` before reading its token —
+anywhere but at `localhost`, `127.0.0.1` and `[::1]`, where a worker run on
+your own machine is reached over `http`. Every change a token makes is
 recorded under its name, but for a validation, which decides nothing and
 records only its checks; its role — `monitor`, `reader`, `operator` or
 `admin` — bounds the routes it may call. The step-by-step procedure, with
@@ -346,24 +373,26 @@ what to expect at each step and what to do when something else happens, is
 A version is switched on by two people: an admin approves it, and an admin
 of another name activates it while the approval is in force, a day unless
 `COMET_REGISTRY_APPROVAL_TTL_S` says otherwise. The approval names the
-version on that its giver read the changes against, is of the change from
-that version to the approved one, and lets one activation through. A
+version on that its giver read the changes against and the snapshot those
+changes were of, is of the change from that version to that snapshot, and
+lets one activation through. A
 rollback needs nobody's approval, so that undoing a bad version takes one
 person, but it goes back one step only: to the version the one on replaced
 when it was last activated, if that is older. Going further back takes
 another rollback, and each is announced. The code holds these rules for
-every move, and migration `0011` holds them in the database too from an
-environment's first approval on.
+every move, and migrations `0011` and `0012` hold them in the database too
+from an environment's first approval on.
 
-Every activation and rollback that changes what is served is announced,
-once it has committed, to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
+Every activation and rollback that changes what is served is announced
+once its command has answered — one whose command failed is not, even one
+the database made — to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
 Slack incoming webhook for the team's channel: who switched which version
 on, in place of which, who approved it, which networks and markets that
 added, removed or changed, and last, why ([API.md](./API.md#registry-v1)).
-So is every approval, as it is given. The message is best
+So is every approval, once it is given. The message is best
 effort, sent once and given up after 5 seconds, and fails no command; the
-audit is the record, and the status raises `notification-failing` when a
-message was given up
+audit is the record, and a message given up is logged as
+`registry notification failed`
 ([Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes)).
 
 ## Bringing a registry up from nothing
@@ -392,32 +421,34 @@ Those decisions are checked in as the body of `PUT /versions/{id}/overlays`,
 [`registry/seed/production.json`](./registry/seed/README.md), with each
 market's Comet beside it in `production.comets.json`. The operator checks
 that the candidate holds the seed's markets and sends the file, and nothing
-runs outside the environment but the requests:
+runs outside the environment but the requests, which the runbook sends
+behind a check of the routing, each in the same command:
 
 ```sh
 # 1. import the whole source in one request. The run ends "heldForReview";
 #    note the registryVersionId it answers
-curl -X POST .../registry/v1/admin/sync -H "Authorization: Bearer $TOKEN" \
+curl --disable -X POST .../registry/v1/admin/sync -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{}'
 
 # 2. check that the candidate holds every market of the seed, under the Comet
 #    production.comets.json names for it
-curl .../registry/v1/admin/versions/$VERSION/changes -H "Authorization: Bearer $TOKEN" \
+curl --disable .../registry/v1/admin/versions/$VERSION/changes -H "Authorization: Bearer $TOKEN" \
   | jq -r '.markets.added[] | "\(.scope) \(.market.contracts.comet)"'
 
 # 3. send the seed: every decision, one transaction
-curl -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
+curl --disable -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @registry/seed/production.json
 
-# 4. validate; one admin approves, and another activates. The first
-#    approval and activation expect nothing to be on; later ones name the
-#    version that is
-curl -X POST .../registry/v1/admin/versions/$VERSION/validate ...
-curl -X POST .../registry/v1/admin/versions/$VERSION/approve ... \
+# 4. validate; one admin reads the changes and approves them, by the
+#    snapshot they are of, and another activates. The first approval and
+#    activation expect nothing to be on; later ones name the version that is
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
+curl --disable .../registry/v1/admin/versions/$VERSION/changes ...
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/approve ... \
   -H "Authorization: Bearer $APPROVER_TOKEN" \
-  -d '{"reason": "read its changes", "expectedActiveVersionId": null}'
-curl -X POST .../registry/v1/admin/versions/$VERSION/activate ... \
+  -d '{"reason": "read its changes", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}'
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/activate ... \
   -d '{"reason": "first registry version", "expectedActiveVersionId": null}'
 ```
 
@@ -469,12 +500,12 @@ the new market — and the new network with it, since validation refuses a
 network nobody reviewed that serves a market — and validate:
 
 ```sh
-curl -X POST .../registry/v1/admin/sync ... \
+curl --disable -X POST .../registry/v1/admin/sync ... \
   -d '{"forceNewAttempt": true, "holdForReview": true, "reason": "review the new market"}'
 # a market of a chain no version described yet needs its network reviewed too
-curl -X PUT  .../registry/v1/admin/versions/$VERSION/networks/<chain>/overlay ...
-curl -X PUT  .../registry/v1/admin/versions/$VERSION/markets/<chain>/<key>/overlay ...
-curl -X POST .../registry/v1/admin/versions/$VERSION/validate ...
+curl --disable -X PUT  .../registry/v1/admin/versions/$VERSION/networks/<chain>/overlay ...
+curl --disable -X PUT  .../registry/v1/admin/versions/$VERSION/markets/<chain>/<key>/overlay ...
+curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
 ```
 
 A new attempt at the same commit inherits what was reviewed for the attempts
@@ -516,8 +547,9 @@ Node-side tests build their worker environment with
 throw when used, so code that needs them must be tested through the
 harness, or be handed them: a database from
 [`activeRegistryDatabase`](./tests/util/registry-database.ts), and, for
-the administrative routes, the token and limiters of `adminTestEnv`,
-which let every request through.
+the administrative routes, `adminTestEnv`, whose token list takes
+`ADMIN_TOKEN`, and `APPROVER_TOKEN` for an approval by another name, and
+whose limiters let every request through.
 
 Every test that needs neither a node provider nor the R2 dumps runs with one
 command, which is what CI runs: the registry suites above, and the unit tests
@@ -712,8 +744,9 @@ well-known contracts on that network are described.
 Markets do not belong there any more. Comet deployments, their base,
 collateral and reward tokens, and their price feeds come from the Comet
 registry: add the network to the allowlist in
-`src/registry/source/roots.ts`, import it, review its overlay, and activate
-the version. Nothing about a new market requires a Worker release.
+`src/registry/source/roots.ts`, import it, review its overlay, validate the
+version, have it approved, and activate it. Nothing about a new market
+requires a Worker release.
 
 What a new network still needs here is everything the registry does not
 describe: the governance contracts, a `BridgeReceiver` corollary where
