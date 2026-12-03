@@ -21,6 +21,10 @@ type EthGetLogs = Compute.Spec<{
     network: KnownNetwork.Name,
     addresses: Eth.Address[],
     blockRange: [ Eth.BlockNumber, Eth.BlockNumber ],
+    // the most bytes of the node's answer read: a longer one fails as logs too large (isLogsTooLarge)
+    maxBytes?: number,
+    // asked of the network's top-ranked provider alone, as a range near the head is (rpc.ts)
+    singleProvider?: true,
   },
   returns: Eth.Event.Log[],
 }>;
@@ -29,6 +33,30 @@ type EthGetLogs = Compute.Spec<{
  * implementations -- cached and uncached
  */
 const { implement, pipe1 } = Compute.Functor<EthGetLogs>({});
+
+/*
+ * A range of logs the node refused for its size: the node provider proxy
+ * answers a provider's refusal of a range whose logs do not fit one answer,
+ * about 10,000 of them, or, asked of it first, that spans more blocks than
+ * the provider reads at once, as QuickNode refuses one of more than 10,000
+ * while it stands in for Alchemy, with its own error, RESPONSE_TOO_LARGE
+ * (node-provider-proxy/src/handler.ts), and masks every other error. The
+ * same blocks read in shorter ranges are answered, and that is the reader's
+ * to do: the transaction history reads such a range again in finer ones,
+ * each a range of its own. As any NotServed, a refusal nobody reads again
+ * fails the request with 503. Any other error says nothing of the range.
+ */
+class LogsTooLarge extends jsonRpc.NotServed {
+  constructor(where: string, error: jsonRpc.Error) {
+    super(`${where}: refused for its size: ${jsonRpc.formatError(error)}`, { cause: error });
+    this.name = 'LogsTooLarge';
+  }
+}
+
+// a range of logs refused for its size, by the node or by the reader's own limit on an answer (maxBytes)
+function isLogsTooLarge(error: unknown): error is LogsTooLarge | jsonRpc.BodyTooLarge {
+  return error instanceof LogsTooLarge || jsonRpc.isBodyTooLarge(error);
+}
 
 /*
  * NOTE(jordan): caching of ethGetLogs RPCs is not recommended in
@@ -50,7 +78,7 @@ const ethGetLogs = implement({
    * object, in order to keep keys within size limits while maintaining a
    * relatively-readable uniqueness.
    */
-  async key(name: string, { filter, ...context }) {
+  async key(name: string, { filter, maxBytes, ...context }) {
     return Key.toKey(name, {
       /*
        * NOTE(jordan): Key.toKey(..) will sort and format the topics in
@@ -59,6 +87,7 @@ const ethGetLogs = implement({
        */
       topics: `0x${keccak256(Key.toKey('', filter))}`,
       ...context,
+      ...(maxBytes === undefined ? {} : { maxBytes }),
     });
   },
   compute(
@@ -70,6 +99,8 @@ const ethGetLogs = implement({
       nodeKey,
       network,
       blockRange: [ start, end ],
+      maxBytes,
+      singleProvider,
     }: EthGetLogs['expects'],
     debug: Debug.Logger
   ): Compute.Returns<EthGetLogs> {
@@ -92,21 +123,21 @@ const ethGetLogs = implement({
       }],
     };
     return pipe1([
-      { evmRpc: { frame: { apiHost, nodeHost, nodeKey,network }, items: [ call ] } },
+      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network, ...(maxBytes === undefined ? {} : { maxBytes }), ...(singleProvider === true ? { singleProvider } : {}) }, items: [ call ] } },
       ([{ result, error }]) => {
         if (error) {
+          const where = `ethGetLogs(${addresses} on ${network} from ${start} to ${end})`;
+          if (jsonRpc.isResponseTooLarge(error)) {
+            logsDebug.warn(`${where} refused for its size`, { error });
+            throw new LogsTooLarge(where, error);
+          }
           logsDebug.error(`eth_getLogs`, { error }, debugPayload);
-          throw notServed(
-            `ethGetLogs(${debugPayload.addresses}`
-            + ` on ${debugPayload.network}`
-            + ` from ${debugPayload.blockRange.join(' to ')})`,
-            error,
-          );
+          throw notServed(where, error);
         }
         return result as EthGetLogs['returns'];
-      }
+      },
     ]);
   },
 });
 
-export { EthGetLogs, ethGetLogs };
+export { EthGetLogs, LogsTooLarge, ethGetLogs, isLogsTooLarge };
