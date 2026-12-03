@@ -5,10 +5,10 @@ import { randomUUID } from 'node:crypto';
 import type { Address, PriceFeedV1 } from '../../../lib/model/comet-registry.js';
 import { replaceMarketOverlay, validateStoredVersion } from '../../../src/registry/admin.js';
 import { overlayOfMarket } from '../../../src/registry/overlay.js';
-import { activateVersion, activationStatements, readSnapshot, snapshotChecksum } from '../../../src/registry/repository.js';
+import { activateVersion, activationStatements, approveVersion, readSnapshot, readVersionDecisions, snapshotChecksum } from '../../../src/registry/repository.js';
 
-import { interleaved } from '../../util/interleave.js';
-import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
+import { answered, interleaved } from '../../util/interleave.js';
+import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
 import { registryHarness } from '../../util/registry-harness.js';
 
 /*
@@ -197,7 +197,8 @@ t.test('a change decided against an overlay that has since changed is refused', 
  * approval, which one, and which version a rollback restores. Another move
  * landing between that reading and the write would leave a decision about
  * one change written as another, so the write is made only while the version
- * read is still on, and the move is otherwise refused, recording nothing.
+ * read is still on and no other move has been written since, and the move is
+ * otherwise refused, recording nothing.
  *
  * Until an environment has an approval, only the code holds the rule, so the
  * race is run on a database without one as well: its moves are made as the
@@ -296,8 +297,8 @@ t.test('a rollback landing between an activation\'s check and its write refuses 
  * Two admins switching one approved version on at once: the one written
  * first uses the approval. The other finds the version on, which is where a
  * request made a moment later would find it: the idempotent no-op. Had the
- * version gone off again in between, the approval would be used up, and the
- * later activation is refused for it, by the database.
+ * version gone off again in between, the moves written since the later one
+ * read the pointer would refuse it, as the next test shows.
  */
 t.test('of two activations of one approved version at once, one uses the approval, and the other changes nothing', async t => {
   const { db, versions: [ first, second ] } = await freshVersions();
@@ -316,7 +317,12 @@ t.test('of two activations of one approved version at once, one uses the approva
   );
 });
 
-t.test('an approval used up between an activation\'s check and its write refuses the activation', async t => {
+/*
+ * Moves landing between an activation's check and its write refuse it even
+ * when they bring the pointer back to the version it read: what it decided,
+ * here the approval it picked, may no longer hold.
+ */
+t.test('moves that bring the pointer back between an activation\'s check and its write refuse the activation', async t => {
   const { db, versions: [ first, second ] } = await freshVersions();
   await switchTo(db, first!, true);
   await approveSeeded(db, second!, 'bob');
@@ -328,8 +334,11 @@ t.test('an approval used up between an activation\'s check and its write refuses
   });
   await t.rejects(
     activateVersion(racing, { versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on' }),
-    { code: 'APPROVAL_REQUIRED', message: /was used up while it was decided/ },
-    'the activation is refused for the approval it was to use',
+    {
+      code:    'CANDIDATE_STATE_CONFLICT',
+      message: `other moves were written while this activate was decided, and ${first} is on again; read the status and ask again`,
+    },
+    'the activation decided before them is refused',
   );
   t.equal(await activeOf(db), first, 'nothing moved');
   t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_activations WHERE actor = 'alice'`).first<number>('n'), 0,
@@ -341,8 +350,7 @@ t.test('an approval used up between an activation\'s check and its write refuses
  * activated. Moves landing between its check and its write can switch the
  * version on off and on again, in place of another: the pointer is back
  * where the rollback read it, but the version the rollback was to restore
- * is no longer one step back. The database refuses it then, and the refusal
- * says what a rollback restores now.
+ * is no longer one step back. The rollback is refused, to be decided again.
  */
 t.test('a version switched on again between a rollback\'s check and its write refuses the rollback to what it replaced before', async t => {
   const { db, versions: [ first, second, third ] } = await freshVersions();
@@ -359,13 +367,253 @@ t.test('a version switched on again between a rollback\'s check and its write re
   await t.rejects(
     activateVersion(racing, { versionId: second!, action: 'rollback', actor: 'alice', reason: 'go back' }),
     {
-      code:    'ROLLBACK_TARGET_INVALID',
-      message: `the version on was switched on again while this rollback was decided, and a rollback goes back one step, from ${third} to ${first}, `
-        + `the version it replaced when it was last activated; to switch ${second} on, activate it once an admin of another name has approved it`,
+      code:    'CANDIDATE_STATE_CONFLICT',
+      message: `other moves were written while this rollback was decided, and ${third} is on again; read the status and ask again`,
     },
     'the rollback decided against the third version\'s activation before is refused',
   );
   t.equal(await activeOf(db), third, 'the third stays on');
   t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_activations WHERE actor = 'alice'`).first<number>('n'), 0,
     'and nothing of the rollback is recorded');
+  await t.rejects(
+    activateVersion(db, { versionId: second!, action: 'rollback', actor: 'alice', reason: 'go back' }),
+    {
+      code:    'ROLLBACK_TARGET_INVALID',
+      message: `a rollback goes back one step, from ${third} to ${first}, the version it replaced when it was last activated; `
+        + `to switch ${second} on, activate it once an admin of another name has approved it`,
+    },
+    'asked again, it is decided against what is on now, and says what a rollback restores',
+  );
+});
+
+/*
+ * An activation takes its instant before it picks its approval and writes.
+ * An approval of the same version given between the two carries a later
+ * instant than the activation written after it, and is overtaken by it all
+ * the same: "overtaken" is the order the database wrote them in. After a
+ * rollback, it does not switch the version on again.
+ */
+t.test('an approval given while an activation of its version is decided is overtaken by it', async t => {
+  const { db, versions: [ first, second ] } = await freshVersions();
+  await switchTo(db, first!, true);
+  await approveSeeded(db, second!, 'bob');
+
+  let between: string | undefined;
+  const racing = interleaved(db, /INSERT INTO registry_activations/, async () => {
+    // a moment later than the instant the activation took, so the approval's instant is the later one
+    await new Promise(resolve => setTimeout(resolve, 5));
+    between = (await approveVersion(db, {
+      versionId: second!, actor: 'carol', reason: 'meanwhile', ttlSeconds: 3600, expectedActiveVersionId: first!,
+      expectedSnapshotChecksum: (await snapshotChecksumOf(db, second!))!,
+    })).id;
+  });
+  const switched = await activateVersion(racing, { versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on' });
+  t.ok(switched.changed, 'the activation decided before it is written');
+  const [ written ] = (await db.prepare(
+    `SELECT activation.created_at < approval.created_at AS earlier
+     FROM registry_activations AS activation, registry_approvals AS approval
+     WHERE activation.id = ?1 AND approval.id = ?2`
+  ).bind(switched.activationId, between).all<{ earlier: number }>()).results ?? [];
+  t.equal(written?.earlier, 1, 'with an instant before the approval\'s');
+
+  await activateVersion(db, { versionId: first!, action: 'rollback', actor: 'carol', reason: 'back' });
+  await t.rejects(
+    activateVersion(db, { versionId: second!, action: 'activate', actor: 'alice', reason: 'again' }),
+    { code: 'APPROVAL_REQUIRED' },
+    'the approval given meanwhile does not switch the version on again after the rollback',
+  );
+  const { approvals } = await readVersionDecisions(db, second!);
+  t.same(approvals.find(approval => approval.id === between)?.usable, false, 'and the version\'s detail says it is not usable');
+});
+
+/*
+ * A move can land just after an activation read the pointer, before it picks
+ * its approval or a rollback checks its step back. What those checks then
+ * find, an approval used up or a step back changed, is that move's doing, and
+ * the request is answered as any move in between answers it.
+ */
+const POINTER_READ = /AS moves\s+FROM registry_state/;
+
+t.test('an activation whose approval a move uses up just after it read the pointer changes nothing, its target being on', async t => {
+  const { db, versions: [ first, second ] } = await freshVersions();
+  await switchTo(db, first!, true);
+  const approval = await approveSeeded(db, second!, 'bob');
+
+  const racing = answered(db, POINTER_READ, async () => {
+    await activateVersion(db, { versionId: second!, action: 'activate', actor: 'carol', reason: 'meanwhile' });
+  });
+  const later = await activateVersion(racing, { versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on' });
+  t.same([ later.changed, later.activationId, later.approvalId ], [ false, null, null ], 'it is the idempotent no-op, not a request for an approval');
+  t.same(
+    (await db.prepare(`SELECT actor, approval_id FROM registry_activations WHERE registry_version_id = ?1`).bind(second).all()).results,
+    [ { actor: 'carol', approval_id: approval.id } ],
+    'and only the move that landed is recorded, with the approval',
+  );
+});
+
+t.test('moves that bring the pointer back just after an activation read it refuse the activation as moves in between do', async t => {
+  const { db, versions: [ first, second ] } = await freshVersions();
+  await switchTo(db, first!, true);
+  await approveSeeded(db, second!, 'bob');
+
+  // carol uses the approval and goes back, before alice's activation picks one
+  const racing = answered(db, POINTER_READ, async () => {
+    await activateVersion(db, { versionId: second!, action: 'activate', actor: 'carol', reason: 'meanwhile' });
+    await activateVersion(db, { versionId: first!, action: 'rollback', actor: 'carol', reason: 'and back' });
+  });
+  await t.rejects(
+    activateVersion(racing, { versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on' }),
+    {
+      code:    'CANDIDATE_STATE_CONFLICT',
+      message: `other moves were written while this activate was decided, and ${first} is on again; read the status and ask again`,
+    },
+    'it is refused for the moves, not for the approval they used',
+  );
+  t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_activations WHERE actor = 'alice'`).first<number>('n'), 0,
+    'and nothing of it is recorded');
+});
+
+t.test('a rollback whose step back moves change just after it read the pointer is refused as moves in between refuse it', async t => {
+  const { db, versions: [ first, second, third ] } = await freshVersions();
+  await switchTo(db, first!, true);
+  await switchTo(db, second!, true);
+  await switchTo(db, third!, true);
+
+  // carol goes back to the second and the first, and the third is switched on again in place of the first
+  const racing = answered(db, POINTER_READ, async () => {
+    await activateVersion(db, { versionId: second!, action: 'rollback', actor: 'carol', reason: 'meanwhile' });
+    await activateVersion(db, { versionId: first!, action: 'rollback', actor: 'carol', reason: 'and again' });
+    await switchTo(db, third!, true);
+  });
+  await t.rejects(
+    activateVersion(racing, { versionId: second!, action: 'rollback', actor: 'alice', reason: 'go back' }),
+    {
+      code:    'CANDIDATE_STATE_CONFLICT',
+      message: `other moves were written while this rollback was decided, and ${third} is on again; read the status and ask again`,
+    },
+    'it is refused for the moves, not for the step back they changed',
+  );
+  t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_activations WHERE actor = 'alice'`).first<number>('n'), 0,
+    'and nothing of it is recorded');
+});
+
+/*
+ * An activation refused for moves in between is decided again when it is
+ * asked again, against what is on then. An approval given against the
+ * version that is on again, and not overtaken by a move of its own version,
+ * holds again: another version going on only suspended it.
+ */
+t.test('an activation refused for moves that brought the pointer back goes through when asked again, with its approval', async t => {
+  const { db, versions: [ first, second, third ] } = await freshVersions();
+  await switchTo(db, first!, true);
+  const approval = await approveSeeded(db, second!, 'bob');
+
+  // carol switches the third on and rolls back to the first, before alice's write
+  const racing = interleaved(db, /INSERT INTO registry_activations/, async () => {
+    await switchTo(db, third!, true);
+    await activateVersion(db, { versionId: first!, action: 'rollback', actor: 'carol', reason: 'and back' });
+  });
+  await t.rejects(
+    activateVersion(racing, { versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on' }),
+    {
+      code:    'CANDIDATE_STATE_CONFLICT',
+      message: `other moves were written while this activate was decided, and ${first} is on again; read the status and ask again`,
+    },
+    'the activation decided before them is refused',
+  );
+  t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_activations WHERE actor = 'alice'`).first<number>('n'), 0,
+    'and nothing of it is recorded');
+
+  const again = await activateVersion(db, { versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on' });
+  t.same([ again.changed, again.approvalId ], [ true, approval.id ], 'asked again, it is written, with the approval given against the first');
+  t.equal(await activeOf(db), second, 'and the second is on');
+});
+
+/*
+ * An activation picks an approval in force at the instant it took, and
+ * writes a moment later. An approval that expires in between is refused at
+ * the write, by the database's clock, and nothing of the activation is
+ * recorded.
+ */
+t.test('an approval that expires between an activation\'s check and its write refuses the activation', async t => {
+  const { db, versions: [ first, second ] } = await freshVersions();
+  await switchTo(db, first!, true);
+  await approveVersion(db, {
+    versionId: second!, actor: 'bob', reason: 'read it', ttlSeconds: 2, expectedActiveVersionId: first!,
+    expectedSnapshotChecksum: (await snapshotChecksumOf(db, second!))!,
+  });
+
+  // the write waits until the approval has expired
+  const racing = interleaved(db, /INSERT INTO registry_activations/, async () => {
+    await new Promise(resolve => setTimeout(resolve, 3_000));
+  });
+  await t.rejects(
+    activateVersion(racing, { versionId: second!, action: 'activate', actor: 'alice', reason: 'switch it on' }),
+    {
+      code:    'APPROVAL_REQUIRED',
+      message: `the approval of registry version ${second} this activation was to use was no longer in force when it was written; read the version and ask again`,
+    },
+    'the activation is refused for the approval it was to use',
+  );
+  t.equal(await activeOf(db), first, 'nothing moved');
+  t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_activations WHERE actor = 'alice'`).first<number>('n'), 0,
+    'and nothing of it is recorded');
+});
+
+/*
+ * An approval's answer says whether it can be used by the rule every reader
+ * asks, read in the batch that writes it: one written after the expiry its
+ * Worker gave it, here a second, is recorded and answered as not usable.
+ */
+t.test('an approval written after its own expiry answers that it is not usable', async t => {
+  const { db, versions: [ first, second ] } = await freshVersions();
+  await switchTo(db, first!, true);
+
+  // the write waits until the approval's second is over
+  const racing = interleaved(db, /INSERT INTO registry_approvals/, async () => {
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+  });
+  const approval = await approveVersion(racing, {
+    versionId: second!, actor: 'bob', reason: 'read it', ttlSeconds: 1, expectedActiveVersionId: first!,
+    expectedSnapshotChecksum: (await snapshotChecksumOf(db, second!))!,
+  });
+  t.equal(approval.usable, false, 'its answer says it cannot be used');
+  t.same((await readVersionDecisions(db, second!)).approvals.map(listed => [ listed.id, listed.usable ]), [ [ approval.id, false ] ],
+    'as the version\'s detail does');
+});
+
+/*
+ * Moves are taken in the order the database wrote them, not by the instants
+ * Workers gave them, whose clocks need not agree. Here the second version is
+ * switched on in place of the third, a newer one, by a move written last but
+ * at an earlier instant than the one that first switched it on, in place of
+ * the first. That last move is the one a rollback goes back from, and the
+ * one the version's history lists first.
+ */
+t.test('a version\'s last move is the one written last, whatever instants the moves carry', async t => {
+  const { db, versions: [ first, second, third ] } = await freshVersions();
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const written = async (versionId: string, at: string): Promise<string> => {
+    const approval = await approveSeeded(db, versionId, 'bob');
+    const activationId = randomUUID();
+    await db.batch(activationStatements(db, { activationId, versionId, action: 'activate', actor: 'alice', reason: 'test', at, approvalId: approval.id }));
+    return activationId;
+  };
+  await written(first!, ago(30));
+  const toSecond = await written(second!, ago(10));
+  const toThird  = await written(third!, ago(5));
+  const back     = await written(second!, ago(20));
+
+  await t.rejects(
+    activateVersion(db, { versionId: first!, action: 'rollback', actor: 'carol', reason: 'go back' }),
+    {
+      code:    'ROLLBACK_TARGET_INVALID',
+      message: `a rollback goes back one step, and ${second} replaced no older version when it was last activated, so nothing is restored alone; `
+        + `to switch ${first} on, activate it once an admin of another name has approved it`,
+    },
+    'from the second, switched on last in place of the newer third, no rollback goes back to the first',
+  );
+  t.equal(await activeOf(db), second, 'the second stays on');
+  t.same((await readVersionDecisions(db, second!)).activations.map(activation => activation.id), [ back, toThird, toSecond ],
+    'and its history lists its moves in the order they were written');
 });

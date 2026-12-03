@@ -167,13 +167,80 @@ function tokenOf(entry: unknown, at: string): Token {
   return { name, sha256: sha256.toLowerCase(), role, notAfter: expiry };
 }
 
+// the fields of an entry, which a problem may name; any other name is the list's own text, which the log never repeats
+const FIELDS: readonly string[] = [ 'name', 'sha256', 'role', 'notAfter' ];
+
+/*
+ * JSON.parse keeps the last of two fields of one name, so an entry that
+ * names `notAfter` twice would be read by the last of them, and a trailing
+ * `"notAfter": null` would cancel an expiry; one that names `role` twice
+ * would be read by its last role. Neither says a word. So the text of a list
+ * JSON.parse took is read again, for a field named twice in one object, at
+ * any depth. A name is compared as JSON.parse reads it, so a letter written
+ * as an escape hides no repeat. Each object's names are its own: the four
+ * fields every entry has are no repeat across entries.
+ *
+ * The text is JSON, so a string ends at the first quote no backslash
+ * escapes, and a string is a field's name where a colon follows it.
+ */
+function repeatedField(text: string): string | undefined {
+  // for each object or list open at this point, the names of the object's fields so far, or null for a list
+  const open: Array<Set<string> | null> = [];
+  let entry = 0;
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    if (char === '{') {
+      open.push(new Set());
+    } else if (char === '[') {
+      open.push(null);
+    } else if (char === '}' || char === ']') {
+      open.pop();
+    } else if (char === ',' && open.length === 1) {
+      entry++;
+    } else if (char === '"') {
+      let end = at + 1;
+      while (end < text.length && text[end] !== '"') {
+        end += text[end] === '\\' ? 2 : 1;
+      }
+      let next = end + 1;
+      while (next < text.length && ' \t\n\r'.includes(text[next]!)) {
+        next++;
+      }
+      const names = open[open.length - 1];
+      if (names && text[next] === ':') {
+        const name = JSON.parse(text.slice(at, end + 1)) as string;
+        if (names.has(name)) {
+          return `${TOKENS}[${entry}] names ${open.length === 2 && FIELDS.includes(name) ? name : 'a field'} twice`;
+        }
+        names.add(name);
+      }
+      at = end;
+    }
+  }
+  return undefined;
+}
+
+/*
+ * How long a rotation may keep the token it replaces: of two tokens of one
+ * name, one must stop within this many days, counted from now. The list
+ * cannot say which of them is the old token, so step 3 of "The admin tokens"
+ * prints both of the holder's entries, the new one marked. Step 4 holds a
+ * list to this limit before the list is put, by the clock of the machine that
+ * puts it; the worker takes a day more, by its own, so the two clocks never
+ * disagree on a list the check let through.
+ */
+const ROTATION_DAYS = 30;
+const WORKER_ROTATION_DAYS = ROTATION_DAYS + 1;
+
 /*
  * The tokens of COMET_REGISTRY_ADMIN_TOKENS, a JSON list of
  * `{ name, sha256, role, notAfter }`, or none while it is unset or blank. A
  * secret is a string; a list or a number, which only wrangler.toml [vars]
- * can give, is a list the worker cannot read.
+ * can give, is a list the worker cannot read. Whether one of a name's two
+ * tokens stops soon enough is counted from now, so a list taken once stays
+ * taken.
  */
-function listedTokens(value: unknown): Token[] {
+function listedTokens(value: unknown, now: number = Date.now(), rotationDays: number = WORKER_ROTATION_DAYS): Token[] {
   if (value === undefined || value === null) {
     return [];
   }
@@ -192,6 +259,10 @@ function listedTokens(value: unknown): Token[] {
   if (!Array.isArray(list)) {
     throw malformed(`${TOKENS} is not a list`);
   }
+  const repeated = repeatedField(value);
+  if (repeated !== undefined) {
+    throw malformed(repeated);
+  }
   if (list.length > MAX_TOKENS) {
     throw malformed(`${TOKENS} lists more than ${MAX_TOKENS} tokens`);
   }
@@ -202,6 +273,12 @@ function listedTokens(value: unknown): Token[] {
     const first = tokens.findIndex(other => other.sha256 === token.sha256);
     if (first >= 0) {
       throw malformed(`${TOKENS}[${index}] names the same token as [${first}]`);
+    }
+    // a name has a second token only while its holder rotates, and one of the two stops within rotationDays
+    const lasting = (listed: Token) => listed.notAfter === null || listed.notAfter > now + rotationDays * 86_400_000;
+    const open = lasting(token) ? tokens.findIndex(other => other.name === token.name && lasting(other)) : -1;
+    if (open >= 0) {
+      throw malformed(`${TOKENS}[${index}] and [${open}] are two tokens of ${token.name} that last more than ${rotationDays} days: give the one being replaced a notAfter within ${ROTATION_DAYS} days`);
     }
     tokens.push(token);
   }
@@ -216,7 +293,7 @@ function listedTokens(value: unknown): Token[] {
  * so a misconfigured environment answers the same whatever a request sends.
  */
 async function authenticateAdmin(request: Request, settings: AdminSettings, now: number = Date.now()): Promise<Credential> {
-  const tokens = listedTokens(settings.COMET_REGISTRY_ADMIN_TOKENS);
+  const tokens = listedTokens(settings.COMET_REGISTRY_ADMIN_TOKENS, now);
   if (tokens.length === 0) {
     throw new ApiError('FORBIDDEN', `the administrative API is not configured in this environment`);
   }
@@ -258,4 +335,4 @@ function refuseRole(credential: Credential, required: Role): ApiError {
 }
 
 export type { Credential, Role };
-export { ROLES, allows, authenticateAdmin, refuseRole };
+export { ROLES, ROTATION_DAYS, allows, authenticateAdmin, listedTokens, refuseRole };
