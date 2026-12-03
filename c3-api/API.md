@@ -930,6 +930,9 @@ asked without a cursor, it names the version that answered, as
 
 A value that is not a cursor this API handed out is a `400` with the text
 `Cursor is invalid`.
+A cursor is for the account it was handed out for, whatever the case of the
+address: sent for another account, whose history its positions say nothing
+of, it is a `400` with the text `Cursor is for another account`.
 
 A page reads a bounded number of ranges of blocks and enriches a bounded
 number of items, so it can hold fewer items than `limit`, or none, while

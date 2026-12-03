@@ -190,6 +190,8 @@ t.test('a version that moves no stream\'s first block keeps its cursors going', 
  * cursor answered last. Resumed there, the cursor would answer that
  * transaction again, and everything it answered before it in the range below.
  * It is ended instead, as a cursor of a version that reads other streams is.
+ * Sent for another account, it is refused before its version is judged:
+ * whatever the version, its positions say nothing of that account's history.
  */
 t.test('a version that moves a stream\'s first block ends its cursors', async t => {
   const fixture  = loadRegistrySnapshotFixture();
@@ -201,6 +203,11 @@ t.test('a version that moves a stream\'s first block ends its cursors', async t 
 
   const { versionId } = await seedCandidate(registry.db, moving(fixture, 'usdc', -1), { versionId: randomUUID(), attempt: 2 });
   await activateSeeded(registry.db, versionId);
+
+  const another   = '0x1111111111111111111111111111111111111111';
+  const elsewhere = await C3Api.fetch(new Request(`https://api.test.local/account/${another}/transaction_history?limit=1&cursor=${cursor}`), env);
+  t.same([ elsewhere.status, await elsewhere.text() ], [ 400, 'Cursor is for another account' ],
+    'sent for another account, it is refused before its version is judged');
 
   const third    = await page(env, cursor);
   const answered = third.status === 200 ? (await read(third.clone())).transactions : [];
@@ -478,4 +485,39 @@ t.test('a cursor that names no head goes on, its own block standing in for it', 
   const fresh  = await env.kv_mainnet.get((await read(await page(env))).cursor, 'json') as Kept;
   const fields = (kept: Kept) => Object.values(kept.cursors).map(stream => Object.keys(stream));
   t.same([ fields(handed), fields(own) ], [ fields(fresh), fields(fresh) ], 'each in the place a new cursor names it');
+});
+
+/*
+ * A cursor names the account it is for, in lowercase, whatever case the
+ * request names it in. A cursor kept before cursors named it is not checked:
+ * it goes on as the cursor that names it does, and hands out the same cursor,
+ * which names the account.
+ */
+t.test('a cursor that names no account goes on as one that names it, and hands out one that does', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db });
+
+  const cursor = await twoPages(t, env);
+  const kept   = await env.kv_mainnet.get(cursor, 'json') as { account?: string };
+  t.equal(kept.account, ACCOUNT.toLowerCase(), 'a cursor names its account, in lowercase');
+
+  // the same position, as a cursor was kept before
+  const before = createHash('sha256').update('a cursor kept before cursors named their account').digest('hex');
+  const { account: _account, ...unnamed } = kept;
+  await env.kv_mainnet.put(before, JSON.stringify(unnamed));
+
+  type Answer = { done: boolean, cursor: string, items: Array<{ transaction_hash: string }> };
+  const names  = await page(env, cursor);
+  const leaves = await page(env, before);
+  t.same([ names.status, leaves.status ], [ 200, 200 ], 'both go on');
+  const named = await names.json() as Answer;
+  const left  = await leaves.json() as Answer;
+  t.same(left.items.map(item => item.transaction_hash), [ transactionIn(15_500_000) ],
+    'the one that names no account answers the transaction after the last one it answered');
+  t.same(left, named, 'as the one that names it does, down to the cursor it hands out, which names the account');
+  const handed = await env.kv_mainnet.get(left.cursor, 'json') as object;
+  const fresh  = await env.kv_mainnet.get((await read(await page(env))).cursor, 'json') as object;
+  t.same(Object.keys(handed), Object.keys(fresh), 'in the place a new cursor names it');
 });
