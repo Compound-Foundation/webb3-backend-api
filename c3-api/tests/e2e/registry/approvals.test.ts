@@ -5,8 +5,9 @@ import { randomUUID } from 'node:crypto';
 import type { Env } from '../../../entrypoint.js';
 import type { ActivationResultV1, ApprovalV1 } from '../../../lib/model/comet-registry.js';
 import { registryConfig } from '../../../src/registry/config.js';
+import { activateVersion, approveVersion, readVersionDecisions } from '../../../src/registry/repository.js';
 
-import { loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
 import { registryHarness } from '../../util/registry-harness.js';
 
 /*
@@ -18,15 +19,18 @@ import { registryHarness } from '../../util/registry-harness.js';
  */
 const ALICE = 'registry-alice-token-for-tests';
 const BOB   = 'registry-bob-token-for-tests';
-// carol rotating her token: two tokens of one name, which are one person
+// carol rotating her token: two tokens of one name, which are one person,
+// the old one with the cutoff a rotation gives it, a week from now
 const CAROL_OLD = 'registry-carol-old-token-for-tests';
 const CAROL_NEW = 'registry-carol-new-token-for-tests';
+
+const WEEK_AHEAD = new Date(Date.now() + 7 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 // the worker lists these admins' tokens alone
 const { server, freshDatabase } = await registryHarness({ tokens: [
   { name: 'alice', token: ALICE,     role: 'admin' },
   { name: 'bob',   token: BOB,       role: 'admin' },
-  { name: 'carol', token: CAROL_OLD, role: 'admin' },
+  { name: 'carol', token: CAROL_OLD, role: 'admin', notAfter: WEEK_AHEAD },
   { name: 'carol', token: CAROL_NEW, role: 'admin' },
 ] });
 
@@ -57,9 +61,18 @@ async function post(path: string, body: unknown, token: string): Promise<Answer>
   return { status: response.status, body: await response.json() as Answer['body'] };
 }
 
-// an approval names the version its giver read the changes against, `against`: null for nothing on
-const approve  = (versionId: string, token: string, against: string | null, body: Record<string, unknown> = {}) =>
-  post(`/registry/v1/admin/versions/${versionId}/approve`, { reason: 'read its changes', expectedActiveVersionId: against, ...body }, token);
+/*
+ * An approval names the version its giver read the changes against,
+ * `against`, null for nothing on, and the snapshot those changes were of: the
+ * version's own, as its changes answer it, or one of nothing for a version
+ * that has none, so that what is refused is the version and not the body.
+ */
+const approve  = async (versionId: string, token: string, against: string | null, body: Record<string, unknown> = {}) => {
+  const { APP_DB } = await server.getWorker<Env>().getEnv();
+  const expectedSnapshotChecksum = await snapshotChecksumOf(APP_DB, versionId) ?? '0'.repeat(64);
+  return post(`/registry/v1/admin/versions/${versionId}/approve`,
+    { reason: 'read its changes', expectedActiveVersionId: against, expectedSnapshotChecksum, ...body }, token);
+};
 const activate = (versionId: string, token: string, body: Record<string, unknown> = {}) =>
   post(`/registry/v1/admin/versions/${versionId}/activate`, { reason: 'switch it on', ...body }, token);
 const rollback = (versionId: string, token: string, body: Record<string, unknown> = {}) =>
@@ -196,6 +209,9 @@ t.test('an approval past its expiry lets nothing through', async t => {
 
   t.ok(refusedFor(await activate(first, ALICE), 'APPROVAL_REQUIRED'), 'an expired approval is no approval');
   t.same((await detailOf(first)).approvals.map(approval => approval.usable), [ false ], 'and the history says it can no longer be used');
+  // a reader that took its instant inside that hour, as one whose read reached the database after the expiry
+  const { approvals } = await readVersionDecisions(db, first, new Date(given + 1_800_000).toISOString());
+  t.same(approvals.map(approval => approval.usable), [ false ], 'and so it does to a reader whose instant was before the expiry');
 });
 
 /*
@@ -278,10 +294,10 @@ t.test('a version switched on in place of a newer one is not rolled back from al
 /*
  * An approval is of one change, from the version on to the one approved, so
  * it names the version its giver read the changes against, null when nothing
- * is on: one without it could be recorded against a version nobody read the
- * changes against.
+ * is on, and the snapshot those changes were of: one without them could be
+ * recorded of a change nobody read.
  */
-t.test('an approval takes a reason and the version it was decided against, and nothing else', async t => {
+t.test('an approval takes a reason, the version it was decided against and the snapshot it read, and nothing else', async t => {
   const db        = await freshDatabase();
   const validated = await versionsOf(db)();
   const { versionId: draft } = await seedCandidate(db, snapshot, { versionId: randomUUID() });
@@ -295,7 +311,130 @@ t.test('an approval takes a reason and the version it was decided against, and n
   t.equal(unread.body.error?.message,
     'expectedActiveVersionId is required: the id of the version on that the changes were read against, or null when nothing is on',
     'saying what to send');
+  const unchecked = await post(`/registry/v1/admin/versions/${validated}/approve`, { reason: 'read its changes', expectedActiveVersionId: null }, BOB);
+  t.same([ unchecked.status, unchecked.body.error?.message ], [
+    400, 'expectedSnapshotChecksum is required: the snapshotChecksum of the changes the approval was read from, '
+      + 'which a version has once it is validated',
+  ], 'and one that does not say which snapshot its changes were of');
+  t.equal((await approve(validated, BOB, null, { expectedSnapshotChecksum: null })).status, 400, 'or says none, as the changes of a draft do');
+  const malformed = await approve(validated, BOB, null, { expectedSnapshotChecksum: 'A'.repeat(64) });
+  t.same([ malformed.status, malformed.body.error?.message ], [
+    400, 'expectedSnapshotChecksum must be the 64 lowercase hex characters of a snapshotChecksum',
+  ], 'and one that names something else than a checksum');
   t.equal((await approve(validated, BOB, null, { actor: 'somebody' })).status, 400, 'and one that names its approver');
   t.equal((await approve(validated, BOB, null, { expectedActiveVersionId: 42 })).status, 400, 'or expects something that is no version');
   t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_approvals`).first<number>('n'), 0, 'none of them is recorded');
+});
+
+/*
+ * An approval covers the bytes that go live: it names the snapshot whose
+ * changes its giver read, and the changes route answers that snapshot's
+ * checksum. A version still importing has none yet, so changes read then
+ * approve nothing; once it is validated, its changes name its snapshot, and
+ * an approval is given of that one and no other.
+ */
+t.test('an approval names the snapshot whose changes its giver read', async t => {
+  const db = await freshDatabase();
+  const { versionId } = await seedCandidate(db, snapshot, { versionId: randomUUID() });
+  const changesOf = async () => await (await server.fetch(`/registry/v1/admin/versions/${versionId}/changes`, {
+    headers: { 'Authorization': `Bearer ${BOB}` },
+  })).json() as { snapshotChecksum: string | null };
+
+  t.equal((await changesOf()).snapshotChecksum, null, 'the changes of a version that still imports name no snapshot');
+  await validateSeeded(db, versionId);
+  const read = (await changesOf()).snapshotChecksum!;
+  t.match(read, /^[0-9a-f]{64}$/, 'once it is validated, they name its snapshot');
+
+  const other = 'f'.repeat(64);
+  const refused = await approve(versionId, BOB, null, { expectedSnapshotChecksum: other });
+  t.ok(refusedFor(refused, 'CANDIDATE_STATE_CONFLICT'), 'an approval of another snapshot is refused');
+  t.equal(refused.body.error?.message,
+    `registry version ${versionId} has the snapshot ${read}, not ${other} as this approval expected; read its changes again`,
+    'naming the snapshot the version has');
+  const given = await approve(versionId, BOB, null, { expectedSnapshotChecksum: read });
+  t.same([ given.status, (given.body as { approval?: ApprovalV1 }).approval?.snapshotChecksum ], [ 200, read ],
+    'one of the snapshot read is given, and names it');
+  t.equal(await db.prepare(`SELECT COUNT(*) AS n FROM registry_approvals`).first<number>('n'), 1, 'and only that one is recorded');
+});
+
+/*
+ * A database on which an activation lands once, just before the statement
+ * that reads approvals runs, whether alone or in a batch: the moment two
+ * separate reads of one version's detail could fall on either side of.
+ */
+function landingBeforeApprovals(db: D1Database, land: () => Promise<void>): D1Database {
+  let landed = false;
+  let armed = false;
+  const landOnce = async () => {
+    if (!landed) {
+      landed = true;
+      await land();
+    }
+  };
+  const reading = (statement: D1PreparedStatement): D1PreparedStatement => {
+    for (const method of [ 'all', 'first', 'raw', 'run' ] as const) {
+      const original = statement[method].bind(statement) as (...args: unknown[]) => Promise<unknown>;
+      (statement as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => {
+        await landOnce();
+        return original(...args);
+      };
+    }
+    const bind = statement.bind.bind(statement);
+    statement.bind = (...values: unknown[]) => reading(bind(...values));
+    return statement;
+  };
+  return new Proxy(db, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (property === 'prepare') {
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!/FROM registry_approvals AS approval/.test(sql)) {
+            return statement;
+          }
+          armed = true;
+          return reading(statement);
+        };
+      }
+      if (property === 'batch') {
+        return async (statements: D1PreparedStatement[]) => {
+          if (armed) {
+            await landOnce();
+          }
+          return target.batch(statements);
+        };
+      }
+      return typeof(value) === 'function' ? (value as () => unknown).bind(target) : value;
+    },
+  }) as D1Database;
+}
+
+/*
+ * A version's detail lists its moves and its approvals, and an approval
+ * names the activation that used it. Read at one moment, that activation is
+ * always among the moves listed with it, even when the activation lands just
+ * as the detail is read.
+ */
+t.test('a version\'s detail reads its moves and its approvals at one moment', async t => {
+  const db = await freshDatabase();
+  const version = versionsOf(db);
+  const first = await version();
+  const second = await version();
+  await approveVersion(db, {
+    versionId: first, actor: 'bob', reason: 'first', ttlSeconds: 3600, expectedActiveVersionId: null,
+    expectedSnapshotChecksum: (await snapshotChecksumOf(db, first))!,
+  });
+  await activateVersion(db, { versionId: first, action: 'activate', actor: 'alice', reason: 'first' });
+  const approval = await approveVersion(db, {
+    versionId: second, actor: 'bob', reason: 'second', ttlSeconds: 3600, expectedActiveVersionId: first,
+    expectedSnapshotChecksum: (await snapshotChecksumOf(db, second))!,
+  });
+
+  const landing = landingBeforeApprovals(db, async () => {
+    await activateVersion(db, { versionId: second, action: 'activate', actor: 'alice', reason: 'meanwhile' });
+  });
+  const { activations, approvals } = await readVersionDecisions(landing, second);
+  const used = approvals.find(listed => listed.id === approval.id)?.activationId ?? null;
+  t.not(used, null, 'the activation that landed is read with its approval');
+  t.ok(activations.some(activation => activation.id === used), 'and among the moves read with it');
 });

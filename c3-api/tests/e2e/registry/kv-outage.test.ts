@@ -10,7 +10,7 @@ import { consoleLines } from '../../util/console.js';
 import { executionContext, settledWithin } from '../../util/execution-context.js';
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
-import { seedCandidate } from '../../util/registry-fixture.js';
+import { seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
 import { ADMIN_TOKEN, APPROVER_TOKEN, adminTestEnv } from '../../util/test-env.js';
 
 import '../../../shim/node-self.js';
@@ -93,6 +93,7 @@ t.test('a validation, an activation and a rollback answer as committed, though n
 
   const approved = await post(env, `/registry/v1/admin/versions/${next}/approve`, {
     reason: 'the namespace does not answer', expectedActiveVersionId: registry.versionId,
+    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
   }, 'POST', APPROVER_TOKEN);
   t.equal(approved.status, 200, 'an approval answers 200');
   const activated = await post(env, `/registry/v1/admin/versions/${next}/activate`, {
