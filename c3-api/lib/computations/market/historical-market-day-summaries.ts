@@ -39,13 +39,16 @@ const SECONDS_PER_DAY = 60 * 60 * 24;
 
 const historicalMarketDaySummaries: Compute.Implementation<HistoricalMarketDaySummaries> = implement({
   /*
-   * 11: every past day is summarized at the first block of its UTC day, and
-   * the last day at the start block, each with its block's own timestamp;
-   * up to 9, days were a fixed number of blocks apart, by an average block
-   * time per network, and their timestamps exactly 86,400 seconds apart. 10
-   * is the version the token visibility stack gives this summary.
+   * 12: a day whose base feed reverted is summarized again, through the feed
+   * the Comet named that day (base-price.ts), rather than kept as the `error`
+   * cached before. 11: every past day is summarized at the first block of
+   * its UTC day, and the last day at the start block, each with its block's
+   * own timestamp; up to 9, days were a fixed number of blocks apart, by an
+   * average block time per network, and their timestamps exactly 86,400
+   * seconds apart. 10 is the version the token visibility stack gives this
+   * summary.
    */
-  version: 11,
+  version: 12,
   index: Index.Everything,
   /*
    * One history per market and UTC day of the start block: a request later

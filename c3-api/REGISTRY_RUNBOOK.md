@@ -1777,18 +1777,21 @@ each with the feed its Comet reads, and names it by the token's `symbol()`.
 Its summary at the latest block prices collateral the same way, but lists
 and names it as the version does: a collateral the Comet added is left out
 until a version describes it, and one the Comet replaced at an index is
-reported as one that could not be read (`partially`). A collateral the Comet
-added is read in a user's transaction history at the decimals the token
-reports, with no symbol. Both read the base asset through the base feed the
-version stores first, so a base feed governance replaced is still read
-first — once Chainlink retires it, the summaries, their history and the
-rewards routes, `/account/{address}/rewards` among them, price the base
-asset through the feed the Comet names instead, and answer `error` only
-where that one reverts too. Until the market is imported again, the rewards
-still name the version's feed as the market's (`base_asset.priceFeed` of
-`/rewards/dapp-data`), even where they read the Comet's. And
-`/registry/v1/*` serves the old facts, which a client that prices from the
-registry's feeds would use.
+reported as one that could not be read (`partially`). A user's transaction
+history names a collateral the Comet added, and reads its amounts, as the
+version describes it for another market of the network that is not disabled;
+where no such market has it, the transaction history reads it at the
+decimals the token reports, with no symbol. The market's summary and its
+history read the base asset through the base feed the version stores first,
+so a base feed governance replaced is still read first — once Chainlink
+retires it, the summaries, their history and the rewards routes,
+`/account/{address}/rewards` among them, price the base asset through the
+feed the Comet names instead, so the retired feed makes them answer `error`
+only where that one reverts too. Until the market is imported again, the
+rewards still name the version's feed as the market's
+(`base_asset.priceFeed` of `/rewards/dapp-data`), even where they read the
+Comet's. And `/registry/v1/*` serves the old facts, which a client that
+prices from the registry's feeds would use.
 
 The check does not read reward tokens: a rewards contract cannot start paying
 another token, since CometRewards sets a market's token once, and the import
@@ -1881,8 +1884,11 @@ stores what drifted keeps it raised.
 
 A version that changes a market's base feed prices the market's whole
 history through the new feed, whatever its quote, and a day sampled before
-that feed existed through the feed the Comet named that day. Such a day
-answers `error` only where neither feed answered.
+that feed existed through the feed the Comet named that day. Such a day's
+base price fails only where neither feed answered. A market quoted in its
+base asset also converts that price to USD through its USD feed, which its
+Comet does not name, so a day where that feed did not answer is `error` too,
+whichever base feed answered.
 
 ## Switching back
 
