@@ -1180,7 +1180,8 @@ bytes, and twice the guesses come no nearer to one.
 
 A command's body is at most 64 KiB — 512 KiB for `PUT …/overlays` — and a
 larger one is refused with `413`. A `reason`, wherever a command takes one, is
-at most 1,000 characters, and a longer one is refused with `400`.
+at most 1,000 characters and holds no NUL character: a longer one, or one with
+a NUL, is refused with `400`.
 
 The body is JSON, sent as `application/json` or as a `+json` type such as
 `application/merge-patch+json`, or without a `Content-Type`. The type is read
@@ -1974,16 +1975,18 @@ one on replaced when an activation last switched it on — in the
 version on — and only when that version is older, in the order
 `GET …/versions` lists them. To go further back, roll back again from the
 version restored: each step is a rollback of its own, and each is announced.
-Anything else is refused with `409` and `details.code`
+Any other validated version is refused with `409` and `details.code`
 `ROLLBACK_TARGET_INVALID`, whose message names the version a rollback may
 restore now, or says that none may: a version two steps back or more, one
 never on, one newer than the version on, any rollback while nothing is on,
 and any from a version an activation switched on in place of a newer one.
 Such a version is switched on with an activation, once another admin has
-approved it. A rollback to the version on changes nothing, as an activation
-of it does. Its answer's `approvalId` is `null`. Moves recorded between its
-reading and its write refuse it as they refuse an activation, even when they
-bring the version on back.
+approved it. A version that is not validated is refused with `409` and
+`CANDIDATE_STATE_CONFLICT`, as an activation refuses it. A rollback to the
+version on changes nothing, as an activation of it does. Its answer's
+`approvalId` is `null`. Moves recorded between its reading and its write
+refuse it as they refuse an activation, even when they bring the version on
+back.
 
 ## `PUT /registry/v1/admin/versions/{version_id}/networks/{chain_id}/overlay`
 ### description:

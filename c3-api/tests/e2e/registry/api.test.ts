@@ -644,6 +644,71 @@ t.test('administrative commands validate their bodies', async t => {
   t.equal(long.status, 400, 'a reason is at most 1,000 characters here too');
 });
 
+// every row of every table, to show that a refused command wrote nothing
+async function everyRow(db: D1Database): Promise<Record<string, unknown[]>> {
+  const { results: tables } = await db.prepare(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY name`
+  ).all<{ name: string }>();
+  return Object.fromEntries(await Promise.all((tables ?? []).map(async ({ name }) =>
+    [ name, (await db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()).results ?? [] ])));
+}
+
+/*
+ * SQLite's text functions stop at a NUL, so the audit tables' checks would
+ * read a reason that starts with one as empty and fail with a database error,
+ * and would measure any other only up to its NUL. Every command that takes a
+ * reason refuses one with a NUL as a bad request, before it writes anything:
+ * an explicit sync too, which takes a reason only beside a decision. Here an
+ * explicit sync and a rollback are refused whatever the reason, as a run is
+ * running and nothing is on to step back from, so for those two it is the
+ * 400 and its message that show the reason was refused first.
+ */
+t.test('a reason with a NUL character is refused by every command that takes one, and nothing is written', async t => {
+  const db = await freshDatabase();
+
+  // a validated version bob approved to be switched on, a candidate still importing, and a run nobody holds any more
+  const validated = await seedValidated(db);
+  const expectedSnapshotChecksum = await snapshotChecksumOf(db, validated);
+  const approved = await server.fetch(...admin(
+    `/registry/v1/admin/versions/${validated}/approve`,
+    { reason: 'approved to be switched on', expectedActiveVersionId: null, expectedSnapshotChecksum }, BOB,
+  ));
+  t.equal(approved.status, 200, 'the version is approved');
+  const { versionId: importing } = await seedCandidate(db, snapshot, { versionId: randomUUID() });
+  const runId = randomUUID();
+  await db.prepare(
+    `INSERT INTO sync_runs (
+       id, source_commit_sha, tracked_ref, trigger_kind, requested_by, status,
+       lease_owner, lease_expires_at, expected_count, started_at
+     ) VALUES (?1, ?2, 'main', 'scheduled', 'registry-cron', 'running', 'stopped-invocation', ?3, 1, ?3)`
+  ).bind(runId, 'a'.repeat(40), new Date(Date.now() - 60_000).toISOString()).run();
+
+  const mainnet = snapshot.networks.find(network => network.chainId === 1)!;
+  const network = { ...overlayOfNetwork(mainnet), displayName: 'Ethereum Mainnet' };
+  const market  = { ...overlayOfMarket(mainnet.markets.find(entry => entry.deploymentKey === 'usdc')!), displayName: 'USDC market' };
+  const versions = '/registry/v1/admin/versions';
+  const commands: Array<[ string, (reason: string) => [ string, AdminRequest ] ]> = [
+    [ 'an explicit sync',     reason => admin('/registry/v1/admin/sync', { forceNewAttempt: true, reason }) ],
+    [ 'a cancel',             reason => admin(`/registry/v1/admin/sync-runs/${runId}/cancel`, { reason }) ],
+    [ 'an approval',          reason => admin(`${versions}/${validated}/approve`, { reason, expectedActiveVersionId: null, expectedSnapshotChecksum }) ],
+    [ 'an activation',        reason => admin(`${versions}/${validated}/activate`, { reason, expectedActiveVersionId: null }) ],
+    [ 'a rollback',           reason => admin(`${versions}/${validated}/rollback`, { reason, expectedActiveVersionId: null }) ],
+    [ 'a network overlay',    reason => put(`${versions}/${importing}/networks/1/overlay`, { reason, overlay: network }) ],
+    [ 'a market overlay',     reason => put(`${versions}/${importing}/markets/1/usdc/overlay`, { reason, overlay: market }) ],
+    [ 'a reviewed directory', reason => put(`${versions}/${importing}/overlays`, { reason, networks: { 1: network }, markets: { '1/usdc': market } }) ],
+  ];
+
+  for (const [ command, request ] of commands) {
+    for (const [ where, reason ] of [ [ 'starts with', '\u0000 approved' ], [ 'contains', 'approved \u0000 as asked' ] ]) {
+      const before   = await everyRow(db);
+      const response = await server.fetch(...request(reason!));
+      t.equal(response.status, 400, `${command} refuses a reason that ${where} a NUL`);
+      t.has(await response.json(), { error: { message: 'a reason cannot contain a NUL character' } }, 'saying why');
+      t.strictSame(await everyRow(db), before, 'and writes nothing');
+    }
+  }
+});
+
 function put(path: string, body: unknown, token: string = ADMIN_TOKEN): [ string, AdminRequest ] {
   return [ path, {
     method:  'PUT',

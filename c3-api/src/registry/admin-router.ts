@@ -140,7 +140,7 @@ function reasonOf(value: unknown): { reason: string } | { problem: 'malformed' |
   /*
    * SQLite's text functions stop at a NUL, so the audit tables' checks would
    * read a reason that starts with one as empty and refuse it with a database
-   * error, and one that only contains one would be stored cut short.
+   * error, and would measure any other only up to its NUL.
    */
   return value.includes('\u0000') ? { problem: 'nul' } : { reason: value.trim() };
 }

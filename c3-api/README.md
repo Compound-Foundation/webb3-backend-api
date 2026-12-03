@@ -542,8 +542,9 @@ Node-side tests build their worker environment with
 throw when used, so code that needs them must be tested through the
 harness, or be handed them: a database from
 [`activeRegistryDatabase`](./tests/util/registry-database.ts), and, for
-the administrative routes, the token and limiters of `adminTestEnv`,
-which let every request through.
+the administrative routes, `adminTestEnv`, whose token list takes
+`ADMIN_TOKEN`, and `APPROVER_TOKEN` for an approval by another name, and
+whose limiters let every request through.
 
 Every test that needs neither a node provider nor the R2 dumps runs with one
 command, which is what CI runs: the registry suites above, and the unit tests

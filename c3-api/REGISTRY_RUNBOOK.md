@@ -1878,11 +1878,13 @@ A rollback needs nobody's approval: undoing a bad version takes one person,
 with any `admin` token. It goes back one step: to the version the one on
 replaced when it was last activated, if that is older. To go further back,
 roll back again from the version you restored; each step is announced on its
-own. Anything else is refused with `409` and `details.code`
+own. Any other validated version is refused with `409` and `details.code`
 `ROLLBACK_TARGET_INVALID`, whose message names the version a rollback may
 restore now, or says that none may: a version two steps back, one never on,
 or one newer than the one on is switched on as steps 5 to 7 of the first
-bring-up do, with another admin's approval.
+bring-up do, with another admin's approval. A version that is not validated
+is refused with `409` and `CANDIDATE_STATE_CONFLICT`, "only a validated
+version can be restored".
 
 Every import after this starts from the version you went back to, a new
 attempt of the commit you switched off included: what was reviewed for the
@@ -2076,6 +2078,7 @@ whose reasons are in the draft it names.
 | `400` on approve, "expectedSnapshotChecksum is required" or "must be the 64 lowercase hex characters" | The approval does not name the snapshot whose changes were read, or names it in another form | Read the changes, and approve from them as step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) does, which sends their `snapshotChecksum` as `expectedSnapshotChecksum` |
 | `409` on approve, `details.code` `CANDIDATE_STATE_CONFLICT` ("… has the snapshot …, not … as this approval expected") | The checksum sent is not this version's: it came from another version's changes, or was copied wrong | Read this version's changes and approve from them (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `409` on approve, `details.code` `CANDIDATE_STATE_CONFLICT` ("is on already") | The version is the one on: there is no change to approve | Nothing |
+| `409` on approve, activate or rollback, `details.code` `CANDIDATE_STATE_CONFLICT` ("only a validated version can be approved", "… activated" or "… restored") | The version is not validated: a draft still `importing`, or an `invalid` version | Check the version id. Validate a draft first (step 4 of [the first bring-up](#4-let-the-registry-check-the-draft)); an `invalid` version can no longer be changed, so hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)) and validate that |
 | A version is `invalid` with the failed check `served-network-reviewed` | It serves a market of a network nobody has described — a chain no version had before | An `invalid` version can no longer be changed. Hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)), which keeps what was reviewed in this one; describe the network there (step 5), then validate it and switch it on (steps 4 to 7 of the first bring-up) |
 | A root failed with `OVERLAY_INVALID`, "is the default market by the decisions it inherits, but … already is the default" | The draft holds another default than the one its import inherits: the draft's default was moved to a market it holds before the import reached the market that opened by default, or a version that names another default was switched on while the import was running | If the draft's default was moved, the draft is still importing, and the root has attempts left (`attempts` below five in `GET /registry/v1/admin/sync-runs/<id>`): move the default back, import the rest, then move the default with both markets in one `PUT …/overlays`, with their digests under `expectedDigests` as in the row on a slug above. Otherwise continue the import until it ends — each request spends one of the root's five attempts — and hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)): it inherits the default the draft moved, or the one switched on, and imports both markets |
 | `idle` from import, "attempt … of this commit imported every root and is invalid" | The commit was imported completely and did not validate; another attempt would fail the same way, so the scheduled job does not make one | Read why it failed (`GET /registry/v1/admin/versions/<registryVersionId>`). Correct the decisions in a held attempt (step 1 of [Describing a new market](#describing-a-new-market)) and validate it, or wait for a new commit |

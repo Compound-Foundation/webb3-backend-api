@@ -39,7 +39,7 @@ import type { RegistryEvent } from './notifications.js';
 import { overlayDigest, overlayOfMarket, parseMarketOverlay } from './overlay.js';
 import { requireVersion, validateStoredVersion } from './admin.js';
 import { syncRunSummary } from './status.js';
-import { cancelRun, readRun, readRunItems } from './sync.js';
+import { cancelRun, readRunWithItems } from './sync.js';
 
 /*
  * The registry HTTP handlers. They resolve a version, shape the response, and
@@ -426,16 +426,14 @@ async function getVersionDetail(context: RegistryContext, versionId: string): Pr
 }
 
 /*
- * One import run and its per-root checkpoints. The lease owner is a secret
- * that fences concurrent invocations, so it is never part of the answer; the
- * expiry is, because that is what tells an operator when the run becomes
- * resumable.
+ * One import run and its per-root checkpoints, read together, so its counts
+ * and its roots come from one moment (readRunWithItems). The lease owner is a
+ * secret that fences concurrent invocations, so it is never part of the
+ * answer; the expiry is, because that is what tells an operator when the run
+ * becomes resumable.
  */
 async function getSyncRun(context: RegistryContext, syncRunId: string): Promise<Response> {
-  const [ run, items ] = await Promise.all([
-    readRun(context.db, syncRunId),
-    readRunItems(context.db, syncRunId),
-  ]);
+  const { run, items } = await readRunWithItems(context.db, syncRunId);
   if (run === null) {
     throw new ApiError('NOT_FOUND', `no sync run with that id`);
   }
