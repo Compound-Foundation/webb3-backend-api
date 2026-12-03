@@ -84,6 +84,8 @@ interface Env extends Flags.Env, ServiceBindings {
    */
   COMET_REGISTRY_ADMIN_TOKENS?: string,
   COMET_GITHUB_TOKEN?: string,
+  // the https webhook every version switched on or approved is announced to, whose URL is its credential (src/registry/notifications.ts)
+  COMET_REGISTRY_WEBHOOK_URL?: string,
 
   /*
    * for worker-to-worker requests we need to override fetch() requests to
@@ -197,7 +199,12 @@ export default {
      */
     if (isRegistryPath(pathname)) {
       const { context, requestId } = prepare(env);
-      return secured(await routeRegistry(request, { ...context, requestId }));
+      return secured(await routeRegistry(request, {
+        ...context,
+        requestId,
+        // what a command leaves to finish after its answer, such as announcing what it switched on
+        defer: task => execution?.waitUntil(task),
+      }));
     }
     /*
      * Every other path is a legacy route's. Its preflight reads nothing, so
