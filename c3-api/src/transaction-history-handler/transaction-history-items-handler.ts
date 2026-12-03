@@ -244,6 +244,13 @@ type CursorPayload = {
    * of the same size, which strideOf defines.
    */
   registryVersionId: string;
+  /*
+   * The account the cursor is for, in lowercase. Its positions are where
+   * that account's history was read to, and say nothing of another's, which
+   * can hold items in the ranges they have passed: a cursor sent for another
+   * account is refused.
+   */
+  account: string;
   profilesByAddress: { [key: Eth.Address]: governanceModel.Profile };
   filter: {
     markets: string[];
@@ -265,8 +272,10 @@ type CursorPayload = {
  * carries no version, can still be sent, and so can one kept before its
  * streams named their first blocks, or the size of their ranges.
  */
-type StoredCursor = Omit<CursorPayload, 'registryVersionId' | 'streamEvents' | 'cursors'> & {
+type StoredCursor = Omit<CursorPayload, 'registryVersionId' | 'account' | 'streamEvents' | 'cursors'> & {
   registryVersionId?: string;
+  // a cursor kept before cursors named their account leaves it out, and is not checked: the cursors it leads to name the account it is sent for
+  account?: string;
   streamEvents: Array<Omit<StreamEvent, 'firstBlock' | 'stride'> & { firstBlock?: Eth.BlockNumber, stride?: number }>;
   /*
    * a cursor kept before every stream named whether it had ended leaves
@@ -425,9 +434,9 @@ async function getTransactionHistory(
   ], context.debug);
 
   /*
-   * A cursor's id is the digest of what it holds, which names no account: the
-   * same page asked twice, or the first pages of two accounts without history
-   * at one block, keep one cursor under one id. KV refuses the second write of
+   * A cursor's id is the digest of what it holds, the account among it: the
+   * same page asked twice, in whatever case the account is named, keeps one
+   * cursor, and two accounts never share one. KV refuses the second write of
    * a key within a second with 429: what it refuses then is the same cursor,
    * written a moment before, and the page is answered with it.
    */
@@ -1186,10 +1195,16 @@ async function getTransactionHistory(
   let resumed: CursorPayload | null = null;
   // the version a resumed cursor was issued against, which a 409 names
   let resumedFrom: string | null = null;
+  // the account a cursor of this request is for, in lowercase whatever case the request names it in (CursorPayload.account)
+  const cursorAccount = accountAddress.toLowerCase();
   if (cursor !== null) {
     const storedPayload = await cursorStore.read<StoredCursor>(cursor);
     if (storedPayload === null) {
       return new Response('Cursor is invalid', { status: 400 });
+    }
+    // a cursor sent for another account is refused before its version is judged: whatever the version, its positions say nothing of that account's history
+    if (storedPayload.account !== undefined && storedPayload.account !== cursorAccount) {
+      return new Response('Cursor is for another account', { status: 400 });
     }
     if (typeof storedPayload.registryVersionId !== 'string' || !namesRanges(storedPayload)
       || !readsSameStreams(storedPayload, streamEvents)) {
@@ -1205,10 +1220,12 @@ async function getTransactionHistory(
     /*
      * read into the order a new cursor has, which the cursor's id is a digest
      * of; a cursor kept before cursors named their head has its own block
-     * stand in for it (Cursor)
+     * stand in for it (Cursor), and one kept before cursors named their
+     * account takes the account it is sent for
      */
     const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, itemBlock, head, itemBlockHash, headHash, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0, itemBlock: itemBlock ?? null, head: head ?? kept.blockNumber, itemBlockHash: itemBlockHash ?? null, headHash: headHash ?? null } ]);
-    resumed = { ...storedPayload, registryVersionId: catalog.versionId, cursors: Object.fromEntries(cursors) };
+    const { registryVersionId: _issuedAgainst, account: _account, ...stored } = storedPayload;
+    resumed = { registryVersionId: catalog.versionId, account: cursorAccount, ...stored, cursors: Object.fromEntries(cursors) };
     resumedFrom = storedPayload.registryVersionId;
   }
 
@@ -1260,6 +1277,7 @@ async function getTransactionHistory(
     // Initializing cursor
     const cursorPayload: CursorPayload = {
       registryVersionId: catalog.versionId,
+      account: cursorAccount,
       profilesByAddress,
       filter: {
         markets: markets,

@@ -930,6 +930,9 @@ asked without a cursor, it names the version that answered, as
 
 A value that is not a cursor this API handed out is a `400` with the text
 `Cursor is invalid`.
+A cursor is for the account it was handed out for, whatever the case of the
+address: sent for another account, whose history its positions say nothing
+of, it is a `400` with the text `Cursor is for another account`.
 
 `limit` is a number of items of 1 or more, in decimal digits alone, and is 15
 when it is left out. A larger value is read as 15, so `limit=30`, as in the
