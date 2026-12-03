@@ -104,12 +104,11 @@ routes = [
 kv_namespaces = [
     { binding = "kv_testnet", id = "f9a99aa9b36a4f84b0bf4988e824aa19" },
     { binding = "kv_mainnet", id = "2b5b3b5788ad42ea871470474f0221d7" },
-    # TODO: replace with the id printed by `npx wrangler kv namespace create kv_registry --env stage`
-    { binding = "kv_registry", id = "00000000000000000000000000000000" },
+    { binding = "kv_registry", id = "ab6241d344e3413e909b3e0679a338e9" },
 ]
-# [2] TODO: replace with the id printed by `npx wrangler d1 create c3-api-stage`
+# [2]
 d1_databases = [
-    { binding = "APP_DB", database_name = "c3-api-stage", database_id = "00000000-0000-0000-0000-000000000000", migrations_dir = "migrations" },
+    { binding = "APP_DB", database_name = "c3-api-stage", database_id = "96f849d8-0601-4331-a0c2-f7412ad19e83", migrations_dir = "migrations" },
 ]
 # [3] TODO: confirm the namespace ids are unused in the Cloudflare account
 ratelimits = [
@@ -149,8 +148,7 @@ routes = [
 kv_namespaces = [
     { binding = "kv_testnet", id = "ecf11fcd05ef43748e06efed8ba61aaa" },
     { binding = "kv_mainnet", id = "c64ee01fd2864608bbf039e36dd45ddb" },
-    # TODO: replace with the id printed by `npx wrangler kv namespace create kv_registry --env production`
-    { binding = "kv_registry", id = "00000000000000000000000000000000" },
+    { binding = "kv_registry", id = "27a5373af305456da0f948f6f1d87e2c" },
 ]
 # [2] TODO: replace with the id printed by `npx wrangler d1 create c3-api-production`
 d1_databases = [
