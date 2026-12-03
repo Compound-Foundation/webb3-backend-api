@@ -242,6 +242,8 @@ t.test('a namespace slow to take a write holds no answer: the records an outage 
   const market   = await request(`/market/${MAINNET}/${UNKNOWN}/summary`);
   t.ok(await settledWithin(Promise.all([ active.answer, networks.answer, market.answer ]), 5000),
     'the registry routes and a market route answer while those writes are held');
+  t.same([ active.handed, networks.handed, market.handed ].map(handed => handed.map(entry => entry.settled)), [ [ false ], [ false ], [ false ] ],
+    'each having handed its write of the pointer record to waitUntil, where it is held');
 
   held.release();
   t.same([ (await active.answer).status, (await networks.answer).status, (await market.answer).status ], [ 200, 200, 400 ],
