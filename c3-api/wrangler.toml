@@ -150,9 +150,9 @@ kv_namespaces = [
     { binding = "kv_mainnet", id = "c64ee01fd2864608bbf039e36dd45ddb" },
     { binding = "kv_registry", id = "27a5373af305456da0f948f6f1d87e2c" },
 ]
-# [2] TODO: replace with the id printed by `npx wrangler d1 create c3-api-production`
+# [2]
 d1_databases = [
-    { binding = "APP_DB", database_name = "c3-api-production", database_id = "00000000-0000-0000-0000-000000000000", migrations_dir = "migrations" },
+    { binding = "APP_DB", database_name = "c3-api-production", database_id = "7ec00678-4dfe-4187-afe9-42de87ea1fda", migrations_dir = "migrations" },
 ]
 # [3] TODO: confirm the namespace ids are unused in the Cloudflare account
 ratelimits = [
