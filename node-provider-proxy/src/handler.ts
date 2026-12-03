@@ -187,8 +187,8 @@ export async function handleRequest(
    * answered with its error, and a request it fails whole with 503; the
    * fallback such a failure activates takes the next requests that do not
    * ask so. c3-api's transaction history asks so for what it reads at and
-   * near the head, and for the check of the head that binds it, so that all
-   * of it comes from one chain.
+   * near the head, and for the check of the head, so that none of it is
+   * asked of another provider than the one the check asks.
    */
   const singleProvider            = request.headers.get('x-single-provider') === 'true';
   const retryIndividualFailedRpcs = settings.retryIndividualFailedRpcs && !singleProvider;
