@@ -361,6 +361,8 @@ t.test('a transaction history cursor from another version is refused', async t =
   const seed   = {
     [cursor]: {
       registryVersionId: '00000000-0000-4000-8000-00000000dead',
+      // the account the page is asked for, as a cursor names it: in lowercase
+      account: '0x420f253087044b8bcf028dd89f8fe83ba6275e84',
       profilesByAddress: {},
       filter:  { markets: [], actions: [], initiatedBy: [], contractAddresses: [], networks: [] },
       streamEvents: [],
@@ -397,6 +399,8 @@ t.test('a cursor from another version that reads the same streams carries on', a
   const seed   = {
     [cursor]: {
       registryVersionId: '00000000-0000-4000-8000-0000000000aa',
+      // the account the page is asked for, as a cursor names it: in lowercase
+      account: '0x420f253087044b8bcf028dd89f8fe83ba6275e84',
       profilesByAddress: {},
       // a filter this request does not repeat, which is the first thing checked after the version
       filter:  { markets: [ `1_${USDC}` ], actions: [], initiatedBy: [], contractAddresses: [], networks: [] },
@@ -454,6 +458,8 @@ t.test('a cursor issued before the registry is ended, as one of another version 
   };
   const payload = (overrides: Record<string, unknown>) => ({
     registryVersionId: '00000000-0000-4000-8000-0000000000bb',
+    // the account the pages are asked for, as a cursor names it: in lowercase
+    account: '0x420f253087044b8bcf028dd89f8fe83ba6275e84',
     profilesByAddress: {},
     // a filter this request does not repeat, which is the first thing checked after the version
     filter:  { markets: [ `1_${USDC}` ], actions: [], initiatedBy: [], contractAddresses: [], networks: [] },
@@ -534,6 +540,8 @@ t.test('a cursor is ended before its filter is resolved against the version now 
     'the version that issued them read WETH');
   const payload = (market: string) => ({
     registryVersionId: '00000000-0000-4000-8000-0000000000cc',
+    // the account the pages are asked for, as a cursor names it: in lowercase
+    account: '0x420f253087044b8bcf028dd89f8fe83ba6275e84',
     profilesByAddress: {},
     filter:  { markets: [ `1_${market}` ], actions: [], initiatedBy: [], contractAddresses: [], networks: [] },
     streamEvents: issued,

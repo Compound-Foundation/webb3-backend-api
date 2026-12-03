@@ -253,18 +253,18 @@ ends near the head as above, counted against the budget, and kept in the cursor,
 them and the next goes on there. A cursor also names the block of the item it
 stopped at: when the proxy refuses the range it stopped in on the next page,
 as QuickNode, standing in for Alchemy, refuses a range Alchemy answered
-whole, that page goes on in the finer range that holds the item, and a cursor
-kept before cursors named that block is ended then with
-`409 REGISTRY_VERSION_CHANGED`, once, as is a cursor whose item a reorg near
-the head has dropped from its range, or moved into a block of another hash,
-which the cursor tells by the hash it keeps of its item's block, and any
-cursor once a reorg has replaced the head its pagination started from, even
+whole, that page goes on in the finer range that holds the item. A cursor
+whose item a reorg near the head has dropped from its range, or moved into a
+block of another hash, which the cursor tells by the hash it keeps of its
+item's block, is ended with `409 REGISTRY_VERSION_CHANGED`, once, and so is
+any cursor once a reorg has replaced the head its pagination started from, even
 past the range the cursor stopped in, which it tells by the hash it keeps of
 that head: every page, once it has read, asks the proxy for the head's
 block, past every cache and of the top-ranked provider, as it asks for what
 it reads near the head, once for each network the pagination reads, even one whose
 streams it has read to their first blocks, so that it answers nothing read
-across a reorg, before it or while it read. A first page read across one
+across a reorg that stands then, whether the reorg came before the page or
+while it read. A first page read across one
 answers `409` too, and the client asks for it again. A page whose proxy has
 no block at the head fails with `503`, the first one too: the proxy can be
 behind the node that answered the head, or a reorg can have left the chain
@@ -273,7 +273,9 @@ one of a page's reads, as an item's block that no longer holds its
 transaction, or one near the head whose hash is not the one the item's log
 names, fails the page before it asks for the heads, with `500` or
 `503`, and asked again it answers `409`, or, without a cursor, the chain as
-it is now. A cursor kept before cursors named that hash goes on unchecked. A stream that
+it is now. Where the cursor keeps no hash of the head, the head is not asked
+for, and where it keeps none of its item's block, that block's hash is not
+compared. A stream that
 takes a finer range of 80
 logs or more lines up its later ranges at that level, until it takes one
 with fewer; a range already started or lined up, and a page's first range,
@@ -351,7 +353,9 @@ What that means for the endpoints:
   refused with `409 REGISTRY_VERSION_CHANGED`, whatever mainnet market its
   `markets[]` names, and the client restarts pagination. So is a cursor
   issued before the registry, which carries no version, whatever it reads,
-  and one whose ranges were of another size, whatever version answers it;
+  and one that names another size of its ranges or none, names no account,
+  or stops at an item without naming the item's block, whatever version
+  answers it;
 - routes that resolve no market — V2 and gas price — never read `APP_DB`,
   and governance reads it only to name the markets of proposal actions,
   which the static constants do not. The proposal list, and the vote
