@@ -200,20 +200,19 @@ interface Cursor {
   /*
    * The block of the item `transactionHash` names: when the node refuses the
    * range the cursor stopped in for its size, the next page reads it again
-   * from the finer range that holds this block. Null while it names no item,
-   * and in a cursor kept before cursors named it (StoredCursor), which is
-   * ended when the node refuses its range.
+   * from the finer range that holds this block. Null while it names no item:
+   * a cursor that holds it null at an item is ended (namesItemBlocks).
    */
   itemBlock: Eth.BlockNumber | null;
   /*
    * The head the stream's pagination started from: the latest block of its
    * network that the first page read. No page of the pagination caches a
    * range that ends fewer than the network's confirmations below it
-   * (isSettled), since a reorg can still change it. A cursor kept before
-   * cursors named it has its own `blockNumber` stand in for it
-   * (StoredCursor), which is no later than the head it was read from: that
-   * pagination leaves only a few more ranges uncached. A stream the first
-   * page reads no latest block for keeps 0, and so caches nothing.
+   * (isSettled), since a reorg can still change it. A stream the first page
+   * reads no latest block for keeps 0, and so caches nothing. A cursor that
+   * comes from one kept before cursors named the head holds the block that
+   * one stood at instead, no later than the head: its pagination caches no
+   * more ranges than the head would let it.
    */
   head: Eth.BlockNumber;
   /*
@@ -221,8 +220,9 @@ interface Cursor {
    * it was read in named it: when a later page finds the item in a block of
    * another hash, a reorg replaced that block, and may have moved items the
    * client has past it, so the client starts over. Null while it names no
-   * item, where the range named no hash (cached before items named it), and
-   * in a cursor kept before cursors named it.
+   * item, and where the range named no hash (cached before items named it)
+   * or the cursor stopped at the item before cursors named it: no page then
+   * compares the hash of the item's block.
    */
   itemBlockHash: string | null;
   /*
@@ -231,8 +231,8 @@ interface Cursor {
    * another hash, a reorg replaced it, and with it any block between it and
    * the blocks a reorg can no longer reach. It can have moved, dropped or
    * added items the pages read there, in any range, so the client starts
-   * over (headsStand). Null where the node named no hash, and in a cursor
-   * kept before cursors named it, which pages on unchecked.
+   * over (headsStand). Null where the node named no hash, or the pagination
+   * started before cursors named it: the head is then not checked.
    */
   headHash: string | null;
 };
@@ -273,25 +273,32 @@ type CursorPayload = {
  * carries no version, can still be sent, and so can one kept before its
  * streams named their first blocks, or the size of their ranges.
  */
-type StoredCursor = Omit<CursorPayload, 'registryVersionId' | 'account' | 'streamEvents' | 'cursors'> & {
+type StoredCursor = Omit<CursorPayload, 'registryVersionId' | 'account' | 'streamEvents'> & {
   registryVersionId?: string;
-  // a cursor kept before cursors named their account leaves it out, and is not checked: the cursors it leads to name the account it is sent for
+  /*
+   * a cursor kept before cursors named their account leaves it out, and is
+   * ended before its positions are read: which account's history they hold
+   * cannot be told. Cursors named their account after every field of their
+   * positions, so the positions of one that names it name every field
+   * (Cursor).
+   */
   account?: string;
   streamEvents: Array<Omit<StreamEvent, 'firstBlock' | 'stride'> & { firstBlock?: Eth.BlockNumber, stride?: number }>;
-  /*
-   * a cursor kept before every stream named whether it had ended leaves
-   * `ended` out of one that had not, one kept before finer ranges were read,
-   * `level` and `stay`: its ranges are of level 0, one kept before cursors
-   * named the block of their item, `itemBlock`, one kept before cursors
-   * named the head of their pagination, `head`, one kept before cursors
-   * named the hash of their item's block, `itemBlockHash`, and one kept
-   * before cursors named the hash of their head, `headHash`
-   */
-  cursors: { [key: string]: Omit<Cursor, 'ended' | 'level' | 'stay' | 'itemBlock' | 'head' | 'itemBlockHash' | 'headHash'> & { ended?: boolean, level?: number, stay?: number, itemBlock?: Eth.BlockNumber | null, head?: Eth.BlockNumber, itemBlockHash?: string | null, headHash?: string | null } };
 };
 
 function namesRanges(payload: StoredCursor): payload is StoredCursor & { streamEvents: StreamEvent[] } {
   return payload.streamEvents.every(stream => typeof stream.firstBlock === 'number' && typeof stream.stride === 'number');
+}
+
+/*
+ * Whether each of a cursor's positions that stops at an item names the
+ * item's block (Cursor.itemBlock). A cursor that names its account but holds
+ * a position that does not comes from a cursor kept before cursors named
+ * that block, through a page that named the account: it is ended, as the
+ * cursor it came from is.
+ */
+function namesItemBlocks(payload: StoredCursor): boolean {
+  return Object.values(payload.cursors).every(position => position.transactionHash === '0x0' || position.itemBlock !== null);
 }
 
 /*
@@ -746,11 +753,12 @@ async function getTransactionHistory(
     /*
      * Whether every head the pagination started from still stands, asked
      * once the page has read, so that it answers nothing read across a
-     * reorg, whether the reorg came before the page or while it read: once
-     * for each network the pagination reads, all at once, even one whose
-     * streams it has read to their first blocks, where a reorg can have
-     * dropped items the client has, and the history would end with them. A
-     * head whose hash the node did not name is not checked.
+     * reorg that stands then, whether the reorg came before the page or
+     * while it read: once for each network the pagination reads, all at
+     * once, even one whose streams it has read to their first blocks, where
+     * a reorg can have dropped items the client has, and the history would
+     * end with them. A head whose hash the cursor does not keep is not
+     * checked (Cursor.headHash).
      */
     async function headsStand(): Promise<void> {
       const checks: { [network: string]: Promise<void> } = {};
@@ -870,18 +878,13 @@ async function getTransactionHistory(
                  * hold only items the client has. The cursor moves to that
                  * range, still at its item, so a page that stops before
                  * taking it goes on there, and if the node refuses that range
-                 * too, it is read the same way a level below. A cursor kept
-                 * before cursors named the block of their item could have
-                 * stopped in any of the finer ranges, and is ended, as is one
-                 * whose item this range does not hold: the client starts
+                 * too, it is read the same way a level below. A cursor whose
+                 * item this range does not hold is ended: the client starts
                  * over, once.
                  */
                 const resumed = resumeAt[streamId];
                 let from = end;
-                if (resumed !== undefined && resumed.end === end && resumed.transactionHash !== '0x0') {
-                  if (resumed.itemBlock === null) {
-                    throw rangesChanged();
-                  }
+                if (resumed !== undefined && resumed.end === end && resumed.itemBlock !== null) {
                   if (finer !== null) {
                     const holding = finerRangeHolding(rangesOf(stream), { blockNumber: end, level }, finer, resumed.itemBlock);
                     if (holding === null) {
@@ -1057,7 +1060,7 @@ async function getTransactionHistory(
       }
     }
 
-    // The page answers only once every head its pagination started from still stands (headsStand)
+    // The page answers only once every head its pagination started from still stands, where its cursor keeps the head's hash (headsStand)
     await headsStand();
 
     // The history is done only once every stream it can answer from is read back to its first block
@@ -1207,8 +1210,10 @@ async function getTransactionHistory(
    * positions by network rather than by stream. It is ended as one of
    * another version is, whatever it reads, and the client starts over. So is
    * one kept before its streams named their first blocks and the size of
-   * their ranges, by its own version too, so that every cursor that goes on
-   * names them.
+   * their ranges, or one that names no account, by its own version too, so
+   * that every cursor that goes on names them, its account and every field
+   * of its positions (StoredCursor). So is one that stops at an item without
+   * naming the item's block (namesItemBlocks).
    *
    * The cursor is judged before the request's markets are resolved against
    * this version: they were resolved against the version that issued it,
@@ -1227,11 +1232,12 @@ async function getTransactionHistory(
     if (storedPayload === null) {
       return new Response('Cursor is invalid', { status: 400 });
     }
-    // a cursor sent for another account is refused before its version is judged: whatever the version, its positions say nothing of that account's history
+    // a cursor that names another account than the one it is sent for is refused before its version is judged: whatever the version, its positions say nothing of that account's history
     if (storedPayload.account !== undefined && storedPayload.account !== cursorAccount) {
       return new Response('Cursor is for another account', { status: 400 });
     }
     if (typeof storedPayload.registryVersionId !== 'string' || !namesRanges(storedPayload)
+      || storedPayload.account === undefined || !namesItemBlocks(storedPayload)
       || !readsSameStreams(storedPayload, streamEvents)) {
       throw new ApiError(
         'REGISTRY_VERSION_CHANGED',
@@ -1242,15 +1248,9 @@ async function getTransactionHistory(
         },
       );
     }
-    /*
-     * read into the order a new cursor has, which the cursor's id is a digest
-     * of; a cursor kept before cursors named their head has its own block
-     * stand in for it (Cursor), and one kept before cursors named their
-     * account takes the account it is sent for
-     */
-    const cursors = Object.entries(storedPayload.cursors).map(([ id, { ended, level, stay, itemBlock, head, itemBlockHash, headHash, ...kept } ]): [ string, Cursor ] => [ id, { ...kept, ended: ended === true, level: level ?? 0, stay: stay ?? level ?? 0, itemBlock: itemBlock ?? null, head: head ?? kept.blockNumber, itemBlockHash: itemBlockHash ?? null, headHash: headHash ?? null } ]);
+    // in the order a new cursor has, which the cursor's id is a digest of
     const { registryVersionId: _issuedAgainst, account: _account, ...stored } = storedPayload;
-    resumed = { registryVersionId: catalog.versionId, account: cursorAccount, ...stored, cursors: Object.fromEntries(cursors) };
+    resumed = { registryVersionId: catalog.versionId, account: cursorAccount, ...stored };
     resumedFrom = storedPayload.registryVersionId;
   }
 
