@@ -102,14 +102,19 @@ summaries, their history, the rewards routes and `/account/{address}/rewards`
 - `error`: the base asset could not be priced, or — for the rewards routes —
   a price the rewards are valued in: the reward token's, the base asset's, or
   the USD price a base-quoted reward is converted with. The base asset is
-  priced through the base feed the registry version names, and where that
-  one reverts, through the feed the market's Comet names at the block, so
-  its price fails only where neither answers. `/summary` still reports every
-  field that does not need a price that failed — the section on `/summary`
-  below says which — and its `total_collateral_value` leaves out a
-  collateral that could not be priced, as in `partially`. Elsewhere — on the
-  other routes, and on each such day of a history — only what identifies the
-  market is reported, with the node's message:
+  priced in the market's unit through the base feed the registry version
+  names, and where that one reverts, through the feed the market's Comet
+  names at the block, so that price fails only where neither answers. On a
+  market quoted in its base asset, its USD price is read through the USD
+  feed the version names alone, which the Comet does not name: where that
+  feed does not answer, the market's summaries and their history are
+  `error`, whichever base feed answered, and so are the rewards routes
+  wherever the rewards are valued with that price. `/summary` still reports
+  every field that does not need a price that failed — the section on
+  `/summary` below says which — and its `total_collateral_value` leaves out
+  a collateral that could not be priced, as in `partially`. Elsewhere — on
+  the other routes, and on each such day of a history — only what identifies
+  the market is reported, with the node's message:
 
 ```json
 { "chain_id": 1, "comet": { "address": "0xe85d…9293" }, "status": "error", "message": "execution reverted" }
@@ -913,10 +918,12 @@ Query parameters:
 
 Each action names its token by address, and by the symbol the active
 registry version gives it, and states its amount at the decimals the version
-read for the token. A token the version does not describe — a collateral a
-market listed, or a reward token it started paying, after the version was
-imported — has an empty `symbol`, and its amount is read at the decimals the
-token itself reports, until a version describes it.
+read for the token. The token is looked up among every market of the network
+that is not `disabled`, so a collateral a market listed after the version
+was imported takes the symbol and decimals of another market that has it. A
+token none of them has — such a collateral, or a reward token a market
+started paying after the import — has an empty `symbol`, and its amount is
+read at the decimals the token itself reports, until a version describes it.
 
 A cursor holds a position in the logs of every market whose history its
 version serves, whatever `markets[]` keeps. Markets that share a rewards
