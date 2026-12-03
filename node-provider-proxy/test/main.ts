@@ -898,11 +898,11 @@ test('a request that asks for a single provider, which that provider fails whole
 /*
  * While a fallback stands in, a request that asks for a single provider is
  * still asked of the top-ranked one, and so is the next once the fallback
- * has expired, so that what a page reads near the head comes from one chain
- * however the fallback comes and goes between its requests; a request that
- * does not ask so goes to the fallback. Before, it went to whichever the
- * proxy had selected, and a fallback that expired between two of a page's
- * requests split them across two chains.
+ * has expired, so that what a page reads near the head is asked of one
+ * provider however the fallback comes and goes between its requests; a
+ * request that does not ask so goes to the fallback. Before, it went to
+ * whichever the proxy had selected, and a fallback that expired between two
+ * of a page's requests split them across two providers.
  */
 test('requests that ask for a single provider are asked of the top-ranked provider while a fallback stands in and after it expires', async () => {
   const env = makeTestEnv({});
