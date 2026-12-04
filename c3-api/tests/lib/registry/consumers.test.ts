@@ -1177,7 +1177,10 @@ t.test('a contract listed as a token and as a price feed is named as the token',
  * named as the market where the version serves it, or where it holds it
  * disabled and no market lists it, and as the token where it holds it
  * disabled and another market lists it. A transfer of uint256's maximum,
- * which the Comet reads as the whole balance, is shown as it was made.
+ * which the Comet reads as the whole balance, is shown as it was made. A
+ * price feed at the Comet's address gives way to it: a version may state the
+ * Comet by mistake as the replacement of a remap, or as a market's USD or
+ * reward feed, since a Comet has decimals too.
  */
 t.test('an amount of a Comet is written at its base asset\'s scale, whoever lists it', async t => {
   // digits only, so that checksumming leaves it as it is
@@ -1265,6 +1268,49 @@ t.test('an amount of a Comet is written at its base asset\'s scale, whoever list
   }
   t.match(await described(listing('disabled', 'enabled', false, false)), AMOUNTS('cUSDCv3'),
     'a disabled market\'s Comet that no market lists is named as the market, at its base asset\'s 6 decimals');
+
+  /*
+   * A feed at the Comet's address, at 8 decimals: the chain would answer the
+   * Comet's 6, but a scale taken from the feed then fails too. First, a remap
+   * of the network that states it as the feed a collateral is priced by.
+   */
+  const weth = snapshot.networks.find(network => network.chainId === 1)!.markets.find(market => market.deploymentKey === 'weth')!;
+  const misremap: PriceExceptionV1 = {
+    kind:                 'deprecated_price_remap',
+    priceFeedAddress:     weth.collateralAssets[0]!.priceFeed.address,
+    replacementPriceFeed: { address: USDC, decimals: 8 },
+    provenance:           'the collateral\'s feed is deprecated',
+    expiresAt:            null,
+  };
+  // the USDC market disabled, and every other market of the network as given
+  const misremapped = (others: MarketV1['status']) => catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market => ({
+        ...market,
+        status:    market.deploymentKey === 'usdc' ? 'disabled' as const : others,
+        isDefault: false,
+      })),
+      priceExceptions: [ ...network.priceExceptions, misremap ],
+    }),
+  });
+  t.match(await described(misremapped('enabled')), AMOUNTS('cUSDCv3'),
+    'and so where a remap of its network states its address as a replacement feed, while the network serves another market');
+  t.match(await described(misremapped('disabled')), AMOUNTS('cUSDCv3'), 'and once it serves none');
+  // the USD feed of the served WETH market
+  const misquoted = catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market => (
+        market.deploymentKey === 'usdc' ? { ...market, status: 'disabled' as const, isDefault: false }
+        : market.deploymentKey === 'weth' ? { ...market, baseAsset: { ...market.baseAsset, usdPriceFeed: { address: USDC, decimals: 8 } } }
+        : market
+      )),
+    }),
+  });
+  t.match(await described(misquoted), AMOUNTS('cUSDCv3'), 'and where a served market states its address as its USD feed');
 });
 
 /*
@@ -1388,10 +1434,14 @@ t.test('a token the constants also name keeps their name, at the version\'s scal
   });
   const transfer = describedByConstants(USDC_TOKEN, 'transfer(address,uint256)', amountTo(RECIPIENT, '1000000000'));
   t.match(transfer.title, /^Transfer 1000\.00 \[USDC\]/, 'the constants write it at their 6 decimals');
+  const cUSDC    = (Eth.wellKnownContractsByNetwork[MAINNET] as any)['cUSDC']['default'].address as string;
+  const reserves = describedByConstants(cUSDC, '_reduceReserves(uint256)', defaultAbiCoder.encode([ 'uint256' ], [ 1_000_000_000n ]));
+  t.equal(reserves.title, 'Reduce reserves of cUSDC by 1000.00 USDC', 'and so a V2 market\'s reserve reduction of it');
 
-  await readsDescribing([ transfer ], async () => rescaled);
+  await readsDescribing([ transfer, reserves ], async () => rescaled);
   t.match(transfer.title, new RegExp(`^Transfer 10\\.00 \\[USDC\\]\\(https://etherscan\\.io/address/${USDC_TOKEN}\\) to `),
     'the version\'s 8 decimals write it as ten, under the constants\' name and link');
+  t.equal(reserves.title, 'Reduce reserves of cUSDC by 10.00 USDC', 'and so does a V2 market\'s reserve reduction of it');
   t.equal((Eth.wellKnownContractsByNetwork[MAINNET] as any)[USDC_TOKEN].decimals, 6, 'and the constants are left as they are');
 });
 
