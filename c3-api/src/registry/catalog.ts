@@ -274,11 +274,11 @@ function baseOf(network: KnownNetwork.Name, market: MarketV1): Comet['base'] {
  * names it: by its contract name, or its label where it has none, unless
  * another market lists the Comet as a collateral, which then names it as
  * that token (withUnservedMarkets). Its Comet carries its base, as a served
- * market's does (cometOf), so that a cap or a bridged amount of it is
- * written at its base asset's decimals (decimalsAt); beside it, its base,
- * reward and collateral tokens and every feed it reads, the reward token
- * only where the market pays one and its feed only where the version prices
- * it.
+ * market's does (cometOf), so that a cap or an amount of it is written as a
+ * token's is, at its base asset's decimals (tokenDecimalsOf); beside it, its
+ * base, reward and collateral tokens and every feed it reads, the reward
+ * token only where the market pays one and its feed only where the version
+ * prices it.
  */
 function unservedMarketOf(network: KnownNetwork.Name, market: MarketV1, comet: Address): UnservedMarket {
   const block      = market.creationBlock;

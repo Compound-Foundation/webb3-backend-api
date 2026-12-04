@@ -529,12 +529,13 @@ none, so the cap or the bridged amount of a token neither the constants nor
 the version know — such as one added to a market since the version was
 imported — is written at 18 decimals until a version describes it. A
 contract the version lists as a token is named as the token even where it
-is a price feed too. A cap or a bridged amount of a Comet the version
-holds, which is a token too, is written at the decimals of its base asset,
-and a transfer or an approval of it is shown as it was made. Where another
-market lists such a Comet as a collateral, it keeps its market's name if
-the version serves that market, and is named and read as that token if it
-holds it disabled. Three feeds read as their address whether the registry
+is a price feed too. A Comet the version holds is a token too, at the
+decimals of its base asset: a cap or an amount of it is written as a
+token's is. Where another market lists such a Comet as a collateral, it
+keeps its market's name if the version serves that market, and is named as
+that token if it holds it disabled. A transfer of uint256's maximum is
+shown as it was made, whatever the token: a Comet reads that amount as the
+whole balance. Three feeds read as their address whether the registry
 answers or not, since the constants no longer name them and no market of
 the version reads them: COMP / wstETH on Ethereum
 (`0x39b44c5d7469f50E9500A2de36d9e3DbB6f9278e`), AERO / USD on Base
