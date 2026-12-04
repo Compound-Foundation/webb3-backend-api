@@ -2563,7 +2563,7 @@ is rolled back, event and all, and the request answers `409` with
 `TOKEN_LEFT_REGISTRY`.
 
 ```sh
-$ curl -X PATCH 'localhost:8787/registry/v1/admin/networks/1/tokens/0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2/policy' \
+$ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/tokens/0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2/policy' \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d '{"isStrategic": true, "reason": "Approved by governance"}'
 ```
@@ -2686,6 +2686,9 @@ body is a list as the export answers it, edited, of 1 to 500 rows and at most
 - `registryVersion` says where the list was exported from, and is not checked:
   a decision belongs to no version.
 
+An export longer than that is reviewed and applied in parts, each a list of
+at most 500 rows: a token a list does not name keeps its decision.
+
 A malformed body answers `400` with every problem of every row in
 `details.problems`. A well-formed one answers `200`, with each row's
 `problem` in place of refusing:
@@ -2758,7 +2761,7 @@ nothing.
 ```
 
 ```sh
-$ curl -X POST 'localhost:8787/registry/v1/admin/token-policies/apply' \
+$ curl --disable -X POST 'localhost:8787/registry/v1/admin/token-policies/apply' \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     --data @token-policies.json
 ```
@@ -2824,7 +2827,7 @@ the command records the decisions in force for the active reads to answer
 with while the database cannot be reached.
 
 ```sh
-$ curl -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840/collaterals/0xd5F7838F5C461fefF7FE49ea5ebaF7728bB0ADfa/deprecated' \
+$ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840/collaterals/0xd5F7838F5C461fefF7FE49ea5ebaF7728bB0ADfa/deprecated' \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d '{"isDeprecated": true, "reason": "Deprecated collateral of the USDT market"}'
 ```
@@ -2920,6 +2923,9 @@ body is a list as the export answers it, edited, of 1 to 500 rows and at most
   what the active version does not hold, and are not read: a decision belongs
   to no version.
 
+An export longer than that is reviewed and applied in parts, each a list of
+at most 500 rows: a collateral a list does not name keeps its decision.
+
 A first bring-up sends the collaterals the app hid by a list of its own,
 checked in as
 [`c3-api/registry/seed/production.deprecated-collaterals.json`](./registry/seed/README.md#the-deprecated-collaterals),
@@ -3006,7 +3012,7 @@ force, as a single change does.
 ```
 
 ```sh
-$ curl -X POST 'localhost:8787/registry/v1/admin/deprecated-collaterals/apply' \
+$ curl --disable -X POST 'localhost:8787/registry/v1/admin/deprecated-collaterals/apply' \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     --data @deprecated-collaterals.json
 ```
@@ -3089,7 +3095,7 @@ records the hidden decisions in force, apart from the deprecated ones, for
 reached.
 
 ```sh
-$ curl -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0xc3d688B66703497DAA19211EEdff47f25384cdc3/collaterals/0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee/hidden' \
+$ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0xc3d688B66703497DAA19211EEdff47f25384cdc3/collaterals/0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee/hidden' \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d '{"isHidden": true, "reason": "Not shown by discovery in the USDC market"}'
 ```
@@ -3188,6 +3194,9 @@ body is a list as the export answers it, edited, of 1 to 500 rows and at most
   what the active version does not hold, and are not read: a decision belongs
   to no version.
 
+An export longer than that is reviewed and applied in parts, each a list of
+at most 500 rows: a collateral a list does not name keeps its decision.
+
 A malformed body answers `400` with every problem of every row in
 `details.problems`. A well-formed one answers `200`, with each row's
 `problem` in place of refusing:
@@ -3269,7 +3278,7 @@ decisions in force, as a single change does.
 ```
 
 ```sh
-$ curl -X POST 'localhost:8787/registry/v1/admin/hidden-collaterals/apply' \
+$ curl --disable -X POST 'localhost:8787/registry/v1/admin/hidden-collaterals/apply' \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     --data @hidden-collaterals.json
 ```

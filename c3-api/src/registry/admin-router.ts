@@ -270,9 +270,10 @@ const MAX_OVERLAYS_BODY_BYTES  = 512 * 1024;
 
 /*
  * A list of one kind's decisions in one request: every subject of every
- * network of a registry fits, with a reason on each row. The list is written
- * as a handful of statements whatever its length, so the bound is the body,
- * not D1.
+ * network of the registry today fits, with a reason on each row, and a longer
+ * export is reviewed and applied in parts (API.md). The list is written as a
+ * handful of statements whatever its length, and its reason is bound once,
+ * so the bound is the body, not D1.
  */
 const MAX_DECISIONS_PER_REQUEST = 500;
 const MAX_DECISIONS_BODY_BYTES  = 1024 * 1024;

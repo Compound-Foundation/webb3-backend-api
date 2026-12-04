@@ -5,7 +5,7 @@ import type { ActiveMarketV1, ActiveSnapshotV1, RegistrySnapshotV1 } from '../..
 import type { CollateralOfComet } from '../../../src/registry/collateral-decision-repository.js';
 import { DEPRECATED_RECORD, HIDDEN_RECORD } from '../../../src/registry/collateral-decisions.js';
 import type { RecordedKind } from '../../../src/registry/decision-records.js';
-import { markedDecisions } from '../../../src/registry/decision-records.js';
+import { markedDecisions, recordDecisions } from '../../../src/registry/decision-records.js';
 
 import { consoleLines } from '../../util/console.js';
 import { executionContext, settledWithin } from '../../util/execution-context.js';
@@ -436,6 +436,157 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
       t.same(await recorded(store, kind.record.key), decisions, `with the ${adjective} decisions in force once it committed`);
       t.equal(await store.get(other.record.key), kept, `and leaves the record of the ${other.decisions.adjective} ones alone`);
     }
+  });
+
+  /*
+   * A command that finds a read of its isolate recording the decisions it
+   * committed waits for that check rather than write them twice, and writes
+   * them itself where the check did not leave them in the record: KV refused
+   * the read's write, so an outage right after the command would otherwise
+   * answer with the decisions before it.
+   */
+  t.test(`a command records its ${adjective} decisions itself where the read it waited for could not`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const warnings: unknown[] = [];
+    const weEth = collateral('usdc', 'weETH');
+    const store = MemoryKv({});
+    let refuse = true;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let writing!: () => void;
+    const started = new Promise<void>(resolve => { writing = resolve; });
+    const kv = bindingOf(store, {
+      put: async (_parameters, write) => {
+        if (!refuse) {
+          await write();
+          return;
+        }
+        refuse = false;
+        writing();
+        await released;
+        throw new Error('KV refused the write');
+      },
+    });
+    const deps = depsOf(registry.db, kv, warnings);
+
+    await decide(kind, 'usdc', 'weETH', true);
+    const reading = markedDecisions(kind.record, deps);
+    await started;
+    const commanding = recordDecisions(kind.record, deps);
+    t.notOk(await settledWithin(commanding, 300), 'the command waits for the check of the read under way');
+    release();
+    await Promise.all([ reading, commanding ]);
+    t.same(warnings, [ `${label} record unwritable` ], 'whose write KV refused');
+    t.same(await recorded(store, kind.record.key), [ weEth ], 'and then writes the decisions itself');
+  });
+
+  /*
+   * What a command records once it has waited is what the database holds
+   * then: a command that committed while it waited may have recorded later
+   * decisions, which the ones it read before must not put back.
+   */
+  t.test(`a command that waited for a read records the ${adjective} decisions the database holds once it is done`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const warnings: unknown[] = [];
+    const weEth = collateral('usdc', 'weETH');
+    const mEth  = collateral('usdt', 'mETH');
+    const store = MemoryKv({});
+    let refuse = true;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let writing!: () => void;
+    const started = new Promise<void>(resolve => { writing = resolve; });
+    const kv = bindingOf(store, {
+      put: async (_parameters, write) => {
+        if (!refuse) {
+          await write();
+          return;
+        }
+        refuse = false;
+        writing();
+        await released;
+        throw new Error('KV refused the write');
+      },
+    });
+    const deps = depsOf(registry.db, kv, warnings);
+
+    await decide(kind, 'usdc', 'weETH', true);
+    const reading = markedDecisions(kind.record, deps);
+    await started;
+    const first = recordDecisions(kind.record, deps);
+    t.notOk(await settledWithin(first, 300), 'the first command waits for the check of the read under way');
+    await decide(kind, 'usdt', 'mETH', true);
+    await recordDecisions(kind.record, deps);
+    t.same(await recorded(store, kind.record.key), [ mEth, weEth ], 'a second command records both decisions meanwhile');
+    release();
+    await Promise.all([ reading, first ]);
+    t.same(warnings, [ `${label} record unwritable` ], 'KV refuses the read\'s write');
+    t.same(await recorded(store, kind.record.key), [ mEth, weEth ], 'and the first command records both too, not the one it read before');
+  });
+
+  /*
+   * Where the database stops answering while the command waits, it cannot
+   * read them again, and records the decisions it read right after it
+   * committed, which hold its own: the outage that follows answers with its
+   * decision.
+   */
+  t.test(`a command that waited for a read records the ${adjective} decisions it read before where the database stops answering`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const warnings: unknown[] = [];
+    const weEth = collateral('usdc', 'weETH');
+    const store = MemoryKv({});
+    let refuse = true;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let writing!: () => void;
+    const started = new Promise<void>(resolve => { writing = resolve; });
+    const kv = bindingOf(store, {
+      put: async (_parameters, write) => {
+        if (!refuse) {
+          await write();
+          return;
+        }
+        refuse = false;
+        writing();
+        await released;
+        throw new Error('KV refused the write');
+      },
+    });
+    let down = false;
+    const deps = depsOf(failingStatements(registry.db, NO_STATEMENT, { down: () => down }), kv, warnings);
+
+    await decide(kind, 'usdc', 'weETH', true);
+    const reading = markedDecisions(kind.record, deps);
+    await started;
+    const commanding = recordDecisions(kind.record, deps);
+    t.notOk(await settledWithin(commanding, 300), 'the command waits for the check of the read under way');
+    down = true;
+    release();
+    await Promise.all([ reading, commanding ]);
+    t.same(warnings, [ `${label} record unwritable`, `${label} decisions not read again: recording the ones read before` ],
+      'KV refuses the read\'s write, and the database the command\'s second read');
+    t.same(await recorded(store, kind.record.key), [ weEth ], 'and the command records the decisions it read before');
+    const outage = await markedDecisions(kind.record, deps);
+    t.same([ outage.recorded, outage.decisions.subjects ], [ true, [ weEth ] ], 'which the outage answers with');
+  });
+
+  /*
+   * Where the database does not answer the command's read right after it
+   * committed, the command has no decisions to record, and leaves the record
+   * as it was rather than write it without them: a later read records them.
+   */
+  t.test(`a command that cannot read the ${adjective} decisions it committed leaves the record as it was`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const warnings: unknown[] = [];
+    const mEth  = collateral('usdt', 'mETH');
+    const store = MemoryKv({});
+    await store.put(kind.record.key, JSON.stringify({ at: '2026-10-01T00:00:00.000Z', collaterals: [ mEth ] }));
+    const deps = depsOf(failingStatements(registry.db, NO_STATEMENT, { down: () => true }), store, warnings);
+
+    await decide(kind, 'usdc', 'weETH', true);
+    await recordDecisions(kind.record, deps);
+    t.same(warnings, [ `${label} record not written: the decisions could not be read` ], 'the database does not answer its read');
+    t.same(await recorded(store, kind.record.key), [ mEth ], 'and the record keeps the decisions it held');
   });
 
   t.test(`a read takes the ${adjective} decisions from the database, and from the record while it cannot be reached`, async t => {

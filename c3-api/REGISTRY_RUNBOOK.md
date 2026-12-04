@@ -1313,13 +1313,13 @@ show it to a developer.
 ### 8. Mark the initial deprecated collaterals
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/review" \
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/deprecated-collaterals/review" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data-binary @c3-api/registry/seed/production.deprecated-collaterals.json > review.json
-jq 'if .error then .error else .summary, (.collaterals[] | select(.problem != null)) end' review.json
+  --data-binary @c3-api/registry/seed/production.deprecated-collaterals.json > review.json \
+  && jq 'if .error then .error else .summary, (.collaterals[] | select(.problem != null)) end' review.json
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/deprecated-collaterals/review
@@ -1348,10 +1348,10 @@ is not announced.
 nothing after them. Then apply what it changes, right after the review,
 with the command of step 3 of
 [A reviewed list of deprecated collaterals](#a-reviewed-list-of-deprecated-collaterals):
-it reads this `review.json`, and answers `"changed": 20`. In Postman, when
-the review shows `"change": 20`, every row of the file changes, so send the
-file to `…/deprecated-collaterals/apply` as it went to the review; otherwise
-write the body as that step says.
+it reads this `review.json`, and answers `"changed": 20`. In Postman, for a
+worker on your own machine, when the review shows `"change": 20`, every row
+of the file changes, so send the file to `…/deprecated-collaterals/apply` as
+it went to the review; otherwise write the body as that step says.
 
 In an environment where the list was applied before, the review shows
 `"change": 0` and `"unchanged": 20`: there is nothing to apply, and the
@@ -1368,7 +1368,9 @@ one of them is the frontend's question, and the file changes by a pull
 request ([its README](./registry/seed/README.md#the-deprecated-collaterals)).
 `503` `REGISTRY_NOT_ACTIVE` means nothing is on yet: step 6 first. Any other
 `error` in place of the summary is in
-[When something goes wrong](#when-something-goes-wrong).
+[When something goes wrong](#when-something-goes-wrong). A `curl: (N) …`
+line is a request that did not reach the API, and a `jq` parse error an
+answer that is not JSON, such as an error page: run the review again.
 
 ## When the source changes
 
@@ -2106,12 +2108,12 @@ version on, it needs nobody's approval, and it is not announced. The same
 holds for deprecating and hiding a collateral.
 
 ```sh
-curl -s -X PATCH "$API/registry/v1/admin/networks/1/tokens/0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2/policy" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PATCH "$API/registry/v1/admin/networks/1/tokens/0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2/policy" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"isStrategic": true, "reason": "Approved by governance"}' | jq
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 PATCH {{API}}/registry/v1/admin/networks/1/tokens/0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2/policy
@@ -2130,12 +2132,12 @@ To see every token of a chain with its mark, and one token's history (newest
 change first):
 
 ```sh
-curl -s "$API/registry/v1/admin/networks/1/tokens" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/networks/1/tokens" -H "Authorization: Bearer $TOKEN" \
   | jq '.tokens[] | select(.isStrategic) | {symbol, address, updatedAt, updatedBy}'
-curl -s "$API/registry/v1/admin/networks/1/tokens/<address>/policy" -H "Authorization: Bearer $TOKEN" | jq .events
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/networks/1/tokens/<address>/policy" -H "Authorization: Bearer $TOKEN" | jq .events
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/networks/1/tokens
@@ -2158,11 +2160,17 @@ type an address: the first one gives you every token as a file.
 mark, in the form the next two requests take:
 
 ```sh
-curl -s "$API/registry/v1/admin/token-policies" -H "Authorization: Bearer $TOKEN" > token-policies.json
-jq 'if .error then .error else (.policies | length) end' token-policies.json   # how many tokens, or why not
+rm -f token-policies.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/token-policies" -H "Authorization: Bearer $TOKEN" > token-policies.json \
+  && jq 'if .error then .error else (.policies | length) end' token-policies.json
 ```
 
-Postman:
+`jq` counts the tokens in the file, or shows the error the request got. The
+command removes the last `token-policies.json` first, so a request the
+routing check refused leaves no old file to edit. A `curl: (N) …` line is a
+request that did not reach the API, and a `jq` parse error an answer that is
+not JSON, such as an error page: run it again.
+
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/token-policies
@@ -2173,19 +2181,21 @@ Authorization: Bearer {{TOKEN}}
 on the approved tokens (or `false` to take a mark away) and write why in the
 `"reason"` at the top. A row may carry its own `"reason"`, which wins. Leave
 every other row as it is, or delete it: a row that changes nothing needs no
-reason, and a token the list does not name is left as it is. Step 3 applies
-only the rows the review shows as changes.
+reason, and a token the list does not name is left as it is. A list takes at
+most 500 rows: if `jq` counted more, delete the rows that change nothing, or
+take the file through steps 2 and 3 in parts of at most 500 rows each. Step
+3 applies only the rows the review shows as changes.
 
 **2. See what it would change** — this writes nothing, and keeps the answer
 for step 3:
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/token-policies/review" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data @token-policies.json > review.json
-jq 'if .error then .error else .summary, (.policies[] | select(.action == "change" or .problem != null)) end' review.json
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/token-policies/review" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @token-policies.json > review.json \
+  && jq 'if .error then .error else .summary, (.policies[] | select(.action == "change" or .problem != null)) end' review.json
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/token-policies/review
@@ -2201,33 +2211,42 @@ API answers `400 the request body must be JSON`.
 
 **You should see** `"problems": 0`, and under `change` exactly the tokens the
 list decides, each with what it is now (`current`), what the list wants
-(`requested`) and the reason it will be recorded with. A row with a `problem` names a chain or a token the version that
-is on does not hold, a symbol that is not that token's, or a change without a
-reason; fix the file and review it again.
+(`requested`) and the reason it will be recorded with. A row with a
+`problem` names a chain or a token the version that is on does not hold, a
+symbol that is not that token's, or a change without a reason; fix the file
+and review it again. The command removes the last `review.json` before it
+sends anything, so a request the routing check refused leaves step 3 nothing
+to apply.
 
 **3. Apply what it changes** — right after the review:
 
 ```sh
-jq 'if .error then error("the review failed: \(.error.message)")
+jq -cn '(try input catch error("no review to apply: review the file again"))
+  | if .error then error("the review failed: \(.error.message)")
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, policies: [.policies[] | select(.action == "change") | {chainId, tokenAddress, symbol, isStrategic: .requested, reason}]}
+    else [.policies[] | select(.action == "change")] as $changes
+      | ($changes | group_by(.reason) | max_by(length) | .[0].reason) as $shared
+      | {reason: $shared, policies: [$changes[] | {chainId, tokenAddress, symbol, isStrategic: .requested, reason: (if .reason == $shared then null else .reason end)}]}
     end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/token-policies/apply" -H "Authorization: Bearer $TOKEN" \
+  && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/token-policies/apply" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' --data @reviewed.json \
   | jq 'if .error then .error else .summary end'
 ```
 
 `jq` writes to `reviewed.json` only the rows the review shows under `change`,
-each with the `reason` the review showed, which is the one the change is
-recorded with, and the `symbol` the version names. If the review answered an
-error, found problems or shows no change, `jq` says so, and nothing is sent.
+each with the `symbol` the version names and the `reason` the review showed,
+which is the one the change is recorded with: the reason most of them share
+is written once, at the top, and a row's own only where it differs. If the
+review answered an error, found problems, shows no change or got no answer,
+`jq` says so, and nothing is sent.
 
-Postman: the same request as step 2, to `…/token-policies/apply`, with
-`reviewed.json` as the body. Without `jq`, write the body from the rows the
-review shows under `change`: `{"reason": null, "policies": [ … ]}`, each row
-with its `chainId`, `tokenAddress`, `symbol`, `requested` as `isStrategic`,
-and `reason`.
+Postman, for a worker on your own machine: the same request as step 2, to
+`…/token-policies/apply`, with `reviewed.json` as the body. Without `jq`,
+write the body from the rows the review shows under `change`:
+`{"reason": "<the list's reason>", "policies": [ … ]}`, each row with its
+`chainId`, `tokenAddress`, `symbol`, `requested` as `isStrategic`, and its
+`reason` where it is not the list's.
 
 **You should see** `"changed"` equal to the number of changes the review
 showed. Apply compares `reviewed.json` with the decisions in force when it
@@ -2265,12 +2284,12 @@ it back. You can only decide about a collateral of a market of the version
 that is on, and every change needs a reason, which is kept with who made it.
 
 ```sh
-curl -s -X PATCH "$API/registry/v1/admin/networks/1/markets/0x3afdc9bca9213a35503b077a6072f3d0d5ab0840/collaterals/0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa/deprecated" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PATCH "$API/registry/v1/admin/networks/1/markets/0x3afdc9bca9213a35503b077a6072f3d0d5ab0840/collaterals/0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa/deprecated" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"isDeprecated": true, "reason": "Deprecated collateral of the USDT market"}' | jq
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 PATCH {{API}}/registry/v1/admin/networks/1/markets/0x3afdc9bca9213a35503b077a6072f3d0d5ab0840/collaterals/0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa/deprecated
@@ -2295,7 +2314,7 @@ minutes (`REGISTRY_SNAPSHOT_CACHE_TTL_S`):
 One collateral's decision, with its history, newest change first:
 
 ```sh
-curl -s "$API/registry/v1/admin/networks/1/markets/<comet>/collaterals/<token>/deprecated" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/networks/1/markets/<comet>/collaterals/<token>/deprecated" \
   -H "Authorization: Bearer $TOKEN" | jq
 ```
 
@@ -2316,11 +2335,17 @@ version that is on, with its decision, in the form the next two requests
 take:
 
 ```sh
-curl -s "$API/registry/v1/admin/deprecated-collaterals" -H "Authorization: Bearer $TOKEN" > deprecated-collaterals.json
-jq 'if .error then .error else (.collaterals | length) end' deprecated-collaterals.json   # how many collaterals, or why not
+rm -f deprecated-collaterals.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/deprecated-collaterals" -H "Authorization: Bearer $TOKEN" > deprecated-collaterals.json \
+  && jq 'if .error then .error else (.collaterals | length) end' deprecated-collaterals.json
 ```
 
-Postman:
+`jq` counts the collaterals in the file, or shows the error the request got.
+The command removes the last `deprecated-collaterals.json` first, so a
+request the routing check refused leaves no old file to edit. A
+`curl: (N) …` line is a request that did not reach the API, and a `jq` parse
+error an answer that is not JSON, such as an error page: run it again.
+
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/deprecated-collaterals
@@ -2330,22 +2355,24 @@ Authorization: Bearer {{TOKEN}}
 (**Save Response → Save to a file**.) Edit the file: set `"isDeprecated": true`
 on the collaterals the list decides (or `false` to make one current again) and
 write why in the `"reason"` at the top. A row may carry its own `"reason"`,
-which wins. Leave every other row as it is, or delete it. A row's
-`deploymentKey` and `symbol` are there for you to read, and are checked: a
-market or a symbol that is not the one the version that is on names is
-refused. `retained` is not read. Step 3 applies only the rows the review
-shows as changes.
+which wins. Leave every other row as it is, or delete it: a collateral the
+list does not name is left as it is. A list takes at most 500 rows: if `jq`
+counted more, delete the rows that change nothing, or take the file through
+steps 2 and 3 in parts of at most 500 rows each. A row's `deploymentKey` and
+`symbol` are there for you to read, and are checked: a market or a symbol
+that is not the one the version that is on names is refused. `retained` is
+not read. Step 3 applies only the rows the review shows as changes.
 
 **2. See what it would change** — this writes nothing, and keeps the answer
 for step 3:
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/review" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data @deprecated-collaterals.json > review.json
-jq 'if .error then .error else .summary, (.collaterals[] | select(.action == "change" or .problem != null)) end' review.json
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/deprecated-collaterals/review" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @deprecated-collaterals.json > review.json \
+  && jq 'if .error then .error else .summary, (.collaterals[] | select(.action == "change" or .problem != null)) end' review.json
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/deprecated-collaterals/review
@@ -2361,32 +2388,38 @@ list wants (`requested`) and the reason it will be recorded with. A row with
 a `problem` names a chain or a Comet the version that is on does not hold, a
 token that is not a collateral of that Comet, a market or a symbol that is
 not that row's, or a change without a reason; fix the file and review it
-again.
+again. The command removes the last `review.json` before it sends anything,
+so a request the routing check refused leaves step 3 nothing to apply.
 
 **3. Apply what it changes** — right after the review:
 
 ```sh
-jq 'if .error then error("the review failed: \(.error.message)")
+jq -cn '(try input catch error("no review to apply: review the file again"))
+  | if .error then error("the review failed: \(.error.message)")
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, collaterals: [.collaterals[] | select(.action == "change") | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isDeprecated: .requested, reason}]}
+    else [.collaterals[] | select(.action == "change")] as $changes
+      | ($changes | group_by(.reason) | max_by(length) | .[0].reason) as $shared
+      | {reason: $shared, collaterals: [$changes[] | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isDeprecated: .requested, reason: (if .reason == $shared then null else .reason end)}]}
     end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
+  && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/deprecated-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' --data @reviewed.json \
   | jq 'if .error then .error else .summary end'
 ```
 
 `jq` writes to `reviewed.json` only the rows the review shows under `change`,
-each with the `reason` the review showed, which is the one the change is
-recorded with, and the `deploymentKey` and `symbol` the version names. If the
-review answered an error, found problems or shows no change, `jq` says so,
-and nothing is sent.
+each with the `deploymentKey` and `symbol` the version names and the `reason`
+the review showed, which is the one the change is recorded with: the reason
+most of them share is written once, at the top, and a row's own only where
+it differs. If the review answered an error, found problems, shows no
+change or got no answer, `jq` says so, and nothing is sent.
 
-Postman: the same request as step 2, to `…/deprecated-collaterals/apply`,
-with `reviewed.json` as the body. Without `jq`, write the body from the rows
-the review shows under `change`: `{"reason": null, "collaterals": [ … ]}`,
-each row with its `chainId`, `cometAddress`, `deploymentKey`, `tokenAddress`,
-`symbol`, `requested` as `isDeprecated`, and `reason`.
+Postman, for a worker on your own machine: the same request as step 2, to
+`…/deprecated-collaterals/apply`, with `reviewed.json` as the body. Without
+`jq`, write the body from the rows the review shows under `change`:
+`{"reason": "<the list's reason>", "collaterals": [ … ]}`, each row with its
+`chainId`, `cometAddress`, `deploymentKey`, `tokenAddress`, `symbol`,
+`requested` as `isDeprecated`, and its `reason` where it is not the list's.
 
 **You should see** `"changed"` equal to the number of changes the review
 showed. Apply compares `reviewed.json` with the decisions in force when it
@@ -2456,12 +2489,10 @@ collateral. The registry's test fixture holds four Ethereum markets — USDC,
 WETH, USDT and WBTC — the source fixtures hold the roots of the USDC and
 institutional USDC markets only, and the seed names both Comets
 (`production.comets.json`) but no Comet's collateral. Each token address is
-the one the fixture's Ethereum markets hold under that symbol. That each is
-a collateral of its Comet is what a development deployment's active version
-said: on 2026-10-22, its export listed each of the 8 exactly once, as a
-collateral of its Comet, with the address and the symbol the table has.
-Step 8's review checks every row of the file again, against the version
-that is on where it is sent, before anything is written.
+the one the fixture's Ethereum markets hold under that symbol. Step 8's
+review checks every row of the file against the version that is on where it
+is sent, before anything is written: a token that is not a collateral of its
+Comet is a problem there, and nothing is applied.
 
 ## Hiding a collateral
 
@@ -2500,12 +2531,12 @@ on: send the request right after the switch
 ([6. Switch it on](#6-switch-it-on)).
 
 ```sh
-curl -s -X PATCH "$API/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/collaterals/0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee/hidden" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PATCH "$API/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/collaterals/0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee/hidden" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"isHidden": true, "reason": "Not shown by discovery in the USDC market"}' | jq
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 PATCH {{API}}/registry/v1/admin/networks/1/markets/0xc3d688b66703497daa19211eedff47f25384cdc3/collaterals/0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee/hidden
@@ -2530,7 +2561,7 @@ minutes (`REGISTRY_SNAPSHOT_CACHE_TTL_S`):
 One collateral's decision, with its history, newest change first:
 
 ```sh
-curl -s "$API/registry/v1/admin/networks/1/markets/<comet>/collaterals/<token>/hidden" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/networks/1/markets/<comet>/collaterals/<token>/hidden" \
   -H "Authorization: Bearer $TOKEN" | jq
 ```
 
@@ -2554,11 +2585,17 @@ version that is on, with its hidden decision, in the form the next two
 requests take:
 
 ```sh
-curl -s "$API/registry/v1/admin/hidden-collaterals" -H "Authorization: Bearer $TOKEN" > hidden-collaterals.json
-jq 'if .error then .error else (.hiddenCollaterals | length) end' hidden-collaterals.json   # how many collaterals, or why not
+rm -f hidden-collaterals.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/hidden-collaterals" -H "Authorization: Bearer $TOKEN" > hidden-collaterals.json \
+  && jq 'if .error then .error else (.hiddenCollaterals | length) end' hidden-collaterals.json
 ```
 
-Postman:
+`jq` counts the collaterals in the file, or shows the error the request got.
+The command removes the last `hidden-collaterals.json` first, so a request
+the routing check refused leaves no old file to edit. A `curl: (N) …` line
+is a request that did not reach the API, and a `jq` parse error an answer
+that is not JSON, such as an error page: run it again.
+
+Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/hidden-collaterals
@@ -2568,8 +2605,11 @@ Authorization: Bearer {{TOKEN}}
 (**Save Response → Save to a file**.) Edit the file: set `"isHidden": true` on
 the collaterals the list hides (or `false` to take a decision back) and write
 why in the `"reason"` at the top. A row may carry its own `"reason"`, which
-wins. Leave every other row as it is, or delete it. A row's `deploymentKey`
-and `symbol` are there for you to read, and are checked: a market or a symbol
+wins. Leave every other row as it is, or delete it: a collateral the list
+does not name is left as it is. A list takes at most 500 rows: if `jq`
+counted more, delete the rows that change nothing, or take the file through
+steps 2 and 3 in parts of at most 500 rows each. A row's `deploymentKey` and
+`symbol` are there for you to read, and are checked: a market or a symbol
 that is not the one the version that is on names is refused. `retained` is
 not read. The rows are under `hiddenCollaterals`, so a file of deprecated
 collaterals sent here, or this one sent to the deprecated routes, is refused
@@ -2580,12 +2620,12 @@ shows as changes.
 for step 3:
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/hidden-collaterals/review" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' --data @hidden-collaterals.json > review.json
-jq 'if .error then .error else .summary, (.hiddenCollaterals[] | select(.action == "change" or .problem != null)) end' review.json
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/hidden-collaterals/review" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @hidden-collaterals.json > review.json \
+  && jq 'if .error then .error else .summary, (.hiddenCollaterals[] | select(.action == "change" or .problem != null)) end' review.json
 ```
 
-Postman:
+Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/hidden-collaterals/review
@@ -2601,32 +2641,40 @@ list wants (`requested`) and the reason it will be recorded with. A row with
 a `problem` names a chain or a Comet the version that is on does not hold, a
 token that is not a collateral of that Comet — the ETH or the stETH the app
 shows, say — a market or a symbol that is not that row's, or a change
-without a reason; fix the file and review it again.
+without a reason; fix the file and review it again. The command removes the
+last `review.json` before it sends anything, so a request the routing check
+refused leaves step 3 nothing to apply.
 
 **3. Apply what it changes** — right after the review:
 
 ```sh
-jq 'if .error then error("the review failed: \(.error.message)")
+jq -cn '(try input catch error("no review to apply: review the file again"))
+  | if .error then error("the review failed: \(.error.message)")
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, hiddenCollaterals: [.hiddenCollaterals[] | select(.action == "change") | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isHidden: .requested, reason}]}
+    else [.hiddenCollaterals[] | select(.action == "change")] as $changes
+      | ($changes | group_by(.reason) | max_by(length) | .[0].reason) as $shared
+      | {reason: $shared, hiddenCollaterals: [$changes[] | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isHidden: .requested, reason: (if .reason == $shared then null else .reason end)}]}
     end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/hidden-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
+  && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/hidden-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' --data @reviewed.json \
   | jq 'if .error then .error else .summary end'
 ```
 
 `jq` writes to `reviewed.json` only the rows the review shows under `change`,
-each with the `reason` the review showed, which is the one the change is
-recorded with, and the `deploymentKey` and `symbol` the version names. If the
-review answered an error, found problems or shows no change, `jq` says so,
-and nothing is sent.
+each with the `deploymentKey` and `symbol` the version names and the `reason`
+the review showed, which is the one the change is recorded with: the reason
+most of them share is written once, at the top, and a row's own only where
+it differs. If the review answered an error, found problems, shows no
+change or got no answer, `jq` says so, and nothing is sent.
 
-Postman: the same request as step 2, to `…/hidden-collaterals/apply`, with
-`reviewed.json` as the body. Without `jq`, write the body from the rows the
-review shows under `change`: `{"reason": null, "hiddenCollaterals": [ … ]}`,
-each row with its `chainId`, `cometAddress`, `deploymentKey`, `tokenAddress`,
-`symbol`, `requested` as `isHidden`, and `reason`.
+Postman, for a worker on your own machine: the same request as step 2, to
+`…/hidden-collaterals/apply`, with `reviewed.json` as the body. Without
+`jq`, write the body from the rows the review shows under `change`:
+`{"reason": "<the list's reason>", "hiddenCollaterals": [ … ]}`, each row
+with its `chainId`, `cometAddress`, `deploymentKey`, `tokenAddress`,
+`symbol`, `requested` as `isHidden`, and its `reason` where it is not the
+list's.
 
 **You should see** `"changed"` equal to the number of changes the review
 showed. Apply compares `reviewed.json` with the decisions in force when it

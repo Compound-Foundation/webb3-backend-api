@@ -45,11 +45,12 @@ async function applyMigrations(
 
 /*
  * Migrations a release before the token migrations brought, under numbers
- * after theirs: 0011, the approvals every activation records. A database a
- * test stops short of the token migrations has them all the same
- * (registry-harness.ts, registry-database.ts).
+ * after theirs: 0011, the approvals every activation records, and 0012, the
+ * order the database wrote them and the moves in. A database a test stops
+ * short of the token migrations has them all the same (registry-harness.ts,
+ * registry-database.ts).
  */
-const RELEASED_BEFORE = [ '0011' ];
+const RELEASED_BEFORE = [ '0011', '0012' ];
 
 /*
  * Applies one migration file as one batch, for a test that upgrades a

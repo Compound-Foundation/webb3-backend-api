@@ -4,7 +4,7 @@ import type { Env } from '../../entrypoint.js';
 import type { NetworkV1 } from '../../lib/model/comet-registry.js';
 import { activateVersion, readActiveVersionId } from '../../src/registry/repository.js';
 
-import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from './registry-fixture.js';
+import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from './registry-fixture.js';
 import type { RegistryHarness } from './registry-harness.js';
 import { ADMIN_TOKEN, APPROVER_TOKEN } from './test-env.js';
 
@@ -65,8 +65,9 @@ function adminClient(server: TestHarness): AdminClient {
       if (action === 'activate') {
         const { APP_DB } = await server.getWorker<Env>().getEnv();
         const { status } = await send('POST', `/registry/v1/admin/versions/${versionId}/approve`, {
-          reason:                  'approved for a test',
-          expectedActiveVersionId: await readActiveVersionId(APP_DB),
+          reason:                   'approved for a test',
+          expectedActiveVersionId:  await readActiveVersionId(APP_DB),
+          expectedSnapshotChecksum: await snapshotChecksumOf(APP_DB, versionId),
         }, { 'Authorization': `Bearer ${APPROVER_TOKEN}` });
         if (status !== 200) {
           throw new Error(`the approval of ${versionId} answered ${status}`);

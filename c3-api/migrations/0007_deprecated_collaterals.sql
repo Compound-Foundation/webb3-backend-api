@@ -23,10 +23,9 @@
 -- trigger or a view to rewrite, and what is created after the renames is
 -- what 0006 would have created under these names.
 --
--- The release before this migration reads and writes the tables by their old
--- names. From this migration until the deploy that follows, its token list,
--- /active, the market reads and its legacy collateral routes answer 503,
--- naming the migrations; no other route reads these tables.
+-- 0006 and this migration arrive with the same release, the first to read
+-- these tables, so no release reads them by their old names; the release
+-- before it reads none of them.
 --
 -- Conventions follow 0001: every statement ends with a semicolon at the end
 -- of a line, every trigger body ends with a line containing only END followed

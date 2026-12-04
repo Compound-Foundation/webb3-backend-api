@@ -115,8 +115,8 @@ type Known = {
   digest:  string,
   // until when the reads of these decisions leave the record alone
   due:     number,
-  // the check under way, which sets `due` once it is done
-  pending: Promise<void> | null,
+  // the check under way, which sets `due` once it is done, and says whether the record then holds these decisions
+  pending: Promise<boolean> | null,
 };
 
 // kept by the record's key rather than by the kind, so that a kind made anew finds what the isolate knows of its record
@@ -174,15 +174,17 @@ async function writeRecord<Subject>(
 
 /*
  * Makes the record hold these decisions, then has what this isolate knows of
- * the record say so. A check that a later one replaced meanwhile settles only
- * itself, so what it found never overwrites what the later one finds.
+ * the record say so, and says whether it does: not where KV refused them. A
+ * check that a later one replaced meanwhile settles only itself, so what it
+ * found never overwrites what the later one finds.
  */
-function record<Subject>(kind: RecordedKind<Subject>, deps: CacheDeps, decisions: DecisionSet<Subject>, check: boolean): Promise<void> {
+function record<Subject>(kind: RecordedKind<Subject>, deps: CacheDeps, decisions: DecisionSet<Subject>, check: boolean): Promise<boolean> {
   const entry: Known = { digest: decisions.digest, due: timeOf(deps) + RETRY_RECORD_AFTER_MS, pending: null };
   knownIn(deps.kv).set(kind.key, entry);
   entry.pending = writeRecord(kind, deps, decisions, check).then(refused => {
     entry.due     = timeOf(deps) + (refused ? RETRY_RECORD_AFTER_MS : CHECK_RECORD_EVERY_MS);
     entry.pending = null;
+    return !refused;
   });
   return entry.pending;
 }
@@ -214,9 +216,9 @@ async function remember<Subject>(kind: RecordedKind<Subject>, deps: CacheDeps, d
   }
 }
 
-// whether `work` settles within `milliseconds`: the runtime's own time, which is what cuts work off
-async function settlesWithin(work: Promise<void>, milliseconds: number): Promise<boolean> {
-  return milliseconds > 0 && await withDeadline(work.then(() => true, () => true), milliseconds) === true;
+// whether a check settles within `milliseconds` with the record holding its decisions: the runtime's own time, which is what cuts work off
+async function recordedWithin(check: Promise<boolean>, milliseconds: number): Promise<boolean> {
+  return milliseconds > 0 && await withDeadline(check, milliseconds) === true;
 }
 
 /*
@@ -224,10 +226,17 @@ async function settlesWithin(work: Promise<void>, milliseconds: number): Promise
  * committed: records them, as D1 now holds them, whatever this isolate found
  * in the record before, unless one of its reads is recording these very
  * decisions already. The command waits for that check while it holds the
- * record and no longer: one the runtime cut off never finishes, and the
- * command then records the decisions itself. It waits for its own write
- * rather than hand it to waitUntil, as a read hands its check: an outage
- * right after the command answers with its decision.
+ * record and no longer, and records the decisions itself unless the check
+ * left them in the record: one the runtime cut off never finishes, and one
+ * KV refused leaves the record as it was. It then reads them again, as D1
+ * holds them once the wait is over: a command that committed meanwhile may
+ * have recorded later decisions, which these must not put back. Where D1
+ * does not answer that read, it records the ones it read before, which hold
+ * its own decision; should a command have recorded later ones meanwhile, the
+ * record lacks them until the first check once D1 answers, as after a read's
+ * late write. It waits for its own write rather than hand it to waitUntil, as
+ * a read hands its check: an outage right after the command answers with its
+ * decision.
  *
  * It never fails the command, which has committed already; a record it could
  * not write is written by a later read (remember): of any isolate that last
@@ -245,9 +254,15 @@ async function recordDecisions<Subject>(kind: RecordedKind<Subject>, deps: Cache
     return;
   }
   const last = knownIn(deps.kv).get(kind.key);
-  if (last !== undefined && last.digest === decisions.digest && last.pending !== null
-    && await settlesWithin(last.pending, last.due - timeOf(deps))) {
-    return;
+  if (last !== undefined && last.digest === decisions.digest && last.pending !== null) {
+    if (await recordedWithin(last.pending, last.due - timeOf(deps))) {
+      return;
+    }
+    try {
+      decisions = await readDecisions(kind, deps.db);
+    } catch (error) {
+      deps.debug.warn(`${kind.noun} decisions not read again: recording the ones read before`, { error });
+    }
   }
   await record(kind, deps, decisions, false);
 }

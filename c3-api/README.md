@@ -614,23 +614,24 @@ on a row, review the diff, and apply the changes it shows. Apply writes the
 whole list in one D1 transaction, with one event per change, and refuses the
 whole list, writing nothing, if any row names a chain or a token the active
 version does not hold, names a token by a symbol that is not its own, or
-changes a decision without a reason:
+changes a decision without a reason. A list takes at most 500 rows: a longer
+export is reviewed and applied in parts. The runbook sends each request
+behind a check of the routing, in the same command
+([A reviewed list of strategic tokens](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-strategic-tokens)):
 
 ```sh
-curl -s "$API/registry/v1/admin/token-policies" -H "Authorization: Bearer $TOKEN" > token-policies.json
-# edit token-policies.json: "isStrategic": true on the approved tokens, and "reason"
-curl -s -X POST "$API/registry/v1/admin/token-policies/review" -H "Authorization: Bearer $TOKEN" \
+# 1. export every token of the active version, with its decision
+curl --disable .../registry/v1/admin/token-policies -H "Authorization: Bearer $TOKEN" > token-policies.json
+
+# 2. edit it: "isStrategic": true on the approved tokens, and "reason";
+#    then see what it would change, which writes nothing
+curl --disable -X POST .../registry/v1/admin/token-policies/review -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data @token-policies.json > review.json
-jq 'if .error then .error else .summary end' review.json
-# apply the rows the review shows as changes
-jq 'if .error then error("the review failed: \(.error.message)")
-    elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
-    elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, policies: [.policies[] | select(.action == "change") | {chainId, tokenAddress, symbol, isStrategic: .requested, reason}]}
-    end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/token-policies/apply" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data @reviewed.json \
-  | jq 'if .error then .error else .summary end'
+
+# 3. apply the rows the review shows as changes, which the runbook's jq
+#    writes from review.json to reviewed.json
+curl --disable -X POST .../registry/v1/admin/token-policies/apply -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @reviewed.json
 ```
 
 Apply compares the list with the decisions in force when it runs, so review it
@@ -674,29 +675,29 @@ applying a list share the `policy` one, and the reads and the review count as
 reads. One collateral is marked with
 `PATCH …/networks/{chain_id}/markets/{comet}/collaterals/{token}/deprecated`,
 and a list is exported, reviewed without writing anything, and applied in one
-transaction:
+transaction, at most 500 rows at a time, each request behind the routing
+check, as the runbook sends it:
 
 ```sh
-curl -s "$API/registry/v1/admin/deprecated-collaterals" -H "Authorization: Bearer $TOKEN" > deprecated-collaterals.json
-# edit deprecated-collaterals.json: "isDeprecated": true on the deprecated collaterals, and "reason"
-curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/review" -H "Authorization: Bearer $TOKEN" \
+# 1. export every collateral of every market of the active version, with
+#    its decision
+curl --disable .../registry/v1/admin/deprecated-collaterals -H "Authorization: Bearer $TOKEN" > deprecated-collaterals.json
+
+# 2. edit it: "isDeprecated": true on the deprecated collaterals, and
+#    "reason"; then see what it would change, which writes nothing
+curl --disable -X POST .../registry/v1/admin/deprecated-collaterals/review -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data @deprecated-collaterals.json > review.json
-jq 'if .error then .error else .summary end' review.json
-# apply the rows the review shows as changes
-jq 'if .error then error("the review failed: \(.error.message)")
-    elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
-    elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, collaterals: [.collaterals[] | select(.action == "change") | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isDeprecated: .requested, reason}]}
-    end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data @reviewed.json \
-  | jq 'if .error then .error else .summary end'
+
+# 3. apply the rows the review shows as changes, which the runbook's jq
+#    writes from review.json to reviewed.json
+curl --disable -X POST .../registry/v1/admin/deprecated-collaterals/apply -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @reviewed.json
 ```
 
 Apply compares the list with the decisions in force when it runs, as it does
 for token policies: a decision someone makes after the review is changed like
 any other row the list contradicts, and shows in the answer as a change. That
-is why the snippet applies only the rows the review shows as changes, as the
+is why step 3 applies only the rows the review shows as changes, as the
 runbook does
 ([A reviewed list of deprecated collaterals](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-deprecated-collaterals)).
 
@@ -747,24 +748,24 @@ budgets: hiding a collateral and applying a list share the `policy` one, and
 the reads and the review count as reads. One collateral is hidden with
 `PATCH …/networks/{chain_id}/markets/{comet}/collaterals/{token}/hidden`, and
 a list is exported, reviewed without writing anything, and applied in one
-transaction, with its rows under `hiddenCollaterals`, so that neither kind's
-review takes the other's file:
+transaction, at most 500 rows at a time, with its rows under
+`hiddenCollaterals`, so that neither kind's review takes the other's file.
+The runbook sends each request behind the routing check:
 
 ```sh
-curl -s "$API/registry/v1/admin/hidden-collaterals" -H "Authorization: Bearer $TOKEN" > hidden-collaterals.json
-# edit hidden-collaterals.json: "isHidden": true on the collaterals to hide, and "reason"
-curl -s -X POST "$API/registry/v1/admin/hidden-collaterals/review" -H "Authorization: Bearer $TOKEN" \
+# 1. export every collateral of every market of the active version, with
+#    its hidden decision
+curl --disable .../registry/v1/admin/hidden-collaterals -H "Authorization: Bearer $TOKEN" > hidden-collaterals.json
+
+# 2. edit it: "isHidden": true on the collaterals to hide, and "reason";
+#    then see what it would change, which writes nothing
+curl --disable -X POST .../registry/v1/admin/hidden-collaterals/review -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' --data @hidden-collaterals.json > review.json
-jq 'if .error then .error else .summary end' review.json
-# apply the rows the review shows as changes
-jq 'if .error then error("the review failed: \(.error.message)")
-    elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
-    elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
-    else {reason: null, hiddenCollaterals: [.hiddenCollaterals[] | select(.action == "change") | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isHidden: .requested, reason}]}
-    end' review.json > reviewed.json \
-  && curl -s -X POST "$API/registry/v1/admin/hidden-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
-    -H 'Content-Type: application/json' --data @reviewed.json \
-  | jq 'if .error then .error else .summary end'
+
+# 3. apply the rows the review shows as changes, which the runbook's jq
+#    writes from review.json to reviewed.json
+curl --disable -X POST .../registry/v1/admin/hidden-collaterals/apply -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @reviewed.json
 ```
 
 The runbook has the steps

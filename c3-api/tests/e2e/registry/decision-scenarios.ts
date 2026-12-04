@@ -589,6 +589,15 @@ function decisionRouteScenarios(harness: RegistryHarness, kind: DecisionKindUnde
     t.equal((await admin.post(kind.list.review, long)).status, 200, 'is read, and reviewed');
     t.equal((await admin.post(kind.list.apply, long)).status, 422, 'and by apply, which refuses it for its rows, not for its size');
 
+    /*
+     * The list's reason is bound once, not copied into every row: 500 rows
+     * that share a reason of 1,000 characters JSON writes as six each would
+     * take the decisions' parameter past what D1 binds.
+     */
+    const shared = { reason: '\u0001'.repeat(1000), ...listOf(Array.from({ length: 500 }, (_, index) => ({ ...row, chainId: index + 1 }))) };
+    t.equal((await admin.post(kind.list.review, shared)).status, 200, 'a long list whose rows share a reason written long is reviewed');
+    t.equal((await admin.post(kind.list.apply, shared)).status, 422, 'and by apply, which refuses it for its rows');
+
     t.equal(await written(db), 0, 'none of it wrote anything');
   });
 

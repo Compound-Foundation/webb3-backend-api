@@ -217,11 +217,11 @@ It is not part of the seed, since a collateral can be marked only while a
 version that holds it is on. Step 8 of
 [the first bring-up](../../REGISTRY_RUNBOOK.md#8-mark-the-initial-deprecated-collaterals)
 sends it once step 6 has switched the seed's version on, from the root of a
-checkout: a review of the file as it is, then an apply of what the review
-shows as changes.
+checkout, each request behind the runbook's routing check: a review of the
+file as it is, then an apply of what the review shows as changes.
 
 ```sh
-curl -s -X POST "$API/registry/v1/admin/deprecated-collaterals/review" \
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/deprecated-collaterals/review" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @c3-api/registry/seed/production.deprecated-collaterals.json > review.json
 ```

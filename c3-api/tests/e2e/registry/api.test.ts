@@ -667,13 +667,13 @@ t.test('administrative commands validate their bodies', async t => {
   t.equal(long.status, 400, 'a reason is at most 1,000 characters here too');
 });
 
-// every row of every table, to show that a refused command wrote nothing
-async function everyRow(db: D1Database): Promise<Record<string, unknown[]>> {
+// every row of every table, to show that a refused command wrote nothing; sorted as text, as a table WITHOUT ROWID has no rowid to order by
+async function everyRow(db: D1Database): Promise<Record<string, string[]>> {
   const { results: tables } = await db.prepare(
     `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY name`
   ).all<{ name: string }>();
   return Object.fromEntries(await Promise.all((tables ?? []).map(async ({ name }) =>
-    [ name, (await db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()).results ?? [] ])));
+    [ name, ((await db.prepare(`SELECT * FROM ${name}`).all()).results ?? []).map(row => JSON.stringify(row)).sort() ])));
 }
 
 /*

@@ -25,8 +25,8 @@ import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './de
  * condition a write is made on, what it expects of every row once it is
  * done, the order a history is read in. However the statements come to be
  * built, or shared between kinds, each keeps every byte, and a call sends
- * them in the order it always has: the texts here are those each kind has
- * always prepared, and one that differs fails with the difference.
+ * them in the order it always has: the texts here are those each kind
+ * prepares, and one that differs fails with the difference.
  *
  * Each call is made as a request makes it, against a real D1 in Node, so a
  * text held here is one D1 runs.
@@ -71,7 +71,8 @@ const TOKEN_POLICY_STATEMENTS: Record<string, string> = {
     id, chain_id, token_address, previous_is_strategic, is_strategic, actor, reason, created_at
   )
   SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.t'),
-         policy.is_strategic, json_extract(row.value, '$.s'), ?2, json_extract(row.value, '$.r'), ?3
+         policy.is_strategic, json_extract(row.value, '$.s'), ?2,
+         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
   FROM json_each(?1) AS row
   LEFT JOIN token_policies AS policy
     ON policy.chain_id = json_extract(row.value, '$.c')
@@ -187,7 +188,7 @@ const DEPRECATED_COLLATERAL_STATEMENTS: Record<string, string> = {
   )
   SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.m'),
          json_extract(row.value, '$.t'), decision.is_deprecated, json_extract(row.value, '$.s'), ?2,
-         json_extract(row.value, '$.r'), ?3
+         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
   FROM json_each(?1) AS row
   LEFT JOIN deprecated_collaterals AS decision
     ON decision.chain_id = json_extract(row.value, '$.c')
@@ -301,7 +302,7 @@ const HIDDEN_COLLATERAL_STATEMENTS: Record<string, string> = {
   )
   SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.m'),
          json_extract(row.value, '$.t'), decision.is_hidden, json_extract(row.value, '$.s'), ?2,
-         json_extract(row.value, '$.r'), ?3
+         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
   FROM json_each(?1) AS row
   LEFT JOIN hidden_collaterals AS decision
     ON decision.chain_id = json_extract(row.value, '$.c')
