@@ -268,7 +268,7 @@ function describeContractCallForHumans(
   const decodedFunctionData = decodeFunctionDataFromSignature(signature, calldata);
   if (decodedFunctionData === null) {
     if (!value.eq(BigFixnum.from({value: 0}))) {
-      return { title: `${value.toString()} ETH to [${nameForDisplay(callee)}](${getEtherscanLink(callee.network, callee.address)})`};
+      return { title: `${value.toString()} ETH to [${linkText(callee)}](${getEtherscanLink(callee.network, callee.address)})`};
     }
     // When the signature could not be extracted from the calldata, show the
     // full calldata in the UI.
@@ -509,7 +509,7 @@ function describeContractCallForHumans(
       && callee.address === wellKnownContracts[callee.network]['PolygonBridge']['default'].address
     ) {
       const assetContract = lookupContract(functionValues[1]);
-      const assetDecimals = TokenLike.is(assetContract) && assetContract.decimals || 18;
+      const assetDecimals = TokenLike.is(assetContract) ? assetContract.decimals : 18;
       const assetAmount = toTokenBase(functionValues[2], assetDecimals);
       const mappedPolygonNetwork = callee.network === 'ethereum-mainnet' ? 'polygon-mainnet' : 'polygon-mumbai';
       const formattedPolygonAddress = formatContractAddressWithMap(mappedPolygonNetwork, functionValues[0], wellKnownContracts);
@@ -569,7 +569,7 @@ function describeContractCallForHumans(
       && callee.address === wellKnownContracts[callee.network]['ArbitrumGatewayRouter']['default'].address
     ) {
       const assetContract = lookupContract(functionValues[0]);
-      const assetDecimals = TokenLike.is(assetContract) && assetContract.decimals || 18;
+      const assetDecimals = TokenLike.is(assetContract) ? assetContract.decimals : 18;
       const assetAmount = toTokenBase(functionValues[3], assetDecimals);
       const mappedArbitrumNetwork = callee.network === 'ethereum-mainnet' ? 'arbitrum-mainnet' : 'arbitrum-goerli';
       const formattedArbitrumAddress = formatContractAddressWithMap(mappedArbitrumNetwork, functionValues[2], wellKnownContracts);
@@ -629,7 +629,7 @@ function describeContractCallForHumans(
     ) {
       // function depositERC20To(address _l1Token, address _l2Token, address _to, uint256 _amount, uint32 _l2Gas,bytes calldata _data)
       const assetContract = lookupContract(functionValues[0]);
-      const assetDecimals = TokenLike.is(assetContract) && assetContract.decimals || 18;
+      const assetDecimals = TokenLike.is(assetContract) ? assetContract.decimals : 18;
       const assetAmount = toTokenBase(functionValues[3], assetDecimals);
       const mappedOptimismNetwork = 'optimism-mainnet';
       const formattedOptimismAddress = formatContractAddressWithMap(mappedOptimismNetwork, functionValues[2], wellKnownContracts);
@@ -690,7 +690,7 @@ function describeContractCallForHumans(
     ){
       // function depositERC20To(address _l1Token, address _l2Token, address _to, uint256 _amount, uint32 _l2Gas,bytes calldata _data)
       const assetContract = lookupContract(functionValues[0]);
-      const assetDecimals = TokenLike.is(assetContract) && assetContract.decimals || 18;
+      const assetDecimals = TokenLike.is(assetContract) ? assetContract.decimals : 18;
       const assetAmount = toTokenBase(functionValues[3], assetDecimals);
       const mappedBaseNetwork = callee.network === 'ethereum-mainnet' ? 'base-mainnet' : 'base-goerli';
       const formattedBaseAddress = formatContractAddressWithMap(mappedBaseNetwork, functionValues[2], wellKnownContracts);
@@ -730,7 +730,7 @@ function describeContractCallForHumans(
        * imported, until a version describes it.
        */
       const assetContract = lookupContract(assetAddress);
-      const assetDecimals = TokenLike.is(assetContract) && assetContract.decimals || 18;
+      const assetDecimals = TokenLike.is(assetContract) ? assetContract.decimals : 18;
       const formattedSupplyCap = round2(toTokenBase(supplyCap, assetDecimals));
       const formattedCometAddress = formatContractAddress(cometAddress);
       const formattedAssetAddress = formatContractAddress(assetAddress);
@@ -806,6 +806,17 @@ const defaultFormatFunctionArg = (formatContractAddress: (_: Eth.Address) => str
 
 // Helper functions to format the action titles.
 const nameForDisplay = (contract: StandaloneContract) => (contract.displayName ?? contract.canonicalName);
+/*
+ * A contract's name as the text of a Markdown link. The registry names a
+ * token by the symbol its contract reports, which may hold a character
+ * Markdown reads there: USD*Plus* would show as USD and an italic Plus. The
+ * backslash, and each character that opens or closes emphasis,
+ * strikethrough, a code span, a link or an HTML tag, are escaped, so each
+ * of them shows as the contract reports it.
+ */
+const linkText = (contract: StandaloneContract) => (
+  `${nameForDisplay(contract)}`.replace(/[\\`*_~[\]<>]/g, '\\$&')
+);
 const percent = (val: string) => `${(parseFloat(val) * 100).toFixed(1)}%`;
 const round2 = (val: string) => round(val, 2);
 const round4 = (val: string) => round(val, 4);
@@ -836,7 +847,7 @@ function formatContractAddressWithMap(
   if (Fallible.isFailure(contract)) {
     return address;
   }
-  return `[${nameForDisplay(contract)}](${getEtherscanLink(contract.network, contract.address)})`;
+  return `[${linkText(contract)}](${getEtherscanLink(contract.network, contract.address)})`;
 }
 
 function getEtherscanLink(network: KnownNetwork.Name, address: Eth.Address) {

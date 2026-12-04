@@ -515,17 +515,22 @@ Optimism and Base, ETH and the other underlyings of the V2 cTokens,
 Arbitrum's bridged USDC (USDC.e), and on Ethereum the tokens and the two
 feeds the constants write in lowercase (cbBTC, USDe, tBTC, LBTC, pumpBTC,
 wstETH, cbETH, KNC and stETH) keep the names and links the constants give
-them, a token at the decimals the version read where it holds one. Any
-other market, token or feed the version does not hold reads as its address.
-When the registry cannot be read, every action is described against the
-constants alone: every market, and every token and feed but those, then
-reads as its address, the cap of such a token is written at 18 decimals,
-and a call that needs its scale, such as a transfer, is shown as it was
-made. `addAsset` writes the new asset's cap at the decimals its
-configuration states. `updateAssetSupplyCap` states none, so the cap of an
-asset neither the constants nor the version know — one added to the market
-since the version was imported — is written at 18 decimals until a version
-describes it.
+them, a token at the decimals the version read where it holds one. A
+market, token or feed that the version does not hold and the constants do
+not name reads as its address. When the registry cannot be read, or no
+version is active, every action is described against the constants alone:
+every market, and every token and feed the constants do not name, then
+reads as its address. The cap `updateAssetSupplyCap` sets for such a token,
+and an amount of it bridged, are then written at 18 decimals, and any other
+call that needs its scale, such as a transfer, is shown as it was made.
+`addAsset` writes the new asset's cap at the decimals its configuration
+states. `updateAssetSupplyCap` and the calls that bridge a token state
+none, so the cap or the bridged amount of a token neither the constants nor
+the version know — such as one added to a market since the version was
+imported — is written at 18 decimals until a version describes it. Every
+name in the text of a link, a constant's as well as one from the version,
+has a backslash before each `\`, `` ` ``, `*`, `_`, `~`, `[`, `]`, `<` and
+`>` it holds, which a Markdown renderer does not show.
 
 Query parameters:
 - Pagination: `page_size`, `page_number`
@@ -923,7 +928,8 @@ that is not `disabled`, so a collateral a market listed after the version
 was imported takes the symbol and decimals of another market that has it. A
 token none of them has — such a collateral, or a reward token a market
 started paying after the import — has an empty `symbol`, and its amount is
-read at the decimals the token itself reports, until a version describes it.
+read at the decimals the token itself reports, until a version describes it
+for one of them.
 
 A cursor holds a position in the logs of every market whose history its
 version serves, whatever `markets[]` keeps. Markets that share a rewards
