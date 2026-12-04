@@ -95,9 +95,10 @@ type Catalog = {
   marketAt(network: KnownNetwork.Name, cometAddress: Address): CatalogMarket | null,
   marketsOn(network: KnownNetwork.Name): CatalogMarket[],
   /*
-   * Every token of a version, by network and address: base, collateral, and
-   * reward assets alike. A transaction log names a token by address only, so
-   * this is what turns one into a symbol and a scale.
+   * Every token of the version's markets that are not disabled, by network
+   * and address: base, collateral, and reward assets alike. A transaction log
+   * names a token by address only, so this is what turns one into a symbol
+   * and a scale.
    */
   tokenAt(network: KnownNetwork.Name, address: Address): TokenV1 | null,
   baseTokenAt(network: KnownNetwork.Name, cometAddress: Address): TokenV1 | null,
@@ -175,10 +176,12 @@ function marketDigest(market: MarketV1, priceExceptions: PriceExceptionV1[]): st
 /*
  * Whether the API serves a market. A disabled market is not served: the
  * version keeps it for diagnostics, and nothing the API serves may resolve
- * through it, its tokens included. A deprecated one is, because positions
- * and history in it must stay reachable. Every read of a version asks this;
- * validation judges a candidate's markets by their status alone, and
- * /admin/status asks the same in SQL (candidate-drops-markets).
+ * through it, its tokens included, but the descriptions of proposal actions
+ * that name it, its tokens or its feeds (unservedMarkets). A deprecated one
+ * is, because positions and history in it must stay reachable. Every read
+ * of a version asks this; validation judges a candidate's markets by their
+ * status alone, and /admin/status asks the same in SQL
+ * (candidate-drops-markets).
  */
 function isServed(market: MarketV1): market is ServedMarket {
   return market.status !== 'disabled' && market.contracts.comet !== null;
@@ -370,7 +373,7 @@ function catalogOf(snapshot: RegistrySnapshotV1, now: Date = new Date()): Catalo
   const asOf = now.getTime();
   const markets: CatalogMarket[] = [];
   const networks: NetworkV1[]    = [];
-  // every token of the version, by network and lowercased address
+  // every token of the version's markets that are not disabled, by network and lowercased address
   const tokens = new Map<string, TokenV1>();
   const bases  = new Map<string, TokenV1>();
   /*

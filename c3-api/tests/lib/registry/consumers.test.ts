@@ -1053,6 +1053,52 @@ t.test('a proposal names the collateral and the feeds the version describes, at 
 });
 
 /*
+ * The version holds a token as its contract reports it. At 0 decimals, a cap
+ * or an amount of it is in whole tokens, and its symbol may hold a character
+ * Markdown reads in the text of a link.
+ */
+t.test('a token at 0 decimals, or with Markdown in its symbol, is written as its contract reports it', async t => {
+  // digits only, so that checksumming leaves them as they are
+  const LISTED      = '0x8888888888888888888888888888888888888888';
+  const LISTED_FEED = '0x9999999999999999999999999999999999999999';
+  const listed = catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market => market.deploymentKey !== 'usdc' ? market : {
+        ...market,
+        collateralAssets: [ ...market.collateralAssets, {
+          assetIndex: market.collateralAssets.length,
+          token:      { address: LISTED, symbol: 'USD*Plus*', name: 'A collateral of whole tokens', decimals: 0 },
+          priceFeed:  { address: LISTED_FEED, decimals: 8 },
+        } ],
+      }),
+    }),
+  });
+  const merged  = withRegistryContracts(Eth.wellKnownContractsByNetwork, listed.markets());
+  const titleOf = (target: string, signature: string, data: string, wei = 0n) => describeContractCallForHumans(
+    contractForLocation({ network: MAINNET, address: target as never }, merged) as never,
+    signature, data, BigFixnum.from({ value: wei, decimals: 18 }), merged,
+  ).title;
+  const constants    = Eth.wellKnownContractsByNetwork[MAINNET] as any;
+  const configurator = (Object.values(constants['Configurator'])[0] as { address: string }).address;
+  const router       = constants['ArbitrumGatewayRouter']['default'].address as string;
+  const cUSDCv3      = listed.marketAt(MAINNET, USDC)!.comet.address;
+  const LINK         = `[USD\\*Plus\\*](https://etherscan.io/address/${LISTED})`;
+
+  t.equal(titleOf(configurator, 'updateAssetSupplyCap(address,address,uint128)',
+    defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ USDC, LISTED, 500n ])),
+    `Set supply cap for ${LINK} on [cUSDCv3](https://etherscan.io/address/${cUSDCv3}) via [Configurator](https://etherscan.io/address/${configurator}) to 500.00`,
+    'a cap of 500 whole tokens is 500, under its symbol with Markdown escaped');
+  t.equal(titleOf(router, 'outboundTransferCustomRefund(address,address,address,uint256,uint256,uint256,bytes)',
+    defaultAbiCoder.encode([ 'address', 'address', 'address', 'uint256', 'uint256', 'uint256', 'bytes' ],
+      [ LISTED, RECIPIENT, RECIPIENT, 500n, 0n, 0n, '0x' ])),
+    `Bridge 500 ${LINK} tokens over Arbitrum to ${RECIPIENT}`,
+    'and so is an amount of it bridged');
+  t.equal(titleOf(LISTED, '', '0x', 10n ** 18n), `1.0 ETH to ${LINK}`, 'and its name where a proposal sends it ETH');
+});
+
+/*
  * A token the constants also name — COMP, WETH, a V2 token — keeps their name
  * and link, and takes the scale the version read from the chain: a scale the
  * constants had wrong would write its amounts and caps wrong. None of those
