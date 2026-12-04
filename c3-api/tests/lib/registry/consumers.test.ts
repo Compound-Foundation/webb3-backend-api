@@ -32,6 +32,7 @@ import type { Catalog } from '../../../src/registry/catalog.js';
 import { describeRegistryTargets, knownGovernanceContracts } from '../../../src/governance-handlers/proposals.js';
 import { getProposalVoteReceipts, type VoteReceiptsResponseData } from '../../../src/governance-handlers/proposal-vote-receipts.js';
 import { describeContractCallForHumans, contractForLocation } from '../../../lib/well-known/contracts/utils.js';
+import { setConfigurationFunctionArgTypes } from '../../../lib/well-known/signatures.js';
 import { defaultAbiCoder } from '@ethersproject/abi';
 import { rewardGroups, rewardsInclusion, rewardsSummary } from '../../../src/account-handlers/rewards.js';
 import type { MarketRouteData } from '../../../src/router.js';
@@ -810,7 +811,7 @@ t.test('a market the version holds without serving it names its tokens and feeds
     defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ USDT, xaut.token.address, 2_500_000_000_000n ]));
   const feed = describedByConstants(configurator, 'updateAssetPriceFeed(address,address,address)',
     defaultAbiCoder.encode([ 'address', 'address', 'address' ], [ USDT, xaut.token.address, xaut.priceFeed.address ]));
-  t.match(cap.title, new RegExp(`^Set supply cap for ${XAUT} on ${cUSDTv3} .* to 0\\.00$`),
+  t.match(cap.title, new RegExp(`^Set supply cap for ${XAUT} on ${cUSDTv3} .* to 0\\.0000025$`),
     'the constants alone leave XAUt its address, and write its cap at 18 decimals');
 
   const disabled = catalogOf(withMarket('usdt', market => ({ ...market, status: 'disabled' })));
@@ -1021,7 +1022,7 @@ t.test('a proposal names the collateral and the feeds the version describes, at 
   const cap    = 'updateAssetSupplyCap(address,address,uint128)';
   const capped = defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ USDC, LISTED, 2_500_000_000_000n ]);
   t.match(titleOf(MAINNET, Eth.wellKnownContractsByNetwork as never, configuratorOf(MAINNET), cap, capped),
-    new RegExp(`Set supply cap for ${LISTED} .* to 0\\.00$`), 'the constants alone name it by its address, at 18 decimals');
+    new RegExp(`Set supply cap for ${LISTED} .* to 0\\.0000025$`), 'the constants alone name it by its address, at 18 decimals');
   t.match(titleOf(MAINNET, merged, configuratorOf(MAINNET), cap, capped),
     new RegExp(`Set supply cap for \\[LST\\]\\(https://etherscan\\.io/address/${LISTED}\\) .* to 2500000\\.00$`),
     'the version names it, at its own 6 decimals');
@@ -1047,7 +1048,7 @@ t.test('a proposal names the collateral and the feeds the version describes, at 
   const CBBTC     = '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf';
   const onBase    = defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ BASE_AERO, CBBTC, 1_000_000_000n ]);
   t.match(titleOf('base-mainnet', Eth.wellKnownContractsByNetwork as never, configuratorOf('base-mainnet'), cap, onBase),
-    new RegExp(`Set supply cap for ${CBBTC} .* to 0\\.00$`), 'the constants alone leave cbBTC on Base its address, and a cap of ten of it nothing');
+    new RegExp(`Set supply cap for ${CBBTC} .* to 0\\.000000001$`), 'the constants alone leave cbBTC on Base its address, and a cap of ten of it a billionth');
   t.match(titleOf('base-mainnet', merged, configuratorOf('base-mainnet'), cap, onBase),
     new RegExp(`Set supply cap for \\[cbBTC\\]\\(https://basescan\\.org/address/${CBBTC}\\) .* to 10\\.00$`),
     'the version names it, and its 8 decimals write the cap as ten');
@@ -1210,11 +1211,12 @@ t.test('an amount of a Comet is written at its base asset\'s scale, whoever list
     [ 'Base',     constants['BaseL1StandardBridge']['default'].address as string ],
   ] as const;
   const WHOLE        = (2n ** 256n - 1n).toString();
-  // a cap of 500 of the Comet, 500 of it transferred and approved to each bridge, and its whole balance transferred
+  // a cap of 500 of the Comet, 500 of it transferred and approved to each bridge, 0.004 of it and its whole balance transferred
   const actions = () => [
     describedByConstants(configurator, 'updateAssetSupplyCap(address,address,uint128)',
       defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ WETH, USDC, 500_000_000n ])),
     describedByConstants(USDC, 'transfer(address,uint256)', amountTo(RECIPIENT, '500000000')),
+    describedByConstants(USDC, 'transfer(address,uint256)', amountTo(RECIPIENT, '4000')),
     ...bridges.map(([ , bridge ]) => describedByConstants(USDC, 'approve(address,uint256)', amountTo(bridge, '500000000'))),
     describedByConstants(USDC, 'transfer(address,uint256)', amountTo(RECIPIENT, WHOLE)),
   ];
@@ -1233,6 +1235,7 @@ t.test('an amount of a Comet is written at its base asset\'s scale, whoever list
     return [
       new RegExp(`^Set supply cap for ${link} on .* to 500\\.00$`),
       new RegExp(`^Transfer 500\\.00 ${link} to ${RECIPIENT}$`),
+      new RegExp(`^Transfer 0\\.004 ${link} to ${RECIPIENT}$`),
       ...bridges.map(([ chain ]) => new RegExp(`^Approve 500\\.0 ${link} tokens to bridge to ${chain}$`)),
       new RegExp(`^${link}\\.transfer\\("${RECIPIENT}", ${WHOLE}\\)$`),
     ];
@@ -1262,6 +1265,49 @@ t.test('an amount of a Comet is written at its base asset\'s scale, whoever list
   }
   t.match(await described(listing('disabled', 'enabled', false, false)), AMOUNTS('cUSDCv3'),
     'a disabled market\'s Comet that no market lists is named as the market, at its base asset\'s 6 decimals');
+});
+
+/*
+ * A title writes an amount of a token at two decimals, which would write one
+ * below 0.005 as 0.00: an amount that is not zero is then written in full,
+ * whether a proposal transfers it, caps a collateral at it, lists a new
+ * asset or configures a market with it as a cap, or reduces a V2 market's
+ * reserves by it, and only an amount that is zero reads 0.00.
+ */
+t.test('an amount of a token that is not zero is never written as 0.00', async t => {
+  // digits only, so that checksumming leaves it as it is
+  const ASSET        = '0x2222222222222222222222222222222222222222';
+  const merged       = withRegistryContracts(Eth.wellKnownContractsByNetwork, catalog.markets());
+  const titleOf      = (target: string, signature: string, data: string) => describeContractCallForHumans(
+    contractForLocation({ network: MAINNET, address: target as never }, merged) as never,
+    signature, data, BigFixnum.from({ value: 0 }), merged,
+  ).title;
+  const constants    = Eth.wellKnownContractsByNetwork[MAINNET] as any;
+  const configurator = (Object.values(constants['Configurator'])[0] as { address: string }).address;
+  const cUSDC        = constants['cUSDC']['default'].address as string;
+  const USDC_LINK    = '\\[USDC\\]\\(https://etherscan\\.io/address/0x[0-9a-fA-F]{40}\\)';
+  // a cap of USDC, at its 6 decimals, on the WETH market
+  const capOf        = (cap: bigint) => defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ WETH, USDC_TOKEN, cap ]);
+  // an asset at 8 decimals with a cap of 0.004 of it, as a new asset and as the asset of a configuration
+  const assetConfig  = [ ASSET, ASSET, 8, 0, 0, 0, 400_000n ];
+  const added        = defaultAbiCoder.encode([ 'address', 'tuple(address,address,uint8,uint64,uint64,uint64,uint128)' ], [ USDC, assetConfig ]);
+  const SET_CONFIGURATION = 'setConfiguration(address,(address,address,address,address,address,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint104,uint104,uint104,(address,address,uint8,uint64,uint64,uint64,uint128)[]))';
+  const configured   = defaultAbiCoder.encode(setConfigurationFunctionArgTypes, [ USDC, [
+    TIMELOCK, TIMELOCK, USDC_TOKEN, ASSET, ASSET, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1_000_000_000_000_000n, 0, 0, 0, 0, 0, [ assetConfig ],
+  ] ]);
+
+  t.match(titleOf(USDC_TOKEN, 'transfer(address,uint256)', amountTo(RECIPIENT, '4000')),
+    new RegExp(`^Transfer 0\\.004 ${USDC_LINK} to ${RECIPIENT}$`), 'a transfer of 0.004 USDC is written in full');
+  t.match(titleOf(USDC_TOKEN, 'transfer(address,uint256)', amountTo(RECIPIENT, '0')),
+    new RegExp(`^Transfer 0\\.00 ${USDC_LINK} to ${RECIPIENT}$`), 'and a transfer of nothing as 0.00');
+  t.match(titleOf(configurator, 'updateAssetSupplyCap(address,address,uint128)', capOf(4_000n)), / to 0\.004$/, 'so is a cap of 0.004 USDC');
+  t.match(titleOf(configurator, 'updateAssetSupplyCap(address,address,uint128)', capOf(0n)), / to 0\.00$/, 'and a cap of nothing');
+  t.match(titleOf(configurator, 'addAsset(address,(address,address,uint8,uint64,uint64,uint64,uint128))', added),
+    /\*\*supplyCap\*\*: 0\.004\n/, 'a new asset\'s cap of 0.004');
+  t.match(titleOf(configurator, SET_CONFIGURATION, configured),
+    /\*\*supplyCap\*\*: 0\.004\n/, 'and the cap of 0.004 a configuration gives an asset');
+  t.equal(titleOf(cUSDC, '_reduceReserves(uint256)', defaultAbiCoder.encode([ 'uint256' ], [ 4_000n ])),
+    'Reduce reserves of cUSDC by 0.004 USDC', 'and a V2 market\'s reserves reduced by 0.004 of its underlying');
 });
 
 /*

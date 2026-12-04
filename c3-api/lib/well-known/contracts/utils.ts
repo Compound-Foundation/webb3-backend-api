@@ -301,7 +301,7 @@ function describeContractCallForHumans(
     if (functionName == '_reduceReserves') {
       if (BigNumber.isBigNumber(functionValues[0]) && CTokenv2.is(callee)) {
         const underlyingTokenDecimals = callee.underlying.decimals;
-        const reduceAmount = round2(toTokenBase(functionValues[0], underlyingTokenDecimals));
+        const reduceAmount = roundAmount(toTokenBase(functionValues[0], underlyingTokenDecimals));
         return { title: `Reduce reserves of ${nameForDisplay(callee)} by ${reduceAmount} ${callee.underlying.canonicalName}` };
       }
       return { title: `Reduce reserves of ${linkToTargetContract}` }
@@ -394,7 +394,7 @@ function describeContractCallForHumans(
           **borrowCollateralFactor**: ${round2(toWei(asset['borrowCollateralFactor']))},
           **liquidateCollateralFactor**: ${round2(toWei(asset['liquidateCollateralFactor']))},
           **liquidationFactor**: ${round2(toWei(asset['liquidationFactor']))},
-          **supplyCap**: ${round2(toTokenBase(asset['supplyCap'], asset['decimals']))}
+          **supplyCap**: ${roundAmount(toTokenBase(asset['supplyCap'], asset['decimals']))}
         }`);
         const marketConfig =  (`{
           **governor**: ${formatContractAddress(functionValues['newConfiguration']['governor'])},
@@ -462,7 +462,7 @@ function describeContractCallForHumans(
         **borrowCollateralFactor**: ${round2(toWei(asset[3]))},
         **liquidateCollateralFactor**: ${round2(toWei(asset[4]))},
         **liquidationFactor**: ${round2(toWei(asset[5]))},
-        **supplyCap**: ${round2(toTokenBase(asset[6], asset[2]))}
+        **supplyCap**: ${roundAmount(toTokenBase(asset[6], asset[2]))}
       }`;
       return { title: `Add new asset to market ${marketAddress} with asset configuration: ${assetConfig}` };
     }
@@ -719,14 +719,14 @@ function describeContractCallForHumans(
       Eth.parseAddress(functionValues[0]) && BigNumber.isBigNumber(functionValues[1]) && !functionValues[1].eq(UINT256_MAX)
     ) {
       const [address, amount] = functionValues;
-      const formattedAmount = round2(toTokenBase(amount, calleeDecimals));
+      const formattedAmount = roundAmount(toTokenBase(amount, calleeDecimals));
 
       const formattedDestinationAddress = formatContractAddress(address);
       return { title: `Transfer ${formattedAmount} ${linkToTargetContract} to ${formattedDestinationAddress}` };
     }
     if (functionName == 'updateAssetSupplyCap' && Eth.parseAddress(functionValues[0]) && Eth.parseAddress(functionValues[1]) && BigNumber.isBigNumber(functionValues[2])) {
       const [cometAddress, assetAddress, supplyCap] = functionValues;
-      const formattedSupplyCap = round2(toTokenBase(supplyCap, decimalsAt(assetAddress)));
+      const formattedSupplyCap = roundAmount(toTokenBase(supplyCap, decimalsAt(assetAddress)));
       const formattedCometAddress = formatContractAddress(cometAddress);
       const formattedAssetAddress = formatContractAddress(assetAddress);
       return { title: `Set supply cap for ${formattedAssetAddress} on ${formattedCometAddress} via ${linkToTargetContract} to ${formattedSupplyCap}` };
@@ -829,6 +829,15 @@ function tokenDecimalsOf(contract: unknown): number | undefined {
 const UINT256_MAX = BigNumber.from(2).pow(256).sub(1);
 const percent = (val: string) => `${(parseFloat(val) * 100).toFixed(1)}%`;
 const round2 = (val: string) => round(val, 2);
+/*
+ * An amount of a token, at the two decimals a title writes one at, but in
+ * full where two would write one that is not zero as 0.00: 0.004 of a token
+ * is written 0.004, not as nothing.
+ */
+const roundAmount = (val: string) => {
+  const rounded = round2(val);
+  return rounded === '0.00' && /[1-9]/.test(val) ? val : rounded;
+};
 const round4 = (val: string) => round(val, 4);
 const round = (val: string, decimalPlaces: number) => `${parseFloat(val).toFixed(decimalPlaces)}`;
 const toTokenBase = (val: BigNumber, baseTokenUnit: number) => {
