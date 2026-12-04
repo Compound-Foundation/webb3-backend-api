@@ -535,7 +535,9 @@ token's is. Where another market lists such a Comet as a collateral, it
 keeps its market's name if the version serves that market, and is named as
 that token if it holds it disabled. A transfer of uint256's maximum is
 shown as it was made, whatever the token: a Comet reads that amount as the
-whole balance. Three feeds read as their address whether the registry
+whole balance. An amount transferred, a cap or a V2 market's reserve
+reduction that two decimals would write as 0.00, although it is not zero, is
+written in full. Three feeds read as their address whether the registry
 answers or not, since the constants no longer name them and no market of
 the version reads them: COMP / wstETH on Ethereum
 (`0x39b44c5d7469f50E9500A2de36d9e3DbB6f9278e`), AERO / USD on Base

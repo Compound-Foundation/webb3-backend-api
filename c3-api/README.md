@@ -287,8 +287,10 @@ What that means for the endpoints:
   keeps its market's name if the version serves that market, and is named as
   that token if it holds it disabled. A transfer of uint256's maximum is
   shown as it was made, whatever the token: a Comet reads that amount as the
-  whole balance. A market the active version does not hold, and a token or
-  feed neither it nor the constants name, shows as its address. While the
+  whole balance. An amount transferred, a cap or a V2 market's reserve
+  reduction that two decimals would write as 0.00, although it is not zero,
+  is written in full. A market the active version does not hold, and a token
+  or feed neither it nor the constants name, shows as its address. While the
   registry cannot be read, or no version is active, so does every one the
   constants do not keep, and the cap `updateAssetSupplyCap` sets for such a
   token, or an amount of it bridged, is written at 18 decimals: every action
