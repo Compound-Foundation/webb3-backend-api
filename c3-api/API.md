@@ -527,10 +527,12 @@ call that needs its scale, such as a transfer, is shown as it was made.
 states. `updateAssetSupplyCap` and the calls that bridge a token state
 none, so the cap or the bridged amount of a token neither the constants nor
 the version know — such as one added to a market since the version was
-imported — is written at 18 decimals until a version describes it. Every
-name in the text of a link, a constant's as well as one from the version,
-has a backslash before each `\`, `` ` ``, `*`, `_`, `~`, `[`, `]`, `<` and
-`>` it holds, which a Markdown renderer does not show.
+imported — is written at 18 decimals until a version describes it. A
+contract the version lists as a token is named as the token even where it
+is a price feed too. Every name in the text of a link, a constant's as well
+as one from the version, has a backslash before each `\`, `` ` ``, `*`,
+`_`, `~`, `[`, `]`, `<`, `>` and `&` it holds, which a Markdown renderer
+does not show, and a line break in it is written as a space.
 
 Query parameters:
 - Pagination: `page_size`, `page_number`

@@ -39,7 +39,8 @@ const knownGovernanceContracts = (network: Extract<KnownNetwork.Name, `ethereum-
  * The contracts governance names, with the markets the version holds but
  * does not serve beside those it serves, and their tokens and feeds. An
  * address the constants or a served market already name keeps that name,
- * and a token takes the scale the version read, as a served market's does.
+ * but a price feed gives way to a token at its address. A token takes the
+ * scale the version read, as a served market's does.
  */
 function withUnservedMarkets(
   contracts: WellKnownContractsByNetworkAddress,
