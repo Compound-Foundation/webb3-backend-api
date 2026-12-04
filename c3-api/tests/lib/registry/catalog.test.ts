@@ -265,6 +265,69 @@ t.test('a catalog is valid until the next exception it applies expires', async t
 });
 
 /*
+ * A network that serves no market applies none of its exceptions, so no
+ * served market names the feed a remap of it prices a collateral by. Its
+ * disabled markets name it instead, for as long as the remap applies, and the
+ * catalog is valid until the remap expires, so that it stops being named
+ * then. Its other exceptions change nothing the catalog names.
+ */
+t.test('a network that serves no market names the replacement of each remap that applies', async t => {
+  const noon = new Date('2026-09-21T12:00:00.000Z');
+  // digits only, so that checksumming leaves them as they are
+  const REPLACEMENT = '0x5656565656565656565656565656565656565656';
+  const EXPIRED     = '0x7878787878787878787878787878787878787878';
+  const remap = (feed: Address, replacement: Address, expiresAt: string): PriceExceptionV1 => ({
+    kind:                 'deprecated_price_remap',
+    priceFeedAddress:     feed,
+    replacementPriceFeed: { address: replacement, decimals: 8 },
+    provenance:           'the collateral\'s feed is deprecated',
+    expiresAt,
+  });
+  const market = snapshot.networks.find(network => network.key === SCROLL)!.markets[0]!;
+  const [ weth, wsteth ] = market.collateralAssets;
+  const offScroll: RegistrySnapshotV1 = {
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.key !== SCROLL ? network : {
+      ...network,
+      markets:         network.markets.map(entry => ({ ...entry, status: 'disabled' as const, isDefault: false })),
+      priceExceptions: [
+        remap(weth!.priceFeed.address, REPLACEMENT, '2026-09-21T15:00:00.000Z'),
+        remap(wsteth!.priceFeed.address, EXPIRED, '2026-09-21T11:00:00.000Z'),
+        {
+          kind:             'zero_price',
+          priceFeedAddress: market.baseAsset.priceFeed.address,
+          provenance:       'the base asset\'s feed is retired',
+          expiresAt:        '2026-09-21T13:00:00.000Z',
+        },
+      ],
+    }),
+  };
+  const catalog = catalogOf(offScroll, noon);
+
+  t.same(catalog.unservedMarkets()[0]?.feeds.map(feed => feed.address.toLowerCase()), [
+    market.baseAsset.priceFeed.address,
+    ...market.collateralAssets.map(asset => asset.priceFeed.address),
+    REPLACEMENT,
+  ], 'its disabled market names the replacement beside its own feeds, and not one an expired remap states');
+  t.equal(catalog.validUntil, Date.parse('2026-09-21T15:00:00.000Z'),
+    'the catalog is valid until the remap expires, and the exception it does not apply bounds nothing');
+
+  const usdc = snapshot.networks.find(network => network.chainId === 1)!.markets.find(entry => entry.deploymentKey === 'usdc')!;
+  const offWeth = catalogOf(withMarket('weth', entry => ({ ...entry, status: 'disabled' }), {
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      priceExceptions: [
+        ...network.priceExceptions,
+        remap(usdc.collateralAssets[0]!.priceFeed.address, REPLACEMENT, '2026-09-21T15:00:00.000Z'),
+      ],
+    }),
+  }), noon);
+  t.notOk(offWeth.unservedMarkets()[0]?.feeds.some(feed => feed.address.toLowerCase() === REPLACEMENT),
+    'a network that serves a market names it there (withRegistryContracts), and not on its disabled markets');
+});
+
+/*
  * Not every market rewards, and a market's rewards are what it has of them:
  * nothing stands in for a feed nobody states or a token the chain does not
  * name, so a consumer that needs one finds it missing rather than reading a

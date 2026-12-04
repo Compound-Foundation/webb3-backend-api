@@ -1315,7 +1315,10 @@ t.test('an amount of a token that is not zero is never written as 0.00', async t
  * where the Comet reports a feed it deprecates (asset-price.ts), and the
  * version states the replacement only there: governance names it as a feed
  * all the same, and gives way to a token at its address, as it does for any
- * feed. A remap that has expired applies to nothing, and names nothing.
+ * feed. Once the version disables every market of the network, the network
+ * applies none of its exceptions, but its markets are still named, and the
+ * replacement with them. A remap that has expired applies to nothing, and
+ * names nothing.
  */
 t.test('the feed a remap prices a collateral by is named as a feed', async t => {
   // digits only, so that checksumming leaves them as they are
@@ -1330,10 +1333,12 @@ t.test('the feed a remap prices a collateral by is named as a feed', async t => 
     provenance:           'the collateral\'s feed is deprecated',
     expiresAt,
   });
-  const remapped = (exception: PriceExceptionV1) => catalogOf({
+  // with every market of the network disabled, where asked
+  const remapped = (exception: PriceExceptionV1, { disabled = false } = {}) => catalogOf({
     ...snapshot,
     networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
       ...network,
+      markets: disabled ? network.markets.map(market => ({ ...market, status: 'disabled' as const, isDefault: false })) : network.markets,
       priceExceptions: [ ...network.priceExceptions, exception ],
     }),
   });
@@ -1353,6 +1358,10 @@ t.test('the feed a remap prices a collateral by is named as a feed', async t => 
     'and one an expired remap states is not');
   t.match(await repriced(remapped(remap(USDC_TOKEN, null)), USDC_TOKEN), /, "\[USDC\]\(https:\/\/etherscan\.io\/address\/0x[0-9a-fA-F]{40}\)"\)$/,
     'a replacement that is a token is named as the token');
+  t.ok((await repriced(remapped(remap(REPLACEMENT, null), { disabled: true }), REPLACEMENT)).endsWith(`, "[PriceFeed](https://etherscan.io/address/${REPLACEMENT})")`),
+    'the replacement stays named once every market of its network is disabled');
+  t.ok((await repriced(remapped(remap(EXPIRED, '2020-01-01T00:00:00.000Z'), { disabled: true }), EXPIRED)).endsWith(`, "${EXPIRED}")`),
+    'and one an expired remap states is still not');
 });
 
 /*

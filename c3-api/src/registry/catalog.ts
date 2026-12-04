@@ -19,6 +19,7 @@ import {
   MarketV1,
   NetworkV1,
   PriceExceptionV1,
+  PriceFeedV1,
   RegistryAnnotation,
   RegistryComet,
   RegistrySnapshotV1,
@@ -53,7 +54,8 @@ type CatalogMarket = {
  * A market the version holds without serving it, as governance names it: its
  * Comet, which carries its base though no computation takes it, and the
  * tokens it names and the feeds it reads, at the scale the version read for
- * each.
+ * each, with, where its network serves no market, the replacement feed of
+ * each remap of the network that still applies.
  */
 type UnservedMarket = {
   comet:  Contract,
@@ -66,8 +68,10 @@ type Catalog = {
   checksum:  string,
   /*
    * Until when the catalog describes its version as it applies: the moment
-   * the next price exception it applies expires, or null when none will. A
-   * catalog kept past it would go on applying an exception that has expired.
+   * the next price exception it applies expires, or the next remap whose
+   * replacement it names on a network that serves no market, or null when
+   * none will. A catalog kept past it would go on applying an exception, or
+   * naming a replacement, that has expired.
    */
   validUntil: number | null,
   /*
@@ -115,8 +119,10 @@ type Catalog = {
    * the tokens it names and the feeds it reads. A proposal names a market
    * whatever the version says of it — it sets one up before it is served, and
    * retires one no longer served — so governance names these too, and their
-   * tokens and feeds as it names a served market's. Nothing else may resolve
-   * a market through them.
+   * tokens and feeds as it names a served market's, and, where their network
+   * serves no market, the replacement feed of each of its remaps that still
+   * applies, which no served market names there. Nothing else may resolve a
+   * market through them.
    */
   unservedMarkets(): UnservedMarket[],
 };
@@ -278,9 +284,18 @@ function baseOf(network: KnownNetwork.Name, market: MarketV1): Comet['base'] {
  * token's is, at its base asset's decimals (tokenDecimalsOf); beside it, its
  * base, reward and collateral tokens and every feed it reads, the reward
  * token only where the market pays one and its feed only where the version
- * prices it.
+ * prices it. A network that serves no market applies none of its exceptions,
+ * so no served market names the replacement a remap of it states
+ * (withRegistryContracts); its disabled markets name each one that still
+ * applies beside their own feeds (replacements), since a proposal may have
+ * made it a collateral's feed.
  */
-function unservedMarketOf(network: KnownNetwork.Name, market: MarketV1, comet: Address): UnservedMarket {
+function unservedMarketOf(
+  network: KnownNetwork.Name,
+  market: MarketV1,
+  comet: Address,
+  replacements: PriceFeedV1[],
+): UnservedMarket {
   const block      = market.creationBlock;
   const reward     = market.contracts.rewards === null ? null : market.rewardAsset;
   const rewardFeed = reward?.priceFeed ?? null;
@@ -303,6 +318,7 @@ function unservedMarketOf(network: KnownNetwork.Name, market: MarketV1, comet: A
       ...(market.baseAsset.usdPriceFeed === null ? [] : [ market.baseAsset.usdPriceFeed ]),
       ...(rewardFeed === null ? [] : [ rewardFeed ]),
       ...market.collateralAssets.map(asset => asset.priceFeed),
+      ...replacements,
     ].map(feed => feedContract(network, feed, block)),
   };
 }
@@ -396,7 +412,7 @@ function catalogOf(snapshot: RegistrySnapshotV1, now: Date = new Date()): Catalo
    */
   const byComet = new Map<string, CatalogMarket>();
   const byNetworkMarkets = new Map<string, CatalogMarket[]>();
-  // the expiries still to come, each of which changes what the catalog applies
+  // the expiries still to come, each of which changes what the catalog applies or names
   const expiries: number[] = [];
   // what transaction history reads of each network, which its cache key is made of
   const historyKeys = new Map<string, string>();
@@ -442,11 +458,22 @@ function catalogOf(snapshot: RegistrySnapshotV1, now: Date = new Date()): Catalo
   /*
    * A network this API cannot name has no contracts to name a market among,
    * and a market without a Comet has no address to name, so neither is here.
+   * The remaps of a network that serves no market are named by its disabled
+   * markets (unservedMarketOf), and their expiries bound the catalog as a
+   * served network's exceptions do, so that one stops being named when it
+   * expires.
    */
   const unserved: UnservedMarket[] = snapshot.networks.flatMap(network => {
     const name = networkName(network);
-    return name === null ? [] : network.markets.flatMap(market => (
-      isServed(market) || market.contracts.comet === null ? [] : [ unservedMarketOf(name, market, market.contracts.comet) ]
+    if (name === null) {
+      return [];
+    }
+    const remaps = network.markets.some(isServed) ? [] : applicableExceptions(network.priceExceptions, asOf)
+      .flatMap(exception => exception.kind === 'deprecated_price_remap' ? [ exception ] : []);
+    expiries.push(...remaps.map(expiryOf).filter((expiry): expiry is number => expiry !== null));
+    const replacements = remaps.map(remap => remap.replacementPriceFeed);
+    return network.markets.flatMap(market => (
+      isServed(market) || market.contracts.comet === null ? [] : [ unservedMarketOf(name, market, market.contracts.comet, replacements) ]
     ));
   });
 
