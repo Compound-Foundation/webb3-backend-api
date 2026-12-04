@@ -50,9 +50,10 @@ type CatalogMarket = {
 };
 
 /*
- * A market the version holds without serving it, as governance names it: a
- * contract at its Comet that only names it, and the tokens it names and the
- * feeds it reads, at the scale the version read for each.
+ * A market the version holds without serving it, as governance names it: its
+ * Comet, which carries its base though no computation takes it, and the
+ * tokens it names and the feeds it reads, at the scale the version read for
+ * each.
  */
 type UnservedMarket = {
   comet:  Contract,
@@ -109,8 +110,8 @@ type Catalog = {
    */
   renamedSymbolAt(network: KnownNetwork.Name, address: Address): string | null,
   /*
-   * The markets of the version that markets() leaves out, disabled ones, as
-   * contracts that only name them, by the name a served market has, each with
+   * The markets of the version that markets() leaves out, disabled ones, each
+   * as its Comet, by the name a served market has and with its base, and with
    * the tokens it names and the feeds it reads. A proposal names a market
    * whatever the version says of it — it sets one up before it is served, and
    * retires one no longer served — so governance names these too, and their
@@ -223,13 +224,7 @@ function cometOf(
   annotation: Omit<RegistryAnnotation, 'digest' | 'market'>,
 ): RegistryComet {
   const block = market.creationBlock;
-  const base  = {
-    asset:     tokenContract(network, market.baseAsset.token, block),
-    priceFeed: feedContract(network, market.baseAsset.priceFeed, block),
-    ...(market.baseAsset.usdPriceFeed === null
-      ? {}
-      : { usdPriceFeed: feedContract(network, market.baseAsset.usdPriceFeed, block) }),
-  };
+  const base  = baseOf(network, market);
 
   const rewardsContract = market.contracts.rewards;
   const rewardFeed      = market.rewardAsset?.priceFeed ?? null;
@@ -262,23 +257,41 @@ function cometOf(
   });
 }
 
+// a market's base asset and the feeds that price it, as its Comet carries them
+function baseOf(network: KnownNetwork.Name, market: MarketV1): Comet['base'] {
+  const block = market.creationBlock;
+  return {
+    asset:     tokenContract(network, market.baseAsset.token, block),
+    priceFeed: feedContract(network, market.baseAsset.priceFeed, block),
+    ...(market.baseAsset.usdPriceFeed === null
+      ? {}
+      : { usdPriceFeed: feedContract(network, market.baseAsset.usdPriceFeed, block) }),
+  };
+}
+
 /*
  * A market the version holds without serving it, at its Comet, as governance
- * names it: by its contract name, or its label where it has none, beside
- * what a served market's Comet carries (cometOf) — its base, reward and
- * collateral tokens and every feed it reads, the reward token only where the
- * market pays one and its feed only where the version prices it.
+ * names it: by its contract name, or its label where it has none, unless
+ * another market lists the Comet as a collateral, which then names it as
+ * that token (withUnservedMarkets). Its Comet carries its base, as a served
+ * market's does (cometOf), so that a cap or a bridged amount of it is
+ * written at its base asset's decimals (decimalsAt); beside it, its base,
+ * reward and collateral tokens and every feed it reads, the reward token
+ * only where the market pays one and its feed only where the version prices
+ * it.
  */
 function unservedMarketOf(network: KnownNetwork.Name, market: MarketV1, comet: Address): UnservedMarket {
   const block      = market.creationBlock;
   const reward     = market.contracts.rewards === null ? null : market.rewardAsset;
   const rewardFeed = reward?.priceFeed ?? null;
   return {
-    comet: UntypedContract('Comet', {
+    comet: Comet({
       network,
       address:     shown(comet),
       displayName: contractNameOf(market),
+      aliases:     [] as const,
       block:       { number: block },
+      base:        baseOf(network, market),
     }),
     tokens: [
       market.baseAsset.token,

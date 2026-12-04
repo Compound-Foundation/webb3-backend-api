@@ -755,7 +755,8 @@ t.test('a page with no action never reads the registry', async t => {
 /*
  * A proposal names a market whatever the version says of it: it sets one up
  * before the version serves it, and retires one the version no longer
- * serves. A market the version holds disabled is named as a served one is; a
+ * serves. A market the version holds disabled is named as a served one is,
+ * unless another market lists its Comet, which is then named as that token; a
  * Comet the version does not hold stays an address, and so does every market
  * while the registry cannot be read.
  */
@@ -1163,6 +1164,76 @@ t.test('a contract listed as a token and as a price feed is named as the token',
   const cap = capOfDual();
   t.equal(await readsDescribing([ cap ], async () => dual('disabled')), 1, 'the registry is read once');
   t.match(cap.title, CAP, 'a disabled market that lists it names it as the token too');
+});
+
+/*
+ * A market's Comet is a token too, at the decimals of its base asset, which
+ * it carries, and another market may list it as a collateral. A cap of it is
+ * written at that scale however the version holds the two markets, and in
+ * either order: named as the market where the version serves it, or where it
+ * holds it disabled and no market lists it, and as the token where it holds
+ * it disabled and another market lists it.
+ */
+t.test('a cap of a Comet is written at its base asset\'s scale, whoever lists it', async t => {
+  // digits only, so that checksumming leaves it as it is
+  const LISTED_FEED = '0x1111111111111111111111111111111111111111';
+  // the WETH market lists the USDC market's Comet, at the 6 decimals of USDC
+  const listing = (usdc: MarketV1['status'], weth: MarketV1['status'], reversed = false, lists = true) => catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: (reversed ? [ ...network.markets ].reverse() : network.markets).map(market =>
+        market.deploymentKey === 'usdc' ? { ...market, status: usdc }
+        : market.deploymentKey === 'weth' ? {
+          ...market,
+          status: weth,
+          collateralAssets: !lists ? market.collateralAssets : [ ...market.collateralAssets, {
+            assetIndex: market.collateralAssets.length,
+            token:      { address: USDC, symbol: 'COMET', name: 'Compound USDC', decimals: 6 },
+            priceFeed:  { address: LISTED_FEED, decimals: 8 },
+          } ],
+        }
+        : market),
+    }),
+  });
+  const configurator = (Object.values((Eth.wellKnownContractsByNetwork[MAINNET] as any)['Configurator'])[0] as { address: string }).address;
+  const capOfComet   = () => describedByConstants(configurator, 'updateAssetSupplyCap(address,address,uint128)',
+    defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ WETH, USDC, 500_000_000n ]));
+  const titleOf = (merged: typeof Eth.wellKnownContractsByNetwork) => describeContractCallForHumans(
+    contractForLocation({ network: MAINNET, address: configurator as never }, merged) as never,
+    'updateAssetSupplyCap(address,address,uint128)', capOfComet().data, BigFixnum.from({ value: 0 }), merged,
+  ).title;
+  const described = async (version: Catalog) => {
+    const cap = capOfComet();
+    await readsDescribing([ cap ], async () => version);
+    return cap.title;
+  };
+  const cUSDCv3 = catalog.marketAt(MAINNET, USDC)!.comet.address;
+  const CAP     = (name: string) => new RegExp(`^Set supply cap for \\[${name}\\]\\(https://etherscan\\.io/address/${cUSDCv3}\\) on .* to 500\\.00$`);
+
+  const markets = listing('enabled', 'enabled').markets();
+  t.ok(markets.findIndex(({ comet }) => comet.address.toLowerCase() === USDC)
+     < markets.findIndex(({ comet }) => comet.address.toLowerCase() === WETH), 'the version holds the USDC market first');
+  for (const [ order, merged ] of [
+    [ 'after its own market', withRegistryContracts(Eth.wellKnownContractsByNetwork, markets) ],
+    [ 'before it', withRegistryContracts(Eth.wellKnownContractsByNetwork, [ ...markets ].reverse()) ],
+  ] as const) {
+    t.ok(Comet.is((merged[MAINNET] as Record<string, unknown>)[USDC]), `listed ${order}, its address names the market`);
+    t.match(titleOf(merged), CAP('cUSDCv3'), `listed ${order}, a cap of it is written at the 6 decimals of its base asset`);
+  }
+  t.match(await described(listing('enabled', 'disabled')), CAP('cUSDCv3'), 'and so where the market that lists it is disabled');
+
+  t.match(await described(listing('disabled', 'enabled')), CAP('COMET'),
+    'a disabled market\'s Comet that a served market lists is named as the token, at its 6 decimals');
+  for (const reversed of [ false, true ]) {
+    const disabled = listing('disabled', 'disabled', reversed);
+    const order    = disabled.unservedMarkets().map(({ comet }) => comet.address.toLowerCase());
+    t.equal(order.indexOf(USDC) < order.indexOf(WETH), !reversed,
+      `the version holds the disabled USDC market ${reversed ? 'after' : 'before'} the one that lists its Comet`);
+    t.match(await described(disabled), CAP('COMET'), `and so with both disabled, held ${reversed ? 'after' : 'before'} it`);
+  }
+  t.match(await described(listing('disabled', 'enabled', false, false)), CAP('cUSDCv3'),
+    'a disabled market\'s Comet that no market lists is named as the market, at its base asset\'s 6 decimals');
 });
 
 /*

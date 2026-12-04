@@ -529,10 +529,21 @@ none, so the cap or the bridged amount of a token neither the constants nor
 the version know — such as one added to a market since the version was
 imported — is written at 18 decimals until a version describes it. A
 contract the version lists as a token is named as the token even where it
-is a price feed too. Every name in the text of a link, a constant's as well
-as one from the version, has a backslash before each `\`, `` ` ``, `*`,
-`_`, `~`, `[`, `]`, `<`, `>` and `&` it holds, which a Markdown renderer
-does not show, and a line break in it is written as a space.
+is a price feed too. A cap or a bridged amount of a Comet the version
+holds, which is a token too, is written at the decimals of its base asset,
+and a transfer or an approval of it is shown as it was made. Where another
+market lists such a Comet as a collateral, it keeps its market's name if
+the version serves that market, and is named and read as that token if it
+holds it disabled. Three feeds read as their address whether the registry
+answers or not, since the constants no longer name them and no market of
+the version reads them: COMP / wstETH on Ethereum
+(`0x39b44c5d7469f50E9500A2de36d9e3DbB6f9278e`), AERO / USD on Base
+(`0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0`) and USDe / USD on Mantle
+(`0xc49E06B50FCA57751155DA78803DCa691AfcDB22`). Every name in the text of a
+link, a constant's as well as one from the version, has a backslash before
+each `\`, `` ` ``, `*`, `_`, `~`, `[`, `]`, `<`, `>` and `&` it holds,
+which a Markdown renderer does not show, and a line break in it is written
+as a space.
 
 Query parameters:
 - Pagination: `page_size`, `page_number`
