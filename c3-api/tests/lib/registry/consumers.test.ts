@@ -1055,12 +1055,14 @@ t.test('a proposal names the collateral and the feeds the version describes, at 
 /*
  * The version holds a token as its contract reports it. At 0 decimals, a cap
  * or an amount of it is in whole tokens, and its symbol may hold a character
- * Markdown reads in the text of a link.
+ * Markdown reads in the text of a link, an entity or a line break.
  */
-t.test('a token at 0 decimals, or with Markdown in its symbol, is written as its contract reports it', async t => {
+t.test('a token at 0 decimals keeps its scale, and Markdown in its symbol is escaped', async t => {
   // digits only, so that checksumming leaves them as they are
   const LISTED      = '0x8888888888888888888888888888888888888888';
   const LISTED_FEED = '0x9999999999999999999999999999999999999999';
+  const ENTITY      = '0x6666666666666666666666666666666666666666';
+  const ENTITY_FEED = '0x7777777777777777777777777777777777777777';
   const listed = catalogOf({
     ...snapshot,
     networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
@@ -1071,6 +1073,10 @@ t.test('a token at 0 decimals, or with Markdown in its symbol, is written as its
           assetIndex: market.collateralAssets.length,
           token:      { address: LISTED, symbol: 'USD*Plus*', name: 'A collateral of whole tokens', decimals: 0 },
           priceFeed:  { address: LISTED_FEED, decimals: 8 },
+        }, {
+          assetIndex: market.collateralAssets.length + 1,
+          token:      { address: ENTITY, symbol: 'USD&amp;Plus\r\nTwo', name: 'A collateral named with an entity', decimals: 18 },
+          priceFeed:  { address: ENTITY_FEED, decimals: 8 },
         } ],
       }),
     }),
@@ -1096,6 +1102,67 @@ t.test('a token at 0 decimals, or with Markdown in its symbol, is written as its
     `Bridge 500 ${LINK} tokens over Arbitrum to ${RECIPIENT}`,
     'and so is an amount of it bridged');
   t.equal(titleOf(LISTED, '', '0x', 10n ** 18n), `1.0 ETH to ${LINK}`, 'and its name where a proposal sends it ETH');
+  t.equal(titleOf(ENTITY, '', '0x', 10n ** 18n), `1.0 ETH to [USD\\&amp;Plus Two](https://etherscan.io/address/${ENTITY})`,
+    'an entity is escaped too, so it shows as the contract reports it, and a line break is written as a space');
+});
+
+/*
+ * A contract one market lists as a token and another prices by is one entry
+ * of the contracts governance names: it is named as the token, at its scale,
+ * whichever market the version holds first, and where the market that lists
+ * it is disabled.
+ */
+t.test('a contract listed as a token and as a price feed is named as the token', async t => {
+  // digits only, so that checksumming leaves them as they are
+  const PRICED    = '0x2222222222222222222222222222222222222222';
+  const DUAL      = '0x4444444444444444444444444444444444444444';
+  const DUAL_FEED = '0x3333333333333333333333333333333333333333';
+  const asset = (market: MarketV1, address: `0x${string}`, symbol: string, decimals: number, priceFeed: `0x${string}`) => ({
+    ...market,
+    collateralAssets: [ ...market.collateralAssets, {
+      assetIndex: market.collateralAssets.length,
+      token:      { address, symbol, name: symbol, decimals },
+      priceFeed:  { address: priceFeed, decimals: 8 },
+    } ],
+  });
+  // the USDC market prices a collateral by DUAL, and the WETH market lists DUAL itself, at 6 decimals
+  const dual = (wethStatus: MarketV1['status']) => catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market =>
+        market.deploymentKey === 'usdc' ? asset(market, PRICED, 'PRICED', 18, DUAL)
+        : market.deploymentKey === 'weth' ? { ...asset(market, DUAL, 'DUAL', 6, DUAL_FEED), status: wethStatus }
+        : market),
+    }),
+  });
+  const configurator = (Object.values((Eth.wellKnownContractsByNetwork[MAINNET] as any)['Configurator'])[0] as { address: string }).address;
+  const capOfDual    = () => describedByConstants(configurator, 'updateAssetSupplyCap(address,address,uint128)',
+    defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ WETH, DUAL, 500_000_000n ]));
+  const titleOf = (merged: typeof Eth.wellKnownContractsByNetwork, signature: string, data: string) => describeContractCallForHumans(
+    contractForLocation({ network: MAINNET, address: configurator as never }, merged) as never,
+    signature, data, BigFixnum.from({ value: 0 }), merged,
+  ).title;
+  const LINK = `[DUAL](https://etherscan.io/address/${DUAL})`;
+  const CAP  = new RegExp(`^Set supply cap for \\[DUAL\\]\\(https://etherscan\\.io/address/${DUAL}\\) on .* to 500\\.00$`);
+
+  const markets = dual('enabled').markets();
+  t.ok(markets.findIndex(({ comet }) => comet.address.toLowerCase() === USDC)
+     < markets.findIndex(({ comet }) => comet.address.toLowerCase() === WETH), 'the version holds the USDC market first');
+  for (const [ order, merged ] of [
+    [ 'after the market that prices by it', withRegistryContracts(Eth.wellKnownContractsByNetwork, markets) ],
+    [ 'before it', withRegistryContracts(Eth.wellKnownContractsByNetwork, [ ...markets ].reverse()) ],
+  ] as const) {
+    t.match(titleOf(merged, 'updateAssetSupplyCap(address,address,uint128)', capOfDual().data), CAP,
+      `listed ${order}, a cap of it names the token, at its 6 decimals`);
+    t.ok(titleOf(merged, 'updateAssetPriceFeed(address,address,address)',
+      defaultAbiCoder.encode([ 'address', 'address', 'address' ], [ USDC, PRICED, DUAL ])).endsWith(`, "${LINK}")`),
+      `listed ${order}, so does the feed a market prices by`);
+  }
+
+  const cap = capOfDual();
+  t.equal(await readsDescribing([ cap ], async () => dual('disabled')), 1, 'the registry is read once');
+  t.match(cap.title, CAP, 'a disabled market that lists it names it as the token too');
 });
 
 /*

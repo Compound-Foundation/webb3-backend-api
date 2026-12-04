@@ -26,6 +26,7 @@ import {
   UntypedContract,
   //
   ContractLocation,
+  ContractTypeTag,
   StandaloneContract,
   //
   hasCreationTimestamp,
@@ -809,13 +810,15 @@ const nameForDisplay = (contract: StandaloneContract) => (contract.displayName ?
 /*
  * A contract's name as the text of a Markdown link. The registry names a
  * token by the symbol its contract reports, which may hold a character
- * Markdown reads there: USD*Plus* would show as USD and an italic Plus. The
- * backslash, and each character that opens or closes emphasis,
- * strikethrough, a code span, a link or an HTML tag, are escaped, so each
- * of them shows as the contract reports it.
+ * Markdown reads there: USD*Plus* would show as USD and an italic Plus, and
+ * USD&amp;Plus as USD&Plus. The backslash, each character that opens or
+ * closes emphasis, strikethrough, a code span, a link or an HTML tag, and
+ * the & that opens an entity are escaped, so each of them shows as the
+ * contract reports it; a line break, which could end the link or start a
+ * block, is written as a space.
  */
 const linkText = (contract: StandaloneContract) => (
-  `${nameForDisplay(contract)}`.replace(/[\\`*_~[\]<>]/g, '\\$&')
+  `${nameForDisplay(contract)}`.replace(/[\\`*_~[\]<>&]/g, '\\$&').replace(/[\r\n]+/g, ' ')
 );
 const percent = (val: string) => `${(parseFloat(val) * 100).toFixed(1)}%`;
 const round2 = (val: string) => round(val, 2);
@@ -1002,6 +1005,11 @@ function getNetworkIfCrossChain({ network, target, signature }: {
  * scale the version read from the chain: the constants can be wrong about it
  * — they had cbBTC on Base at 18 decimals, where it has 8 — and a cap would
  * then be written 10^10 times too small.
+ *
+ * A price feed named at its address gives way to the token, so a contract
+ * one market lists as a token and another prices by is named as the token,
+ * whichever market comes first. A feed has decimals too, so TokenLike takes
+ * it for a token, and its tag tells them apart.
  */
 function mergeRegistryToken(
   contracts: WellKnownContractsByNetworkAddress[KnownNetwork.Name],
@@ -1009,7 +1017,7 @@ function mergeRegistryToken(
 ): void {
   const key   = token.address.toLowerCase();
   const known = contracts[key];
-  contracts[key] = known === undefined
+  contracts[key] = known === undefined || (known as { [ContractTypeTag]?: string })[ContractTypeTag] === PriceFeed.tag
     ? token
     : TokenLike.is(known) && known.decimals !== token.decimals ? { ...known, decimals: token.decimals } : known;
 }
