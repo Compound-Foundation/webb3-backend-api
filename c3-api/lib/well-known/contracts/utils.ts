@@ -264,17 +264,13 @@ function describeContractCallForHumans(
   /*
    * The scale of an amount of the token at an address, for a call that
    * states none: the decimals the constants or the registry version give
-   * the token. A market's Comet is a token too, at the decimals of its base
-   * asset, which it carries. A token neither knows, such as one added to a
-   * market since the version was imported, is read at 18 until a version
-   * describes it.
+   * the token (tokenDecimalsOf). A token neither knows, such as one added
+   * to a market since the version was imported, is read at 18 until a
+   * version describes it.
    */
-  const decimalsAt = (address: Eth.Address) => {
-    const contract = lookupContract(address);
-    return TokenLike.is(contract) ? contract.decimals
-         : Comet.is(contract)     ? contract.base.asset.decimals
-         : 18;
-  };
+  const decimalsAt = (address: Eth.Address) => tokenDecimalsOf(lookupContract(address)) ?? 18;
+  // the scale of the target where it is a token, at which a transfer of it, or an approval of it to a bridge, is written
+  const calleeDecimals = tokenDecimalsOf(callee);
   const formatContractAddress = (address: Eth.Address) => (
     formatContractAddressWithMap(callee.network, address, wellKnownContracts)
   );
@@ -308,7 +304,7 @@ function describeContractCallForHumans(
         const reduceAmount = round2(toTokenBase(functionValues[0], underlyingTokenDecimals));
         return { title: `Reduce reserves of ${nameForDisplay(callee)} by ${reduceAmount} ${callee.underlying.canonicalName}` };
       }
-      return { title: `Reduce reserves of ${nameForDisplay(callee)}` }
+      return { title: `Reduce reserves of ${linkToTargetContract}` }
     }
     if (functionName == '_setCloseFactor' && BigNumber.isBigNumber(functionValues[0])) {
       const factor = percent(toWei(functionValues[0]));
@@ -509,12 +505,11 @@ function describeContractCallForHumans(
     }
     if (
       functionName == 'approve' && (callee.network === 'ethereum-mainnet')
-      && TokenLike.is(callee)
+      && calleeDecimals !== undefined
       && functionValues.length === 2 && Eth.parseAddress(functionValues[0])
       && functionValues[0] === wellKnownContracts[callee.network]['PolygonErc20Predicate']['default'].address
     ) {
-      const assetDecimals = callee.decimals;
-      const assetAmount = toTokenBase(functionValues[1], assetDecimals);
+      const assetAmount = toTokenBase(functionValues[1], calleeDecimals);
 
       return { title: `Approve ${assetAmount} ${formatContractAddress(callee.address)} tokens to bridge to Polygon` };
     }
@@ -567,13 +562,12 @@ function describeContractCallForHumans(
     }
     if (
       functionName == 'approve' && (callee.network === 'ethereum-mainnet')
-      && TokenLike.is(callee)
+      && calleeDecimals !== undefined
       && functionValues.length === 2 && Eth.parseAddress(functionValues[0])
       && (functionValues[0] === wellKnownContracts[callee.network]['ArbitrumERC20Gateway']['default'].address
       || functionValues[0] === wellKnownContracts[callee.network]['ArbitrumCustomUSDCGateway']?.['default'].address)
     ) {
-      const assetDecimals = callee.decimals;
-      const assetAmount = toTokenBase(functionValues[1], assetDecimals);
+      const assetAmount = toTokenBase(functionValues[1], calleeDecimals);
 
       return { title: `Approve ${assetAmount} ${formatContractAddress(callee.address)} tokens to bridge to Arbitrum` };
     }
@@ -624,12 +618,11 @@ function describeContractCallForHumans(
     if (
       functionName == 'approve'
       && callee.network === 'ethereum-mainnet'
-      && TokenLike.is(callee)
+      && calleeDecimals !== undefined
       && functionValues.length === 2 && Eth.parseAddress(functionValues[0])
       && functionValues[0] === wellKnownContracts[callee.network]['OptimismL1StandardBridge']['default'].address
     ) {
-      const assetDecimals = callee.decimals;
-      const assetAmount = toTokenBase(functionValues[1], assetDecimals);
+      const assetAmount = toTokenBase(functionValues[1], calleeDecimals);
 
       return { title: `Approve ${assetAmount} ${formatContractAddress(callee.address)} tokens to bridge to Optimism` };
     }
@@ -684,12 +677,11 @@ function describeContractCallForHumans(
     if (
       functionName == 'approve'
       && (callee.network === 'ethereum-mainnet')
-      && TokenLike.is(callee)
+      && calleeDecimals !== undefined
       && functionValues.length === 2 && Eth.parseAddress(functionValues[0])
       && functionValues[0] === wellKnownContracts[callee.network]['BaseL1StandardBridge']['default'].address
     ){
-      const assetDecimals = callee.decimals;
-      const assetAmount = toTokenBase(functionValues[1], assetDecimals);
+      const assetAmount = toTokenBase(functionValues[1], calleeDecimals);
 
       return { title: `Approve ${assetAmount} ${formatContractAddress(callee.address)} tokens to bridge to Base` };
     }
@@ -721,13 +713,13 @@ function describeContractCallForHumans(
     }
 
     // Other handlers
+    // a transfer of uint256's maximum is shown as it was made, whatever the token: a Comet, which may be named as a token, reads it as the sender's whole balance
     if (
-      functionName == 'transfer' && TokenLike.is(callee) &&
-      Eth.parseAddress(functionValues[0]) && BigNumber.isBigNumber(functionValues[1])
+      functionName == 'transfer' && calleeDecimals !== undefined &&
+      Eth.parseAddress(functionValues[0]) && BigNumber.isBigNumber(functionValues[1]) && !functionValues[1].eq(UINT256_MAX)
     ) {
       const [address, amount] = functionValues;
-      const smallestTokenUnit = callee.decimals;
-      const formattedAmount = round2(toTokenBase(amount, smallestTokenUnit));
+      const formattedAmount = round2(toTokenBase(amount, calleeDecimals));
 
       const formattedDestinationAddress = formatContractAddress(address);
       return { title: `Transfer ${formattedAmount} ${linkToTargetContract} to ${formattedDestinationAddress}` };
@@ -822,6 +814,19 @@ const nameForDisplay = (contract: StandaloneContract) => (contract.displayName ?
 const linkText = (contract: StandaloneContract) => (
   `${nameForDisplay(contract)}`.replace(/[\\`*_~[\]<>&]/g, '\\$&').replace(/[\r\n]+/g, ' ')
 );
+/*
+ * The scale of a contract as a token: the decimals the constants or the
+ * registry version give it, which TokenLike takes from whatever carries
+ * them, a price feed included (mergeRegistryToken), and a market's Comet's,
+ * which are those of its base asset, which it carries. Anything else has
+ * none.
+ */
+function tokenDecimalsOf(contract: unknown): number | undefined {
+  return TokenLike.is(contract) ? contract.decimals
+       : Comet.is(contract)     ? contract.base.asset.decimals
+       : undefined;
+}
+const UINT256_MAX = BigNumber.from(2).pow(256).sub(1);
 const percent = (val: string) => `${(parseFloat(val) * 100).toFixed(1)}%`;
 const round2 = (val: string) => round(val, 2);
 const round4 = (val: string) => round(val, 4);
@@ -1014,7 +1019,7 @@ function getNetworkIfCrossChain({ network, target, signature }: {
  * it for a token, and its tag tells them apart. Anything else named there
  * keeps its name: a served market's Comet, which another market may list
  * as a collateral, is a token at the decimals of its base asset, and an
- * amount of it is read at those (decimalsAt).
+ * amount of it is read at those (tokenDecimalsOf).
  */
 function mergeRegistryToken(
   contracts: WellKnownContractsByNetworkAddress[KnownNetwork.Name],
@@ -1036,10 +1041,11 @@ function mergeRegistryToken(
  * own contracts — governors, COMP, V2, the bridges — are static and stay
  * static. Markets come from the activated version, the only source that
  * names a mainnet market, and so do every token they name and every feed
- * they read: a collateral added after this Worker was built still reads as
- * something rather than as a bare address, and a cap or an amount of a
- * token is written at the scale its token has. An address neither source
- * knows stays an address.
+ * they read, the one a remap of their network reads a collateral's price
+ * from in place of its own included: a collateral added after this Worker
+ * was built still reads as something rather than as a bare address, and a
+ * cap or an amount of a token is written at the scale its token has. An
+ * address neither source knows stays an address.
  */
 function withRegistryContracts(
   wellKnownContracts: WellKnownContractsByNetworkAddress,
@@ -1068,6 +1074,9 @@ function withRegistryContracts(
       ...(comet.base.usdPriceFeed === undefined ? [] : [ comet.base.usdPriceFeed ]),
       ...(comet.rewards?.priceFeed === undefined ? [] : [ comet.rewards.priceFeed ]),
       ...market.collateralAssets.map(asset => feedContract(comet.network, asset.priceFeed, block)),
+      // the feed a collateral's price is read from where a remap of its network replaces its own (asset-price.ts)
+      ...comet.registry.priceExceptions.flatMap(exception => exception.kind !== 'deprecated_price_remap' ? []
+        : [ feedContract(comet.network, exception.replacementPriceFeed, block) ]),
     ];
 
     // a token the constants already name keeps that name, at the version's scale
