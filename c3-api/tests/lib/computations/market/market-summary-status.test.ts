@@ -1,8 +1,11 @@
 import t from 'tap';
 
+import * as Eth      from '../../../../lib/eth-constants.js';
 import * as Flags    from '../../../../lib/flags.js';
 import { BigNumber } from '../../../../lib/bignumber.js';
 import { BigFixnum } from '../../../../lib/bigfixnum.js';
+
+import { versionedName } from '../../../../lib/symbolic/computation.js';
 
 import * as comet  from '../../../../lib/computations/comet.js';
 import * as market from '../../../../lib/computations/market.js';
@@ -11,7 +14,7 @@ import { collateralValue } from '../../../../lib/computations/market/collaterals
 
 import { catalogOf } from '../../../../src/registry/catalog.js';
 
-import { evaluatorOver, stub } from '../../../util/evaluator.js';
+import { evaluatorOver, memoryCache, stub } from '../../../util/evaluator.js';
 import { fixtureCatalog, loadRegistrySnapshotFixture } from '../../../util/registry-fixture.js';
 
 import '../../../../shim/node-self.js';
@@ -320,4 +323,61 @@ t.test('a price exception retires the summaries cached before it', async t => {
     { apiHost: '', nodeHost: '', nodeKey: '', network, contract, block },
   );
   t.not(await keyOf(excepted), await keyOf(usdt));
+});
+
+/*
+ * A day whose base feed reverted was cached as `error`, with no expiry
+ * (market-day-summary.ts), before the base price fell back on the feed the
+ * Comet names: the market at the day's first block, the day, and the history
+ * of the day it was asked on, each under the version its summary had then.
+ * Those versions change with the fallback, so a history asked for once it is
+ * deployed reads such a day again, through the Comet's feed, rather than the
+ * error kept for it.
+ */
+const BEFORE_THE_FALLBACK = { marketSummary: 9, marketDaySummary: 11, historicalMarketDaySummaries: 11 } as const;
+
+t.test('a day cached as an error before the base price fell back on the Comet\'s feed is read again', async t => {
+  const latest = { number: 50_000_000, timestamp: 1_790_000_000 };
+  const day    = Eth.Timestamp.toDateString(latest.timestamp - 86_400);
+  const opened = { number: 49_993_000, timestamp: Date.parse(`${day}T00:00:00Z`) / 1000, date: day };
+  const frame  = { apiHost: '', nodeHost: '', nodeKey: '', network, contract: usdt };
+  const asked  = { ...frame, daysBack: 2, startBlock: latest };
+  const failed = { chainId: 1, comet: { address: usdt.address }, status: 'error', message: 'execution reverted' };
+
+  for (const algorithm of [ 'recursive', 'workingset' ] as const) {
+    const cache = memoryCache();
+    await cache.put(await market.marketSummary.key(
+      versionedName('marketSummary', BEFORE_THE_FALLBACK.marketSummary), { ...frame, block: opened },
+    ), failed);
+    await cache.put(await market.marketDaySummary.key(
+      versionedName('marketDaySummary', BEFORE_THE_FALLBACK.marketDaySummary), { ...frame, block: opened },
+    ), { ...failed, timestamp: opened.timestamp, date: day });
+    await cache.put(await market.historicalMarketDaySummaries.key(
+      versionedName('historicalMarketDaySummaries', BEFORE_THE_FALLBACK.historicalMarketDaySummaries), asked,
+    ), [ { ...failed, timestamp: opened.timestamp, date: day } ]);
+
+    const { evaluate, pull1 } = evaluatorOver({
+      historicalMarketDaySummaries: market.historicalMarketDaySummaries,
+      marketDaySummary:             market.marketDaySummary,
+      marketSummary:                market.marketSummary,
+      basePrice:                    comet.basePrice,
+      baseUsdPrice:                 comet.baseUsdPrice,
+      dayOpeningBlock: stub(() => opened),
+      // the feed the version names for the base asset was not deployed yet that day
+      getPrice:        stub(({ blockNumber }) => blockNumber === opened.number ? reverted : read(one())),
+      cometBasePrice:  stub(() => read(one())),
+      borrowApr:       stub(() => BigFixnum.from({ decimals: 2, value: 5 })),
+      supplyApr:       stub(() => BigFixnum.from({ decimals: 2, value: 3 })),
+      totalBorrow:     stub(() => BigFixnum.from({ value: 10 })),
+      totalSupply:     stub(() => BigFixnum.from({ value: 20 })),
+      collaterals:     stub(() => []),
+      utilization:     stub(() => BigFixnum.from({ decimals: 2, value: 50 })),
+    }, { algorithm, cache });
+
+    const days = await evaluate(pull1({ historicalMarketDaySummaries: asked })) as Array<{ date: string, status: string }>;
+    t.strictSame(days.map(({ date, status }) => [ date, status ]), [
+      [ day, 'success' ],
+      [ Eth.Timestamp.toDateString(latest.timestamp), 'success' ],
+    ], `${algorithm}: the day is read through the feed the Comet named, and the history with it`);
+  }
 });

@@ -1,11 +1,12 @@
 import * as abiFunction from '../abi-function.js';
 
 /*
- * Transaction history calls decimals() only on a token no registry version
- * describes, which it meets where a market listed a collateral, or started
- * paying a reward token, after the version's import: every token a version
- * describes has its decimals there. A Comet takes no collateral, and
- * CometRewards no reward token, that does not answer it.
+ * Transaction history takes a token's decimals from whichever market of the
+ * network that is not disabled has it in the pinned version (catalog.ts,
+ * tokenAt), and calls decimals() only on a token none of them has, such as
+ * a collateral a market listed, or a reward token it started paying, after
+ * the version's import. A Comet takes no collateral, and CometRewards no
+ * reward token, that does not answer it.
  */
 type Erc20Decimals = abiFunction.Spec<{
   name: 'erc20Decimals',

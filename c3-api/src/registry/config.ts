@@ -85,7 +85,7 @@ function requirementOf({ minimum, maximum }: Range): string {
 const REQUIREMENTS: Record<string, string> = {
   COMET_SOURCE_REPOSITORY: 'owner/repository',
   COMET_SOURCE_REF:        'a git ref',
-  [WEBHOOK]:               'an https URL',
+  [WEBHOOK]:               'an https URL with no username or password',
   ...Object.fromEntries(Object.values(NUMBERS).map(number => [ number.name, requirementOf(number) ])),
 };
 
@@ -108,9 +108,11 @@ function numberOf(value: unknown, { minimum, maximum = Number.MAX_SAFE_INTEGER }
 /*
  * The webhook a version switched on or approved is announced to, by the same
  * rule as a number: undefined when it is unset or blank, null when it is set
- * to anything but an https URL, and the URL otherwise. Only the notifier asks
- * for the URL itself; everything else learns from RegistryConfig whether one
- * is set.
+ * to anything but an https URL, or to one with a username or a password in
+ * it, and the URL otherwise. A webhook takes no credentials of that kind, and
+ * the Fetch standard's Request, which Node's follows, refuses a URL that
+ * carries them. Only the notifier asks for the URL itself; everything else
+ * learns from RegistryConfig whether one is set.
  */
 function webhookUrlOf(env: Pick<Env, 'COMET_REGISTRY_WEBHOOK_URL'>): string | null | undefined {
   const text = String(env[WEBHOOK] ?? '').trim();
@@ -124,7 +126,7 @@ function webhookUrlOf(env: Pick<Env, 'COMET_REGISTRY_WEBHOOK_URL'>): string | nu
     return null;
   }
   // its path is a credential, and the message names who changed what is served: neither travels in the clear
-  return url.protocol === 'https:' ? url.href : null;
+  return url.protocol === 'https:' && url.username === '' && url.password === '' ? url.href : null;
 }
 
 function registryConfig(env: Env): RegistryConfig {

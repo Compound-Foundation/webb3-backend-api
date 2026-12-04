@@ -468,7 +468,8 @@ async function finishRun(db: D1Database, fence: Fence, finish: RunFinish, option
 /*
  * Reading a run, and the roots it checkpointed in the order every answer
  * lists them. They are statements so that a batch reads them inside its own
- * transaction (cancelRun) exactly as readRun and readRunItems read them alone.
+ * transaction (cancelRun, readRunWithItems), the run exactly as readRun reads
+ * it alone.
  */
 function runStatement(db: D1Database, runId: string): D1PreparedStatement {
   return db.prepare(`SELECT * FROM sync_runs WHERE id = ?1`).bind(runId);
@@ -541,9 +542,19 @@ async function readRun(db: D1Database, runId: string): Promise<SyncRunRow | null
   return run ?? null;
 }
 
-async function readRunItems(db: D1Database, runId: string): Promise<SyncRunItemRow[]> {
-  const { results } = await runItemsStatement(db, runId).all<SyncRunItemRow>();
-  return results ?? [];
+/*
+ * A run and the roots it checkpointed, read in one batch and so in one
+ * transaction: a root the importer checkpoints meanwhile is counted in the
+ * run and listed among its roots alike, or neither. Read apart, the run's
+ * count and its list of roots could disagree about a root checkpointed
+ * between the two reads.
+ */
+async function readRunWithItems(db: D1Database, runId: string): Promise<{ run: SyncRunRow | null, items: SyncRunItemRow[] }> {
+  const [ run, items ] = await db.batch([ runStatement(db, runId), runItemsStatement(db, runId) ]);
+  return {
+    run:   (run!.results?.[0] ?? null) as SyncRunRow | null,
+    items: (items!.results ?? []) as SyncRunItemRow[],
+  };
 }
 
 // the roots a run checkpointed, with the git object ids its candidate's source identity is computed from
@@ -662,7 +673,7 @@ export {
   noRunImporting,
   progressOf,
   readRun,
-  readRunItems,
+  readRunWithItems,
   recordUpstreamCheck,
   releaseLease,
   runningRun,

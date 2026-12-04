@@ -38,10 +38,12 @@ repository, and they reach neither `dist` nor the bundle.
 Steps 2 and 3 of
 [the first bring-up](../../REGISTRY_RUNBOOK.md#bringing-an-environment-up-for-the-first-time),
 from the root of a checkout: check that the draft holds every market of the
-file under the Comet the companion names, then send it.
+file under the Comet the companion names, then send it, each request behind
+the runbook's routing check, in the same command, as every request there
+that carries a token is.
 
 ```sh
-curl -s -X PUT "$API/registry/v1/admin/versions/$V/overlays" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/overlays" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @c3-api/registry/seed/production.json | jq '.error // {changed, unreviewed}'
 ```
@@ -61,14 +63,14 @@ holds, the networks, the markets and their `expectedDigests` together — a key
 in `expectedDigests` without its document is refused with `400`:
 
 ```sh
-curl -sS "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > changes.json
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > changes.json &&
 jq --slurpfile changes changes.json '
-  ([ $changes[0].networks.added[] | tostring ] + [ $changes[0].markets.added[].scope ]) as $held
+  ([ $changes[0].networks.added[].chainId | tostring ] + [ $changes[0].markets.added[].scope ]) as $held
   | (.networks, .markets, .expectedDigests) |= with_entries(select(.key | IN($held[])))
 ' c3-api/registry/seed/production.json > seed.json
 ```
 
-and send `seed.json` the same way. What it leaves out stays switched off, and
+and send `seed.json` as [Sending it](#sending-it) does, with `--data-binary @seed.json`. What it leaves out stays switched off, and
 is described after the bring-up
 ([REGISTRY_RUNBOOK.md](../../REGISTRY_RUNBOOK.md#describing-a-new-market)).
 
@@ -141,7 +143,7 @@ and the two feeds of Ethereum they write in lowercase.
 | `baseAsset.isWrappedNative` | The base asset is the chain's wrapped native token: WETH on Ethereum and its L2s, WPOL, WMNT, WRON |
 | `rewardPriceFeed` | The COMP feed the constants name for the market. Its quote is `usd`, but `base` where the feed's `description()` reads COMP / ETH: the WETH markets of Ethereum and Linea. Decimals cannot tell them apart — mainnet's COMP / ETH answers with 18, Linea's with 8, as COMP / USD does. None where rewards are off |
 | A network's `displayName` | Its name as the frontend shows it |
-| `assetDisplayOverrides`, `unwrappedCollateralAssets` | How the frontend shows a network's assets, and the collateral a user may supply unwrapped for the bulker to wrap: copied from the same frontend commit's `src/constants/chains.ts`, the only place they existed. Nothing in the API reads them; the registry serves them so the frontend stops deciding them on its own. A display address of zero shows a wrapped native token as the chain's own |
+| `assetDisplayOverrides`, `unwrappedCollateralAssets` | How the frontend shows a network's assets, and the collateral a user may supply unwrapped for the bulker to wrap: copied from the same frontend commit's `src/constants/chains.ts`, the only place they existed. The API reads of them only the overrides that rename a token in place, at its own address, for the names transaction history gives; the registry serves them so the frontend stops deciding them on its own. A display address of zero shows a wrapped native token as the chain's own |
 | `priceExceptions` | The feeds `asset-price.ts` refused to read, each with the provenance it was added with. None expires |
 
 Where a value departs from those rules, or they need saying for one market:
