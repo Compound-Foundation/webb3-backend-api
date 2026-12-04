@@ -40,7 +40,10 @@ const knownGovernanceContracts = (network: Extract<KnownNetwork.Name, `ethereum-
  * does not serve beside those it serves, and their tokens and feeds. An
  * address the constants or a served market already name keeps that name,
  * but a price feed gives way to a token at its address. A token takes the
- * scale the version read, as a served market's does.
+ * scale the version read, as a served market's does. A disabled market's
+ * Comet is named only where nothing else is, so that where another market
+ * lists it as a collateral, it is named as that token, at its scale,
+ * whichever market the version holds first.
  */
 function withUnservedMarkets(
   contracts: WellKnownContractsByNetworkAddress,
@@ -53,13 +56,15 @@ function withUnservedMarkets(
   for (const { comet, tokens, feeds } of unserved) {
     const named = merged.get(comet.network) ?? { ...contracts[comet.network] };
     merged.set(comet.network, named);
-    named[comet.address.toLowerCase()] ??= comet;
     for (const token of tokens) {
       mergeRegistryToken(named, token);
     }
     for (const feed of feeds) {
       named[feed.address.toLowerCase()] ??= feed;
     }
+  }
+  for (const { comet } of unserved) {
+    merged.get(comet.network)![comet.address.toLowerCase()] ??= comet;
   }
   return { ...contracts, ...Object.fromEntries(merged) };
 }

@@ -281,15 +281,23 @@ What that means for the endpoints:
   the two feeds they write in lowercase — cbBTC, USDe, tBTC, LBTC, pumpBTC,
   wstETH, cbETH, KNC and stETH — whose links keep that case. Such a token
   keeps the constants' name and link, and takes the version's decimals
-  where the version holds it. A market the active version does not hold,
-  and a token or feed neither it nor the constants name, shows as its
+  where the version holds it. A cap or a bridged amount of a Comet the
+  version holds, which is a token too, is written at the decimals of its
+  base asset, and a transfer or an approval of it is shown as it was made.
+  Where another market lists such a Comet as a collateral, it keeps its
+  market's name if the version serves that market, and is named and read as
+  that token if it holds it disabled. A market the active version does not
+  hold, and a token or feed neither it nor the constants name, shows as its
   address. While the registry cannot be read, or no version is active, so
   does every one the constants do not keep, and the cap
-  `updateAssetSupplyCap` sets for such a token, or an amount of it
-  bridged, is written at 18 decimals: every action is then described
-  against the constants alone, by the build answering rather than the one
-  that cached it, and the answer is given all the same. A governance path
-  that names as its contract an address the constants do not keep — a
+  `updateAssetSupplyCap` sets for such a token, or an amount of it bridged,
+  is written at 18 decimals: every action is then described against the
+  constants alone, by the build answering rather than the one that cached
+  it, and the answer is given all the same. Three feeds show as their
+  address whether the registry answers or not, since the constants no
+  longer name them and no market of the version reads them: COMP / wstETH
+  on Ethereum, AERO / USD on Base and USDe / USD on Mantle. A governance
+  path that names as its contract an address the constants do not keep — a
   Comet, a token or a feed, such as
   `/governance/ethereum-mainnet/{comet}/proposals` — is refused with `400`
   `Error: Contract address not known`, as any address the constants do not
