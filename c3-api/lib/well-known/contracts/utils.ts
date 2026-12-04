@@ -300,7 +300,10 @@ function describeContractCallForHumans(
     }
     if (functionName == '_reduceReserves') {
       if (BigNumber.isBigNumber(functionValues[0]) && CTokenv2.is(callee)) {
-        const underlyingTokenDecimals = callee.underlying.decimals;
+        // at the scale of any amount of the underlying, the version's where it holds the token (decimalsAt)
+        const underlyingTokenDecimals = 'address' in callee.underlying
+          ? decimalsAt(callee.underlying.address)
+          : callee.underlying.decimals;
         const reduceAmount = roundAmount(toTokenBase(functionValues[0], underlyingTokenDecimals));
         return { title: `Reduce reserves of ${nameForDisplay(callee)} by ${reduceAmount} ${callee.underlying.canonicalName}` };
       }
@@ -1016,6 +1019,15 @@ function getNetworkIfCrossChain({ network, target, signature }: {
 }
 
 /*
+ * Whether what governance names at an address is a price feed, which a token
+ * or a Comet named at the same address takes it from. A feed has decimals
+ * too, so TokenLike takes it for a token, and only its tag tells them apart.
+ */
+function isNamedFeed(known: Contract | undefined): boolean {
+  return (known as { [ContractTypeTag]?: string } | undefined)?.[ContractTypeTag] === PriceFeed.tag;
+}
+
+/*
  * Merges a token of a registry version into the contracts governance names
  * on its network. A token they already name keeps that name, and takes the
  * scale the version read from the chain: the constants can be wrong about it
@@ -1036,7 +1048,7 @@ function mergeRegistryToken(
 ): void {
   const key   = token.address.toLowerCase();
   const known = contracts[key];
-  contracts[key] = known === undefined || (known as { [ContractTypeTag]?: string })[ContractTypeTag] === PriceFeed.tag
+  contracts[key] = known === undefined || isNamedFeed(known)
     ? token
     : TokenLike.is(known) && known.decimals !== token.decimals ? { ...known, decimals: token.decimals } : known;
 }
@@ -1112,6 +1124,7 @@ export {
   describeContractCallForHumans,
   decodeFunctionDataFromSignature,
   getNetworkIfCrossChain,
+  isNamedFeed,
   mergeRegistryToken,
   withRegistryContracts,
 };
