@@ -3,11 +3,11 @@ import t from 'tap';
 import { createTestHarness } from 'wrangler';
 
 import type { Env } from '../../../entrypoint.js';
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import { overlayOfMarket } from '../../../src/registry/overlay.js';
 
 import { applyMigrations } from '../../util/d1.js';
 import { loadRegistrySnapshotFixture, overlayOfNetwork, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
+import { credentials, serveCerts } from '../../util/access.js';
 import { registryWorker } from '../../util/registry-worker.js';
 
 /*
@@ -20,18 +20,24 @@ import { registryWorker } from '../../util/registry-worker.js';
  * one of them cannot. Each document is decided exactly as the one-document
  * routes decide it, which api.test.ts covers.
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
+const ADMIN_TOKEN = 'test-admin';
 
 const server = createTestHarness({
-  workers: [ registryWorker({
-    COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([ { name: 'test-admin', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null } ]),
-  }) ],
+  workers: [ registryWorker([
+    { id: ADMIN_TOKEN, role: 'admin' },
+  ]) ],
 });
 
 t.before(async () => {
   await server.listen();
 });
 t.teardown(() => server.close());
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ ADMIN_TOKEN ]);
 
 const snapshot = loadRegistrySnapshotFixture();
 const mainnet  = snapshot.networks.find(network => network.chainId === 1)!;
@@ -51,7 +57,7 @@ function marketOverlay(key: string) {
 function put(versionId: string, body: unknown, token: string = ADMIN_TOKEN): Promise<Response> {
   return server.fetch(`/registry/v1/admin/versions/${versionId}/overlays`, {
     method:  'PUT',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { ...as(token), 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
   }) as unknown as Promise<Response>;
 }
@@ -142,7 +148,7 @@ t.test('the answer lists the networks by chain id, then the markets in the order
     + `"8453": ${JSON.stringify(overlayOfNetwork(base))}}}`;
   const response = await server.fetch(`/registry/v1/admin/versions/${versionId}/overlays`, {
     method:  'PUT',
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { ...as(ADMIN_TOKEN), 'Content-Type': 'application/json' },
     body,
   });
   t.equal(response.status, 200);
@@ -291,7 +297,7 @@ t.test('the route takes a directory and nothing else', async t => {
     t.equal((await refused.json() as { error: { message: string } }).error.message, `${key} is not a chain id`);
   }
 
-  t.equal((await put(versionId, { reason: 'x', markets: { '1/usdc': usdc } }, 'not-the-token')).status, 401,
+  t.equal((await put(versionId, { reason: 'x', markets: { '1/usdc': usdc } }, 'not-the-token')).status, 403,
     'and it is authenticated like every administrative route');
 });
 
@@ -303,7 +309,7 @@ t.test('the route takes a directory and nothing else', async t => {
  */
 t.test('a directory says what each of its documents was decided against', async t => {
   const { db, versionId } = await freshCandidate();
-  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  const auth = { headers: { ...as(ADMIN_TOKEN) } };
   type Read = { digest: string, overlay: Record<string, unknown> };
   const read = async (scope: string) => await (await server.fetch(`/registry/v1/admin/versions/${versionId}/${scope}/overlay`, auth))
     .json() as Read;

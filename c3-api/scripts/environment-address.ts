@@ -4,7 +4,7 @@ import { environmentOf } from './environment.js';
  * Prints the https address of the environment ENVIRONMENT names: the one
  * custom domain of its own that Wrangler deploys it to (scripts/environment.ts
  * says which it refuses, and prints nothing then). REGISTRY_RUNBOOK.md sets
- * API from it, in "Before you start" and in step 4 of "The admin tokens", so
+ * API from it in "Before you start" for the "Cloudflare Access" application, so
  * the requests go to the environment that every Wrangler command of the
  * runbook targets with --env "$ENVIRONMENT".
  *

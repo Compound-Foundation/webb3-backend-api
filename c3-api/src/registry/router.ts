@@ -1,5 +1,6 @@
 import * as jsonRpc from '../../lib/json-rpc.js';
 
+import type { AccessContext } from '../http/access-auth.js';
 import { corsHeaders } from '../http/cors.js';
 import { ApiError, ApiErrorCode, failureResponse, isApiError, nodeUnavailable } from '../http/errors.js';
 
@@ -57,21 +58,20 @@ const LOOPBACK_HOSTS = new Set([ 'localhost', '127.0.0.1', '[::1]' ]);
  * The administrative API takes requests over https alone. One that came over
  * plain http is refused before anything else is done with it — before its
  * preflight is answered, before its address spends anything of its budget,
- * and before its token is read — whatever its path, one no route takes too.
- * The scheme is that of the URL the request was sent to: Cloudflare invokes
- * the worker over either, and on workers.dev nothing refuses http before it.
- * On a custom domain, a zone that redirects http itself answers before the
- * worker runs (REGISTRY_RUNBOOK.md, "Before you start").
+ * and before its Access identity is read — whatever its path, one no route
+ * takes too. The scheme is that of the URL the request was sent to:
+ * Cloudflare invokes the worker over either, and on workers.dev nothing
+ * refuses http before it. On a custom domain, a zone that redirects http
+ * itself answers before the worker runs (REGISTRY_RUNBOOK.md, "Before you
+ * start").
  *
- * It is refused, never redirected. Its token has crossed the network in
- * clear text by then, and a redirect would have the client send it again,
- * and let a script given the wrong URL go on working, sending its token in
- * the clear with every request. A refusal fails that script at its first
- * request, and the token is dropped as one that may have leaked
- * (REGISTRY_RUNBOOK.md, "The admin tokens"). The line logged for it names the
- * scheme, which tells it from every other 403: a request that came in the
- * clear, whose token, if it carried one, is to be dropped. A worker on this
- * machine is reached over http alone, and takes it.
+ * It is refused, never redirected. An Access token or session cookie it
+ * carried has crossed the network in clear text by then, and a redirect would
+ * have the client send it again, and let a script given the wrong URL go on
+ * working, sending its credential in the clear with every request. A refusal
+ * fails that script at its first request. The line logged for it names the
+ * scheme, which tells it from every other 403. A worker on this machine is
+ * reached over http alone, and takes it.
  */
 function httpsRefusal(url: URL): ApiError | null {
   if (url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname)) {
@@ -83,6 +83,39 @@ function httpsRefusal(url: URL): ApiError | null {
     { code: 'HTTPS_REQUIRED' },
     {},
     { scheme: url.protocol },
+  );
+}
+
+/*
+ * An administrative request a page on another site had a browser send is
+ * refused, before anything else is done with it. Access's login is a cookie
+ * the browser sends with every request to the API's host, whichever page
+ * asked for it, and Access then adds the token the worker verifies: so a page
+ * anywhere could have an admin's browser approve, switch on or roll back a
+ * version in their name, with a request whose answer it never needs to read.
+ * Locally, where a request without a token is the `[access.dev]` identity,
+ * any page open in the developer's browser could.
+ *
+ * A browser says where a request came from, and a page cannot make it say
+ * otherwise: `Sec-Fetch-Site` in every current browser, and `Origin` on
+ * every request but a plain navigation. A request either names as another
+ * site is refused. One that names neither — curl, cloudflared, a monitor, a
+ * script — is no browser's, and carries no cookie but one its sender chose to.
+ */
+const SAME_SITE_FETCHES = new Set([ 'same-origin', 'none' ]);
+
+function crossSiteRefusal(request: Request, url: URL): ApiError | null {
+  const site   = request.headers.get('sec-fetch-site');
+  const origin = request.headers.get('origin');
+  if ((site === null || SAME_SITE_FETCHES.has(site)) && (origin === null || origin === url.origin)) {
+    return null;
+  }
+  return new ApiError(
+    'FORBIDDEN',
+    `the administrative API takes no requests sent from another site`,
+    { code: 'CROSS_SITE_REQUEST' },
+    {},
+    { site, origin },
   );
 }
 
@@ -189,10 +222,10 @@ function withHeaders(response: Response, headers: Record<string, string>): Respo
 /*
  * That no cache may keep the answer, a browser's own included. An
  * administrative answer tells the registry's state and the names of the
- * people who changed it. A shared cache does not keep an answer to a request
- * with `Authorization` unless told it may, but a browser's own cache does,
- * and an answer to a request without one, such as a 404 for a path no route
- * takes, may be kept by either. It is `no-store` that keeps an answer out of
+ * people who changed it. An Access login is a cookie or a header that a
+ * shared cache does not know as a credential, and a browser's own cache keeps
+ * what it is not told to drop, a 404 for a path no route takes among it. It
+ * is `no-store` that keeps an answer out of
  * a cache. `Pragma: no-cache` goes beside it, never in its place, for the
  * HTTP/1.0 caches that look for it: HTTP gave it a meaning on a request
  * alone, never on an answer (RFC 9111, section 5.4).
@@ -216,17 +249,22 @@ async function routeRegistry(
   request: Request,
   /*
    * The request's context, with the id the entrypoint gave it, which its
-   * error answer and its log lines carry, and where to hand what is left to
-   * finish once it has answered: the runtime then keeps it running.
+   * error answer and its log lines carry, where to hand what is left to
+   * finish once it has answered, which the runtime then keeps running, and
+   * what the platform says of the request when Cloudflare Access admitted it.
    */
-  { env, debug, requestId, defer }: Evaluator.Context & { requestId: string, defer: (task: Promise<void>) => void },
+  { env, debug, requestId, defer, access }: Evaluator.Context & {
+    requestId: string,
+    defer:     (task: Promise<void>) => void,
+    access:    AccessContext | undefined,
+  },
 ): Promise<Response> {
   const url      = new URL(request.url);
   const pathname = withoutTrailingSlash(url.pathname);
   const route    = isAdminPath(pathname) ? 'admin' : 'public';
 
-  // an administrative request over plain http is answered with its refusal alone, its preflight too
-  const insecure = route === 'admin' ? httpsRefusal(url) : null;
+  // an administrative request over plain http, or from another site, is answered with its refusal alone, its preflight too
+  const insecure = route === 'admin' ? httpsRefusal(url) ?? crossSiteRefusal(request, url) : null;
   if (insecure !== null) {
     return failureResponse(insecure, insecure, { requestId, pathname, debug, label: 'registry route', headers: routeHeaders(route) });
   }
@@ -265,7 +303,7 @@ async function routeRegistry(
 
   try {
     const response = route === 'admin'
-      ? await routeAdmin(request, env, context, pathname)
+      ? await routeAdmin(request, env, context, pathname, access)
       : await routePublic(request, context, pathname, { maxAge: deps.ttlSeconds });
     if (response === null) {
       throw new ApiError('NOT_FOUND', `no registry route matches ${pathname}`);

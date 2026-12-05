@@ -4,10 +4,10 @@ import { randomUUID } from 'node:crypto';
 
 import C3Api, { Env } from '../../../entrypoint.js';
 import type { ActivationResultV1 } from '../../../lib/model/comet-registry.js';
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import type { FieldChange, VersionChanges } from '../../../src/registry/changes.js';
 import type { WebhookBody } from '../../../src/registry/notifications.js';
 
+import { ISSUER, accessSettings, admitted, credentials, serveCerts } from '../../util/access.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import type { RegistryDatabase } from '../../util/registry-database.js';
 import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
@@ -24,23 +24,26 @@ import '../../../shim/node-self.js';
  * invocation context is one that keeps the tasks it is handed, so a test
  * can wait for them.
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
-// bob's, the admin who approves what alice switches on
-const APPROVER    = 'registry-approver-token-for-tests';
+const ADMIN_TOKEN = 'alice';
+// bob, the admin who approves what alice switches on
+const APPROVER    = 'bob';
 const WEBHOOK     = 'https://hooks.slack.test/services/T0NOTIFY/B0NOTIFY/notifications-secret';
 const SECRET      = /T0NOTIFY|B0NOTIFY|notifications-secret|hooks\.slack\.test/i;
 
 const snapshot = loadRegistrySnapshotFixture();
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ ADMIN_TOKEN, APPROVER ]);
 
 async function envWith(registry: RegistryDatabase, overrides: Partial<Env> = {}): Promise<Env> {
   return makeTestEnv({
     MEMORY_CACHE_SEED:                'registry-notifications',
     ENVIRONMENT:                      'test',
     APP_DB:                           registry.db,
-    COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([
-      { name: 'alice', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null },
-      { name: 'bob',   sha256: await sha256Hex(APPROVER),    role: 'admin', notAfter: null },
-    ]),
+    ...accessSettings([ { id: ADMIN_TOKEN, role: 'admin' }, { id: APPROVER, role: 'admin' } ]),
     COMET_REGISTRY_WEBHOOK_URL:       WEBHOOK,
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
     REGISTRY_ADMIN_AUTH_RATE_LIMITER: { limit: async () => ({ success: true }) },
@@ -48,28 +51,28 @@ async function envWith(registry: RegistryDatabase, overrides: Partial<Env> = {})
   });
 }
 
-// an invocation context that keeps what it is asked to see through
+// an invocation context of a request Access admitted, which keeps what it is asked to see through
 function invocation(): { execution: ExecutionContext, tasks: Array<Promise<unknown>> } {
   const tasks: Array<Promise<unknown>> = [];
-  const execution = {
+  const execution = admitted({
     waitUntil:              (task: Promise<unknown>) => { tasks.push(task); },
     passThroughOnException: () => {},
-  } as unknown as ExecutionContext;
+  } as unknown as ExecutionContext);
   return { execution, tasks };
 }
 
 async function get(env: Env, path: string): Promise<Response> {
   return C3Api.fetch(new Request(`https://api.test.local${path}`, {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
-  }), env);
+    headers: { ...as(ADMIN_TOKEN) },
+  }), env, admitted());
 }
 
 async function post(env: Env, path: string, body: unknown, execution?: ExecutionContext, token: string = ADMIN_TOKEN): Promise<Response> {
   return C3Api.fetch(new Request(`https://api.test.local${path}`, {
     method:  'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { ...as(token), 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
-  }), env, execution);
+  }), env, admitted(execution));
 }
 
 /*
@@ -86,7 +89,8 @@ type Posted = { url: string, redirect: string, body: WebhookBody };
 /*
  * The runtime's fetch, standing in for the webhook's host: a request there is
  * kept and answered as `answer` says, and every other request goes out as it
- * would. `all` keeps every request the worker makes, wherever it goes.
+ * would. `all` keeps every request the worker makes, wherever it goes, but
+ * the Access certs it reads to verify the token of the request itself.
  */
 function webhook(t: Test, answer: () => Promise<Response> = async () => new Response('ok')): { posted: Posted[], all: string[] } {
   const posted: Posted[] = [];
@@ -94,7 +98,9 @@ function webhook(t: Test, answer: () => Promise<Response> = async () => new Resp
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: Request | string, init?: RequestInit) => {
     const request = new Request(input, init);
-    all.push(request.url);
+    if (!request.url.startsWith(ISSUER)) {
+      all.push(request.url);
+    }
     if (new URL(request.url).hostname !== 'hooks.slack.test') {
       return original(request);
     }

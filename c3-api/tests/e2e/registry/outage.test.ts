@@ -3,9 +3,9 @@ import t, { Test } from 'tap';
 import { randomUUID } from 'node:crypto';
 
 import C3Api, { Env } from '../../../entrypoint.js';
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 
 import { MemoryKv } from '../../util/kv.js';
+import { accessSettings, admitted, credentials, serveCerts } from '../../util/access.js';
 import { makeTestEnv } from '../../util/test-env.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 
@@ -21,11 +21,17 @@ import '../../../shim/node-self.js';
  * or a release ahead of its migrations: a 500 that tells the client nothing
  * but the request id, while the log has all of it under that id.
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
+const ADMIN_TOKEN = 'test-admin';
 const USDC        = '0xc3d688b66703497daa19211eedff47f25384cdc3';
 const UNKNOWN     = '0x1111111111111111111111111111111111111111';
 
 type Envelope = { error: { code: string, message: string, requestId: string } };
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ ADMIN_TOKEN ]);
 
 function failing(message: string): D1Database {
   const fail = () => { throw new Error(message); };
@@ -35,7 +41,7 @@ function failing(message: string): D1Database {
 async function envWith(overrides: Partial<Env>): Promise<Env> {
   return makeTestEnv({
     MEMORY_CACHE_SEED:                'registry-outage',
-    COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([ { name: 'test-admin', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null } ]),
+    ...accessSettings([ { id: ADMIN_TOKEN, role: 'admin' } ]),
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
     REGISTRY_ADMIN_AUTH_RATE_LIMITER: { limit: async () => ({ success: true }) },
     ...overrides,
@@ -43,7 +49,7 @@ async function envWith(overrides: Partial<Env>): Promise<Env> {
 }
 
 async function get(env: Env, path: string, headers: Record<string, string> = {}): Promise<Response> {
-  return C3Api.fetch(new Request(`https://api.test.local${path}`, { headers }), env);
+  return C3Api.fetch(new Request(`https://api.test.local${path}`, { headers }), env, admitted());
 }
 
 function captureLogs(t: Test): string[] {
@@ -77,7 +83,7 @@ t.test('a database that cannot be reached, with nothing cached, is a 503 on ever
     t.ok(logs.some(line => line.includes(error.requestId)), 'which the log has under the same request id');
   }
 
-  const status = await get(env, '/registry/v1/admin/status', { 'Authorization': `Bearer ${ADMIN_TOKEN}` });
+  const status = await get(env, '/registry/v1/admin/status', { ...as(ADMIN_TOKEN) });
   t.equal(status.status, 503, 'and the status a monitor polls fails as an outage, not as a bug');
   t.equal((await status.json() as Envelope).error.code, 'UPSTREAM_UNAVAILABLE');
 });
