@@ -419,11 +419,13 @@ differs: KV takes one write a second to a key, and the isolates of a deploy,
 starting together, mostly find the record right. KV also keeps whichever
 write reaches it last, so a read that began before a decision and wrote after
 it puts back the decisions before it, until the next check puts that right,
-within about five minutes while the reads go on. An answer that could read
-the version but not the decisions, of one kind or both, is marked the same
-way, as `X-Registry-Stale: 0`, and one with either kind not recorded to
-answer with is `503 UPSTREAM_UNAVAILABLE`. With the window at `0` nothing is
-recorded, and nothing is answered from the records.
+within about five minutes while the reads go on. The records answer only
+beside the version the database last named, and so only within the fallback
+window after it named it, with the decisions as last recorded: a read that
+could read the version but not the decisions, of one kind or both, is
+`503 UPSTREAM_UNAVAILABLE`, as is one with either kind not recorded to answer
+with. With the window at `0` nothing is recorded, and nothing is answered
+from the records.
 
 An operator changes what the API serves by importing, reviewing, validating,
 approving and activating a version; see the admin routes in

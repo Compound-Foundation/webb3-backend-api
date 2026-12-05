@@ -31,8 +31,10 @@ passed. These endpoints and the registry's own fail the same way, with one
 exception. `/registry/v1/active` and the market reads under
 `/registry/v1/networks/{chain_id}/markets` mark every collateral with the
 deprecated and the hidden collateral decisions, and when the database cannot
-be reached they use the ones the API last recorded: with either kind not
-recorded, they answer `503` inside the window too (see `/registry/v1/active`).
+be reached they use the ones the API last recorded, beside the version the
+database last named: with either kind not recorded they answer `503` inside
+the window too, and so they do when the database names the version but does
+not give the decisions (see `/registry/v1/active`).
 
 Testnets are not served: the registry imports mainnets only. A request that
 names one is answered `400` in the [envelope](#errors), with the code
@@ -1138,9 +1140,10 @@ A public read that fails after the active version was read names that
 version in the same two headers: a chain or a market it does not serve
 (`404`), a malformed chain id or address on the market reads (`400`), and a
 `503` that came after it, such as one for deprecated or hidden flags that
-could not be read with nothing recorded, or for a database without migration
-`0007` or `0008`. When that version came from the cache because the database
-could not be reached, the answer also carries `X-Registry-Stale` and
+could not be read, with nothing recorded or beside a version the database
+gave rather than the cache, or for a database without migration `0007` or
+`0008`. When that version came from the cache because the database could not
+be reached, the answer also carries `X-Registry-Stale` and
 `Cache-Control: no-store`. An answer given before any version was read names
 none: an unknown path, a method the route does not take, the two `503`s of
 the paragraph above, and a version id `/registry/v1/versions/{version_id}`
@@ -1478,16 +1481,20 @@ tag their own part of the version the same way.
 
 When the database cannot be reached, the flags are the decisions the API last
 recorded, in a record of each kind. Every decision records its kind's once it
-has committed, and the reads keep both records in step: they check each
-against the decisions they read, and write those where it differs, whenever
-they find the decisions changed and at least every five minutes besides. A
-read that began before a decision can still write after it and put back the
-decisions before it; the next check puts that right, within about five
-minutes while the API is being read. An answer with recorded flags of either
-kind carries `X-Registry-Stale` and `no-store`, as every answer from the cache
-does, with `X-Registry-Stale: 0` where the version was confirmed and the
-decisions alone could not be read; with either kind not recorded it is
-`503 UPSTREAM_UNAVAILABLE`.
+has committed, and `/active` and the market reads keep both records in step:
+they check each against the decisions they read, and write those where it
+differs, whenever they find the decisions changed and at least every five
+minutes besides. A read that began before a decision can still write after it
+and put back the decisions before it; the next check puts that right, within
+about five minutes while `/active` or the market reads are read. Recorded
+flags of either kind are answered only beside the version the database last
+named, and so only within the fallback window after it named it, with that
+version's `X-Registry-Stale` and `no-store`, as every answer from the cache
+carries. The header gives the version's age, not the flags': they are the
+decisions as last recorded. With either kind not recorded it is
+`503 UPSTREAM_UNAVAILABLE`, and so it is when the database names the version
+but does not give the decisions: the records stand in for an outage, not for a
+read the database half answered.
 
 ```sh
 $ curl 'localhost:8787/registry/v1/active'

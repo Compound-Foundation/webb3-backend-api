@@ -278,7 +278,7 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
         `with the ${adjective} decisions last recorded`);
       t.equal((await get(env, path, { 'If-None-Match': response.headers.get('etag')! })).status, 200, 'and confirms nothing');
     }
-    t.ok(logs.includes(`warn: ${label} decisions unreadable; answering with the ones last recorded`), 'the log says where the flags came from');
+    t.ok(logs.includes(`warn: ${label} decisions unreadable`), 'the log says which decisions could not be read');
     t.equal(logs.filter(line => line.includes(`${label} decisions unreadable`)).length, 1, 'once a minute, not once a request');
   });
 
@@ -318,43 +318,59 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     t.equal(await windowless.get(kind.record.key), null, 'and records nothing');
   });
 
-  t.test(`${adjective} decisions the database does not give are answered from the record, and said to be unconfirmed`, async t => {
-    const { registry, decide } = await fixture(t);
+  /*
+   * The record stands in for an outage, beside the version D1 last named, so
+   * for no longer than the fallback window after D1 last named it. Beside a
+   * version the database names now it would stand in for as long as the
+   * database gave the version and not the decisions, so decisions the
+   * database does not give are a 503 there, though the record holds them.
+   */
+  t.test(`${adjective} decisions the database does not give beside a version it names are a 503, though the record holds them`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
     const logs = captureLogs(t);
-    const kv = MemoryKv({});
+    const kv   = MemoryKv({});
+    const lBtc = collateral('wbtc', 'LBTC');
     await decide(kind, 'wbtc', 'LBTC', true);
     await json(await envOf(registry.db, kv), '/registry/v1/active');
+    t.same(await recorded(kv, kind.record.key), [ lBtc ], `the record holds the ${adjective} decisions`);
 
     const env = await envOf(failingStatements(registry.db, statementsOf(kind.decisions)), kv);
-    const response = await get(env, '/registry/v1/active');
-    t.equal(response.status, 200, 'a version the database confirms is answered');
-    t.equal(response.headers.get('x-registry-version'), registry.versionId, 'under the version on');
-    t.equal(response.headers.get('x-registry-stale'), '0', 'as no older than now, since the version is the one on');
-    t.equal(response.headers.get('cache-control'), 'no-store', `but not to be kept, since its ${adjective} flags are as last recorded`);
-    t.same(flaggedIn((await response.json() as ActiveSnapshotV1).networks, flag), [ 'wbtc/LBTC' ], 'which they are');
-    t.equal((await get(env, '/registry/v1/active', { 'If-None-Match': response.headers.get('etag')! })).status, 200,
-      'and such an answer confirms no copy');
-    t.ok(logs.includes(`warn: ${label} decisions unreadable; answering with the ones last recorded`), 'the log says the flags came from the record');
+    for (const path of [ '/registry/v1/active', '/registry/v1/networks/1/markets', `/registry/v1/networks/1/markets/${lBtc.cometAddress}` ]) {
+      const response = await get(env, path);
+      t.same([ response.status, (await response.json() as Envelope).error.code ], [ 503, 'UPSTREAM_UNAVAILABLE' ],
+        `${path}: a version the database names is not answered with flags it did not give`);
+      t.equal(response.headers.get('x-registry-version'), registry.versionId, 'and the answer names that version');
+      t.equal(response.headers.get('x-registry-stale'), null, 'as the one on');
+    }
+    t.ok(logs.some(line => line.includes('RegistryUnavailable: the database named the version but did not give the collateral decisions')),
+      'the log puts the failure down to the decisions');
+    t.ok(logs.includes(`warn: ${label} decisions unreadable`), 'and says which kind could not be read');
   });
 
   /*
-   * Nothing recorded, or a record that is not one, is nothing to answer with,
-   * and only a read the version answers waits for the decisions.
+   * During an outage, nothing recorded, or a record that is not one, is
+   * nothing to answer with, and only a read the version answers waits for
+   * the decisions.
    */
   t.test(`without a record to answer with, ${adjective} decisions the database does not give are a 503`, async t => {
     const { registry, collateral, decide } = await fixture(t);
     captureLogs(t);
+    let down  = false;
+    const kv  = MemoryKv({});
+    const env = await envOf(failingStatements(registry.db, NO_STATEMENT, { down: () => down }), kv);
     await decide(kind, 'wbtc', 'LBTC', true);
-    const failing = failingStatements(registry.db, statementsOf(kind.decisions));
+    t.equal((await get(env, '/registry/v1/active')).status, 200, 'a read while the database answers caches the version');
+    await kv.delete(kind.record.key);
 
+    down = true;
     for (const path of [ '/registry/v1/active', '/registry/v1/networks/1/markets', `/registry/v1/networks/1/markets/${collateral('wbtc', 'LBTC').cometAddress}` ]) {
-      const response = await get(await envOf(failing, MemoryKv({})), path);
+      const response = await get(env, path);
       t.same([ response.status, (await response.json() as Envelope).error.code ], [ 503, 'UPSTREAM_UNAVAILABLE' ],
         `${path}: nothing recorded is nothing to answer with`);
     }
-    const garbled = MemoryKv({ seed: { [kind.record.key]: { collaterals: 'not a list' } } });
-    t.equal((await get(await envOf(failing, garbled), '/registry/v1/active')).status, 503, 'nor is a record that is not one');
-    const refused = await get(await envOf(failing, MemoryKv({})), '/registry/v1/networks/999/markets');
+    await kv.put(kind.record.key, JSON.stringify({ collaterals: 'not a list' }));
+    t.equal((await get(env, '/registry/v1/active')).status, 503, 'nor is a record that is not one');
+    const refused = await get(env, '/registry/v1/networks/999/markets');
     t.same([ refused.status, (await refused.json() as Envelope).error.code ], [ 404, 'NOT_FOUND' ],
       'while a market read the version refuses is refused as before');
 
@@ -363,23 +379,28 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
      * fallback window, so nothing records the decisions and nothing answers
      * with them.
      */
-    const kv = MemoryKv({});
+    const failing    = failingStatements(registry.db, statementsOf(kind.decisions));
+    const unrecorded = MemoryKv({});
     const windowless = { REGISTRY_STALE_FALLBACK_MAX_S: '0' };
-    await json(await envOf(registry.db, kv, windowless), '/registry/v1/active');
-    t.equal(await kv.get(kind.record.key), null, 'without a window, a read records nothing');
-    t.equal((await get(await envOf(failing, kv, windowless), '/registry/v1/active')).status, 503,
+    await json(await envOf(registry.db, unrecorded, windowless), '/registry/v1/active');
+    t.equal(await unrecorded.get(kind.record.key), null, 'without a window, a read records nothing');
+    t.equal((await get(await envOf(failing, unrecorded, windowless), '/registry/v1/active')).status, 503,
       'and decisions the database does not give are a 503 there');
   });
 
   /*
    * The version selects what a market read asks for before the decisions mark
    * it, so a request the version refuses is refused as it always was, even
-   * while the decisions cannot be read and nothing is recorded to answer with:
-   * only a request the version answers waits for them.
+   * while the decisions cannot be read and there is no record to answer with,
+   * or only one beside a version the database names: only a request the
+   * version answers waits for them.
    */
   t.test(`a market read the version refuses is refused as before, whatever the ${adjective} decisions did`, async t => {
     const { registry } = await fixture(t);
     captureLogs(t);
+    const recording = MemoryKv({});
+    await json(await envOf(registry.db, recording), '/registry/v1/active');
+    t.same(await recorded(recording, kind.record.key), [], `a read records the ${adjective} decisions, none here`);
     const refused = [
       [ '/registry/v1/networks/01/markets',                                              400, 'BAD_REQUEST' ],
       [ '/registry/v1/networks/999/markets',                                             404, 'NOT_FOUND' ],
@@ -388,8 +409,12 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
       [ '/registry/v1/networks/1/markets/0x0000000000000000000000000000000000000001',   404, 'NOT_FOUND' ],
       [ '/registry/v1/networks/0x1/markets/0x0000000000000000000000000000000000000001', 400, 'BAD_REQUEST' ],
     ] as const;
-    for (const [ setting, overrides ] of [ [ 'nothing recorded', {} ], [ 'no fallback window', { REGISTRY_STALE_FALLBACK_MAX_S: '0' } ] ] as const) {
-      const env = await envOf(failingStatements(registry.db, statementsOf(kind.decisions)), MemoryKv({}), overrides);
+    for (const [ setting, kv, overrides ] of [
+      [ 'nothing recorded',   MemoryKv({}), {} ],
+      [ 'a record',           recording,    {} ],
+      [ 'no fallback window', MemoryKv({}), { REGISTRY_STALE_FALLBACK_MAX_S: '0' } ],
+    ] as const) {
+      const env = await envOf(failingStatements(registry.db, statementsOf(kind.decisions)), kv, overrides);
       for (const [ path, status, code ] of refused) {
         const response = await get(env, path);
         t.same([ response.status, (await response.json() as Envelope).error.code ], [ status, code ], `${setting}: ${path} is refused`);
@@ -604,10 +629,10 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     const unreachable = failingStatements(registry.db, statementsOf(kind.decisions));
     const fallback = await markedDecisions(kind.record, depsOf(unreachable, kv, warnings));
     t.same([ fallback.recorded, fallback.decisions.subjects ], [ true, [ mEth ] ],
-      'while the database does not give them, a read answers with the record, and says so');
+      'while the database does not give them, a read takes the record\'s, and says so');
     await markedDecisions(kind.record, depsOf(unreachable, kv, warnings));
-    t.same(warnings, [ `${label} decisions unreadable; answering with the ones last recorded` ],
-      'which the log says once a minute, not once a request');
+    t.same(warnings, [ `${label} decisions unreadable` ],
+      'and the log says they could not be read once a minute, not once a request');
 
     await t.rejects(markedDecisions(kind.record, depsOf(unreachable, MemoryKv({}))), unavailable,
       'with nothing recorded, there is nothing to answer with');

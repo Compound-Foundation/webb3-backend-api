@@ -16,6 +16,7 @@ import { jsonResponse } from '../http/json.js';
 import type { Log } from '../log.js';
 
 import type { CachedSnapshot, PinnedVersion } from './cache.js';
+import { RegistryUnavailable } from './cache.js';
 import type { CollateralOfComet } from './collateral-decision-repository.js';
 import type { CollateralMarks } from './collateral-decisions.js';
 import { markedMarket, markedNetwork, markedRepresentation } from './collateral-decisions.js';
@@ -169,10 +170,11 @@ async function snapshotResponse(
 ): Promise<Response> {
   const etag    = etagOf(ref, representation);
   /*
-   * A stale answer is the version that was active when D1 last answered, or
-   * one marked with decisions last recorded, and it must not be stored
-   * anywhere: not in a browser, not in a CDN, not under a conditional request.
-   * It names its own age, so a client that cares can refuse it.
+   * A stale answer is the version that was active when D1 last answered,
+   * marked, where it marks collaterals, with the decisions last recorded, and
+   * it must not be stored anywhere: not in a browser, not in a CDN, not under
+   * a conditional request. It names its own age, so a client that cares can
+   * refuse it.
    */
   const stale   = staleFor !== undefined && staleFor !== null;
   const headers = {
@@ -231,13 +233,16 @@ async function activeSnapshot(context: RegistryContext): Promise<CachedSnapshot>
  * a market it does not serve — is refused as it always has been. Only a
  * request the version answers fails for want of the decisions.
  *
- * Decisions that came from a record rather than from D1 are not confirmed
- * either, so the answer says so as one from an older version does: as that
- * version's age, or as 0 seconds old when the version itself was read now.
+ * Decisions that came from a record rather than from D1 stand in for an
+ * outage only: beside the version D1 last named, whose age the answer gives,
+ * so for no longer than the fallback window after D1 last named it. Beside a
+ * version D1 named now the record would stand in for as long as D1 gave the
+ * version and not the decisions, so the request fails as one does past the
+ * window.
  */
 async function activeWithDecisions(context: RegistryContext): Promise<{
   snapshot: RegistrySnapshotV1,
-  // the decisions, and how stale an answer marked with them is; it throws what reading them failed with
+  // the decisions, and how stale an answer marked with them is; it throws what reading them failed with, or that a record stood beside a version D1 named now
   marking:  () => { marks: CollateralMarks, staleFor: number | null },
 }> {
   const [ active, decisions ] = await Promise.allSettled([ activeSnapshot(context), context.marks() ]);
@@ -252,7 +257,10 @@ async function activeWithDecisions(context: RegistryContext): Promise<{
         throw decisions.reason;
       }
       const { marks, recorded } = decisions.value;
-      return { marks, staleFor: staleFor ?? (recorded ? 0 : null) };
+      if (recorded && staleFor === null) {
+        throw new RegistryUnavailable(`the database named the version but did not give the collateral decisions`);
+      }
+      return { marks, staleFor };
     },
   };
 }

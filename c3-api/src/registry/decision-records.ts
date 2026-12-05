@@ -19,8 +19,13 @@ import { withDeadline } from './deadline.js';
  * the record against the decisions it reads, and writes them where it
  * differs, whenever they are not the ones it last found there, and every few
  * minutes besides. Such an answer says it could not be confirmed, as every
- * answer from the cache does. With nothing recorded there is nothing to
- * answer with, and the read fails as one does past the fallback window.
+ * answer from the cache does, and is given only beside the version D1 last
+ * named, so for no longer than the fallback window after D1 last named it.
+ * The window does not date the record itself: one that a refused or late
+ * write left behind stays so until a read of the decisions finds it. Beside
+ * a version D1 named now the record answers nothing (handlers.ts). With
+ * nothing recorded there is nothing to answer with, and the read fails as
+ * one does past the fallback window.
  *
  * The records are kept in the registry's namespace beside the pointer record
  * (cache.ts), each under the key its kind names: every chain's decisions, and
@@ -290,9 +295,10 @@ async function recordedDecisions<Subject>(kind: RecordedKind<Subject>, deps: Cac
 }
 
 /*
- * When this isolate says it answers with a kind's recorded decisions, per
- * database binding: once a minute, as the cache says it answers from an older
- * version, rather than once a request.
+ * When this isolate says a kind's decisions could not be read while the
+ * record holds some, per database binding: once a minute, as the cache says
+ * it answers from an older version, rather than once a request. Whether the
+ * read answers with the record is its version's to say (handlers.ts).
  */
 const fallbackDue = throttleBy<D1Database>(60_000);
 
@@ -300,14 +306,16 @@ function reportFallback<Subject>(kind: RecordedKind<Subject>, deps: CacheDeps, e
   if (!fallbackDue(deps.db, kind.key, timeOf(deps))) {
     return;
   }
-  deps.debug.warn(`${kind.noun} decisions unreadable; answering with the ones last recorded`, { error });
+  deps.debug.warn(`${kind.noun} decisions unreadable`, { error });
 }
 
 /*
  * The decisions of a recorded kind, as a read takes them: every chain's, from
  * D1, or — when D1 could not be reached, in an environment that answers from
- * the cache at all — the ones last recorded. A database that answered with a
- * fault, such as a release ahead of the kind's migration, is raised as it is.
+ * the cache at all — the ones last recorded, which the read answers with only
+ * beside the version D1 last named (handlers.ts). A database that answered
+ * with a fault, such as a release ahead of the kind's migration, is raised as
+ * it is.
  */
 async function markedDecisions<Subject>(kind: RecordedKind<Subject>, deps: CacheDeps): Promise<DecisionRead<Subject>> {
   let decisions: DecisionSet<Subject>;

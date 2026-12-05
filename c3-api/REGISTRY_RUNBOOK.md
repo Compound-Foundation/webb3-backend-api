@@ -2226,7 +2226,7 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
     else [.policies[] | select(.action == "change")] as $changes
-      | ($changes | group_by(.reason) | max_by(length) | .[0].reason) as $shared
+      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength)) | .[0].reason) as $shared
       | {reason: $shared, policies: [$changes[] | {chainId, tokenAddress, symbol, isStrategic: .requested, reason: (if .reason == $shared then null else .reason end)}]}
     end' review.json > reviewed.json \
   && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/token-policies/apply" -H "Authorization: Bearer $TOKEN" \
@@ -2236,10 +2236,12 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
 
 `jq` writes to `reviewed.json` only the rows the review shows under `change`,
 each with the `symbol` the version names and the `reason` the review showed,
-which is the one the change is recorded with: the reason most of them share
-is written once, at the top, and a row's own only where it differs. If the
-review answered an error, found problems, shows no change or got no answer,
-`jq` says so, and nothing is sent.
+which is the one the change is recorded with. The reason that saves the most
+bytes by being written once, at the top, is written there, and a row carries
+its own only where it differs. A `413` is a body larger than the route takes:
+take the file through steps 2 and 3 in smaller parts. If the review answered
+an error, found problems, shows no change or got no answer, `jq` says so, and
+nothing is sent.
 
 Postman, for a worker on your own machine: the same request as step 2, to
 `…/token-policies/apply`, with `reviewed.json` as the body. Without `jq`,
@@ -2399,7 +2401,7 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
     else [.collaterals[] | select(.action == "change")] as $changes
-      | ($changes | group_by(.reason) | max_by(length) | .[0].reason) as $shared
+      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength)) | .[0].reason) as $shared
       | {reason: $shared, collaterals: [$changes[] | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isDeprecated: .requested, reason: (if .reason == $shared then null else .reason end)}]}
     end' review.json > reviewed.json \
   && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/deprecated-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
@@ -2409,10 +2411,12 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
 
 `jq` writes to `reviewed.json` only the rows the review shows under `change`,
 each with the `deploymentKey` and `symbol` the version names and the `reason`
-the review showed, which is the one the change is recorded with: the reason
-most of them share is written once, at the top, and a row's own only where
-it differs. If the review answered an error, found problems, shows no
-change or got no answer, `jq` says so, and nothing is sent.
+the review showed, which is the one the change is recorded with. The reason
+that saves the most bytes by being written once, at the top, is written
+there, and a row carries its own only where it differs. A `413` is a body
+larger than the route takes: take the file through steps 2 and 3 in smaller
+parts. If the review answered an error, found problems, shows no change or
+got no answer, `jq` says so, and nothing is sent.
 
 Postman, for a worker on your own machine: the same request as step 2, to
 `…/deprecated-collaterals/apply`, with `reviewed.json` as the body. Without
@@ -2653,7 +2657,7 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
     else [.hiddenCollaterals[] | select(.action == "change")] as $changes
-      | ($changes | group_by(.reason) | max_by(length) | .[0].reason) as $shared
+      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength)) | .[0].reason) as $shared
       | {reason: $shared, hiddenCollaterals: [$changes[] | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isHidden: .requested, reason: (if .reason == $shared then null else .reason end)}]}
     end' review.json > reviewed.json \
   && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/hidden-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
@@ -2663,10 +2667,12 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
 
 `jq` writes to `reviewed.json` only the rows the review shows under `change`,
 each with the `deploymentKey` and `symbol` the version names and the `reason`
-the review showed, which is the one the change is recorded with: the reason
-most of them share is written once, at the top, and a row's own only where
-it differs. If the review answered an error, found problems, shows no
-change or got no answer, `jq` says so, and nothing is sent.
+the review showed, which is the one the change is recorded with. The reason
+that saves the most bytes by being written once, at the top, is written
+there, and a row carries its own only where it differs. A `413` is a body
+larger than the route takes: take the file through steps 2 and 3 in smaller
+parts. If the review answered an error, found problems, shows no change or
+got no answer, `jq` says so, and nothing is sent.
 
 Postman, for a worker on your own machine: the same request as step 2, to
 `…/hidden-collaterals/apply`, with `reviewed.json` as the body. Without
@@ -2835,7 +2841,7 @@ whose reasons are in the draft it names.
 | `409 CONFLICT`, `details.code` `SYNC_ALREADY_RUNNING` | An import is in progress — the hourly one, a request you already sent, or one you are asking to change with `forceNewAttempt`, `holdForReview` or `sourceCommitSha`. Such a request that failed, with a `503` say, may have started its run first: sent again as it was, it is refused. "another invocation is importing right now" means an invocation holds the run this very moment. A request that failed gave it back as it failed, unless the database was still not answering then (`registry lease not released` in the worker's log); that one, like one stopped without an answer — by a deploy, or past the time or CPU a Worker is given — holds it until its lease runs out, at most 15 minutes | Continue it with an empty body until it says `completed`, sending it again a little later while another invocation is importing; only then ask for a new attempt. A run that every request fails on the same way never says `completed`: cancel it, as `sync-stalled` in [Keeping an eye on it](#keeping-an-eye-on-it) says |
 | `409` cancelling a run, `details.code` `SYNC_RUN_HELD` ("an invocation holds the sync run until …") or `SYNC_RUN_ENDED` ("has already ended") | An invocation holds the run until the time the message names, and may be importing into it; or the run has ended already | Cancel it again once that time has passed. A run that has ended needs no cancel: `GET /registry/v1/admin/sync-runs/<id>` says how it ended |
 | A market reports `"status": "partially"` or `"status": "error"` | A price feed it reads reverts, usually one Chainlink retired | [A market that stopped answering](#a-market-that-stopped-answering) |
-| `/active` and the market reads carry `X-Registry-Stale: 0`, and the log has the warning `deprecated collateral decisions unreadable; answering with the ones last recorded`, or `hidden collateral decisions unreadable; answering with the ones last recorded` | The database answered for the version that is on, but not for the deprecated or the hidden collateral decisions, so the flags are the ones the API last recorded, and the answer may not be kept | Check the database's health; the answers recover by themselves once it answers |
+| `503 UPSTREAM_UNAVAILABLE` from `/active` and the market reads while other routes answer without `X-Registry-Stale`, and the log has `registry route failed` with `the database named the version but did not give the collateral decisions`, or with nothing recorded `the deprecated collateral decisions could not be read` or `the hidden collateral decisions could not be read`; where a record is there, the warning `deprecated collateral decisions unreadable` or `hidden collateral decisions unreadable`, once a minute, has the database's error | The database answered for the version that is on, but not for the deprecated or the hidden collateral decisions. The decisions the API last recorded stand in only while the database cannot be reached at all, beside the version it last named | Check the database's health; the answers recover by themselves once it answers |
 | `503 UPSTREAM_UNAVAILABLE` from `/active` and the market reads while the database cannot be reached, though other routes answer from the cache | No deprecated, or no hidden, collateral decisions are recorded in the environment's `kv_registry` to answer with: no read of `/active` or the market reads, and no decision of that kind, has recorded them since this release, or the record was removed | Nothing to change: once the database answers, the reads record them again, within five minutes at most |
 | Answers carry `X-Registry-Stale: <seconds>`, and the log has the error `registry database unreachable; answering from the version it last named` | The database could not be reached, so the API is answering from the version it last saw, and saying how old it is. Each isolate logs the error once a minute while this lasts | Check the database's health; the API recovers by itself once D1 answers, and starts returning `503` if the outage outlasts the configured window |
 | `503 UPSTREAM_UNAVAILABLE` from the market and registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from. Or, from a route that reads the chain — the market and account routes, transaction history, governance — the node provider proxy did not serve the request: no provider answered it, the worker could not reach the proxy or lost its answer, or the proxy answered a call with an error that is not a revert. Such an answer says `a node provider did not answer`, with the proxy's `Retry-After` when it sent one; the worker's log line `route failed` with the answer's `requestId` has the error — `HTTP 401` in it is the proxy refusing `NODE_PROXY_KEY` — and the proxy's own log has `upstream error` or `json-rpc error` | Check the database's health; nothing in the registry needs changing. For a node provider, fix the proxy, its binding or its key: the routes answer again as soon as it serves them. A move or an approval answered so may have been made, and is then not announced: look for it before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
