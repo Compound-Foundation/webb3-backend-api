@@ -349,7 +349,7 @@ async function matchesExpectation(
         const requestText = await streamInto.text(request.body as any);
         return expected.body === requestText;
       // ... and if it expects a JSON match...
-      } else if (expected.body.type === 'json') {
+      } else if ('type' in expected.body && expected.body.type === 'json') {
         // ... the request body MUST be JSON
         const actual = await streamInto.json(request.body as any);
         // ... and it MUST deeply equal the expected body JSON value

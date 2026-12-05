@@ -3,11 +3,11 @@ import t, { Test } from 'tap';
 import C3Api, { Env } from '../../../entrypoint.js';
 import type { Address, RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import { cacheDepsOf } from '../../../src/registry/cache.js';
 import { ChainCheckDeps, checkChain, readChainCheck } from '../../../src/registry/drift.js';
 import { registryStatus } from '../../../src/registry/status.js';
 
+import { ISSUER, accessSettings, admitted, credentials, serveCerts } from '../../util/access.js';
 import { FakeChain, fakeChain } from '../../util/fake-chain.js';
 import { MemoryKv } from '../../util/kv.js';
 import { RegistryDatabase, activeRegistryDatabase } from '../../util/registry-database.js';
@@ -15,6 +15,12 @@ import { loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
 import { makeTestEnv } from '../../util/test-env.js';
 
 import '../../../shim/node-self.js';
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ 'test-admin' ]);
 
 /*
  * The chain drift check: the version on, held against what its Comets answer
@@ -380,6 +386,10 @@ async function servedRegistry(
   const fetchBefore = globalThis.fetch;
   globalThis.fetch = (async (input: Request | string, init?: RequestInit) => {
     const request = new Request(input, init);
+    // the Access team's certs stay with the fetch serveCerts patched
+    if (request.url.startsWith(ISSUER)) {
+      return fetchBefore(request);
+    }
     return request.url.endsWith('/commits/main')
       ? new Response(registry.snapshot.registryVersion.sourceCommitSha)
       : chain.fetch(request);
@@ -439,18 +449,16 @@ t.test('an administrative sync that checks the source leaves the chain to the ho
     DEBUG:                            '',
     APP_DB:                           registry.db,
     kv_registry:                      MemoryKv({}),
-    COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([
-      { name: 'test-admin', sha256: await sha256Hex('registry-admin-token-for-tests'), role: 'admin', notAfter: null },
-    ]),
+    ...accessSettings([ { id: 'test-admin', role: 'admin' } ]),
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
     REGISTRY_ADMIN_AUTH_RATE_LIMITER: { limit: async () => ({ success: true }) },
   });
 
   const response = await C3Api.fetch(new Request('https://api.test.local/registry/v1/admin/sync', {
     method:  'POST',
-    headers: { 'Authorization': 'Bearer registry-admin-token-for-tests', 'Content-Type': 'application/json' },
+    headers: { ...as('test-admin'), 'Content-Type': 'application/json' },
     body:    '{}',
-  }), env);
+  }), env, admitted());
   t.equal(response.status, 200);
   t.match(await response.json(), { status: 'completed', outcome: 'no_change' },
     'the sync checked the source, which still names the commit on');

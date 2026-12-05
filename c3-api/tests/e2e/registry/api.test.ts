@@ -5,12 +5,12 @@ import { randomUUID } from 'node:crypto';
 import { createTestHarness } from 'wrangler';
 
 import type { Env } from '../../../entrypoint.js';
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import { overlayOfMarket } from '../../../src/registry/overlay.js';
 import { recordValidationResults } from '../../../src/registry/repository.js';
 
 import { applyMigrations } from '../../util/d1.js';
 import { loadRegistrySnapshotFixture, overlayOfNetwork, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
+import { credentials, serveCerts } from '../../util/access.js';
 import { registryWorker } from '../../util/registry-worker.js';
 
 /*
@@ -22,33 +22,33 @@ import { registryWorker } from '../../util/registry-worker.js';
  * CORS headers the router sets and the security headers the entrypoint adds,
  * authentication, and the error envelope.
  */
-// the token most cases send, test-admin's
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
+// the identity most cases send as, an admin's, as the audit records it
+const ADMIN_TOKEN = 'test-admin';
 
-// three more tokens of the list, each recorded under its holder's name: two admins and an operator
-const ALICE = 'registry-alice-token-for-tests';
-const BOB   = 'registry-bob-token-for-tests';
-const OLGA  = 'registry-olga-token-for-tests';
+// three more identities of the role list, each recorded under its own name: two admins and an operator
+const ALICE = 'alice';
+const BOB   = 'bob';
+const OLGA  = 'olga';
 
-/*
- * The worker stores only the hashes of the admin tokens, so the harness is
- * given the hashes as secrets and the tests present the tokens themselves.
- */
 const server = createTestHarness({
-  workers: [ registryWorker({
-    COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([
-      { name: 'test-admin', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin',    notAfter: null },
-      { name: 'alice',      sha256: await sha256Hex(ALICE),       role: 'admin',    notAfter: null },
-      { name: 'bob',        sha256: await sha256Hex(BOB),         role: 'admin',    notAfter: null },
-      { name: 'olga',       sha256: await sha256Hex(OLGA),        role: 'operator', notAfter: null },
-    ]),
-  }) ],
+  workers: [ registryWorker([
+    { id: ADMIN_TOKEN, role: 'admin' },
+    { id: ALICE, role: 'admin' },
+    { id: BOB, role: 'admin' },
+    { id: OLGA, role: 'operator' },
+  ]) ],
 });
 
 t.before(async () => {
   await server.listen();
 });
 t.teardown(() => server.close());
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ ADMIN_TOKEN, ALICE, BOB, OLGA ]);
 
 const snapshot = loadRegistrySnapshotFixture();
 
@@ -74,7 +74,7 @@ type AdminRequest = { method: string, headers: Record<string, string>, body: str
 function admin(path: string, body: unknown = {}, token: string = ADMIN_TOKEN): [ string, AdminRequest ] {
   return [ path, {
     method:  'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { ...as(token), 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
   } ];
 }
@@ -210,7 +210,7 @@ t.test('a chain id in a path is read in its one spelling only', async t => {
   const { versionId: draft } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 2 });
 
   const comet = snapshot.networks.find(network => network.chainId === 1)!.markets[0]!.contracts.comet!;
-  const auth  = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  const auth  = { headers: { ...as(ADMIN_TOKEN) } };
   const paths = (chainId: string): Array<[ string, { headers?: Record<string, string> } ]> => [
     [ `/registry/v1/networks/${chainId}/markets`, {} ],
     [ `/registry/v1/networks/${chainId}/markets/${comet}`, {} ],
@@ -304,7 +304,7 @@ t.test('a public read that fails after the version was read names the version', 
     t.equal(refused.headers.get('x-registry-stale'), null, 'as the version that is on');
   }
 
-  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  const auth = { headers: { ...as(ADMIN_TOKEN) } };
   for (const [ path, init, status, what ] of [
     [ `/registry/v1/versions/${randomUUID()}`, {}, 404, 'a version nobody validated' ],
     [ '/registry/v1/unknown', {}, 404, 'an unknown path' ],
@@ -443,33 +443,34 @@ t.test('administrative routes are authenticated and closed to browsers', async t
   const db        = await freshDatabase();
   const versionId = await seedValidated(db);
 
+  // without a token, a request is the identity [access.dev] names, which this suite does not list
   const anonymous = await server.fetch(`/registry/v1/admin/versions/${versionId}`);
-  t.equal(anonymous.status, 401, 'an unauthenticated read is refused');
-  t.equal(anonymous.headers.get('www-authenticate'), 'Bearer', 'naming the scheme it takes');
+  t.equal(anonymous.status, 403, 'an unauthenticated read is refused');
+  t.match(await anonymous.json(), { error: { details: { code: 'NOT_AN_ADMIN' } } }, 'as nobody the list names');
   t.equal(anonymous.headers.get('access-control-allow-origin'), null, 'and carries no CORS header');
   t.equal(anonymous.headers.get('x-content-type-options'), 'nosniff', 'but keeps the security headers');
 
   const wrongToken = await server.fetch(...admin(`/registry/v1/admin/versions/${versionId}/activate`, { reason: 'x' }, 'not-the-token'));
-  t.equal(wrongToken.status, 401, 'a wrong token is refused');
-  t.equal(wrongToken.headers.get('www-authenticate'), 'Bearer error="invalid_token"', 'saying that the token is the problem');
+  t.equal(wrongToken.status, 403, 'a token that does not verify is refused');
+  t.match(await wrongToken.json(), { error: { details: { code: 'ACCESS_TOKEN_INVALID' } } }, 'saying that the token is the problem');
 
   // the administrative paths are published, so one that is none of them is unknown to anybody
   t.equal((await server.fetch('/registry/v1/admin/nonsense')).status, 404, 'an unknown administrative path is a 404');
 
   const wrongMethod = await server.fetch(`/registry/v1/admin/versions/${versionId}`, {
     method:  'POST',
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { ...as(ADMIN_TOKEN), 'Content-Type': 'application/json' },
     body:    '{}',
   });
   t.equal(wrongMethod.status, 405, 'an administrative path refuses another verb');
   t.equal(wrongMethod.headers.get('allow'), 'GET, OPTIONS', 'and says which one it takes');
 
   /*
-   * Which administrative paths exist, and which verbs they take, is behind the
-   * token as well: an anonymous caller is told the same thing everywhere.
+   * Which administrative paths exist, and which verbs they take, is behind
+   * Access as well: an anonymous caller is told the same thing everywhere.
    */
   const anonymousMethod = await server.fetch(`/registry/v1/admin/versions/${versionId}`, { method: 'POST', body: '{}' });
-  t.equal(anonymousMethod.status, 401, 'without a token a wrong verb is refused as anything else is');
+  t.equal(anonymousMethod.status, 403, 'without a token a wrong verb is refused as anything else is');
   t.equal(anonymousMethod.headers.get('allow'), null, 'and nothing says which verbs the path takes');
 
   const preflight = await server.fetch(`/registry/v1/admin/versions/${versionId}/activate`, { method: 'OPTIONS' });
@@ -480,7 +481,7 @@ t.test('administrative routes are authenticated and closed to browsers', async t
   t.equal(publicPreflight.headers.get('access-control-allow-methods'), 'GET, OPTIONS', 'a public preflight does');
 
   const detail = await server.fetch(`/registry/v1/admin/versions/${versionId}`, {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    headers: { ...as(ADMIN_TOKEN) },
   });
   t.equal(detail.status, 200, 'an authenticated read is served');
   const body = await detail.json() as { version: { id: string, status: string }, validation: { attempt: number } };
@@ -531,7 +532,7 @@ t.test('activation and rollback are idempotent and audited', async t => {
 
   const movesOf = async (versionId: string) => {
     const detail = await server.fetch(`/registry/v1/admin/versions/${versionId}`, {
-      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+      headers: { ...as(ADMIN_TOKEN) },
     });
     const { activations } = await detail.json() as {
       activations: Array<{ action: string, previousVersionId: string | null, targetVersionId: string }>,
@@ -618,7 +619,7 @@ t.test('administrative commands validate their bodies', async t => {
 
   const malformed = await server.fetch(`/registry/v1/admin/versions/${versionId}/activate`, {
     method:  'POST',
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { ...as(ADMIN_TOKEN), 'Content-Type': 'application/json' },
     body:    '{',
   });
   t.equal(malformed.status, 400, 'a malformed body is refused');
@@ -662,7 +663,7 @@ t.test('administrative commands validate their bodies', async t => {
 function put(path: string, body: unknown, token: string = ADMIN_TOKEN): [ string, AdminRequest ] {
   return [ path, {
     method:  'PUT',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { ...as(token), 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
   } ];
 }
@@ -771,7 +772,7 @@ t.test('an overlay is replaced completely, and only while importing', async t =>
 t.test('a market overlay reads back in the form it is written in', async t => {
   const db = await freshDatabase();
   const { versionId } = await seedCandidate(db, snapshot);
-  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  const auth = { headers: { ...as(ADMIN_TOKEN) } };
   const path = `/registry/v1/admin/versions/${versionId}/markets/1/usdc/overlay`;
 
   const response = await server.fetch(path, auth);
@@ -793,7 +794,7 @@ t.test('a market overlay reads back in the form it is written in', async t => {
     'a market nobody has reviewed answers with what its import wrote, and says so');
 
   t.equal((await server.fetch(`/registry/v1/admin/versions/${versionId}/markets/1/nope/overlay`, auth)).status, 404);
-  t.equal((await server.fetch(path)).status, 401, 'and the route is authenticated');
+  t.equal((await server.fetch(path)).status, 403, 'and the route is authenticated');
   const wrongMethod = await server.fetch(path, { method: 'POST', headers: auth.headers });
   t.equal(wrongMethod.status, 405);
   t.equal(wrongMethod.headers.get('allow'), 'PUT, GET, OPTIONS', 'the path takes both verbs');
@@ -807,7 +808,7 @@ t.test('a market overlay reads back in the form it is written in', async t => {
 t.test('a market overlay read and sent back says what it was decided against', async t => {
   const db = await freshDatabase();
   const { versionId } = await seedCandidate(db, snapshot);
-  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  const auth = { headers: { ...as(ADMIN_TOKEN) } };
   const path = `/registry/v1/admin/versions/${versionId}/markets/1/usdc/overlay`;
 
   const read = await (await server.fetch(path, auth)).json() as { digest: string, overlay: Record<string, unknown> };
@@ -852,7 +853,7 @@ t.test('a market overlay read and sent back says what it was decided against', a
 t.test('a network overlay reads back as the draft holds it, and says what a change is decided against', async t => {
   const db = await freshDatabase();
   const { versionId } = await seedCandidate(db, snapshot);
-  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  const auth = { headers: { ...as(ADMIN_TOKEN) } };
   const path = `/registry/v1/admin/versions/${versionId}/networks/1/overlay`;
   type Read = {
     versionId: string, scope: string, reviewed: boolean, digest: string | null,
@@ -923,7 +924,7 @@ t.test('a network overlay reads back as the draft holds it, and says what a chan
     'a chain the version has not imported is not found');
   t.equal((await server.fetch(`/registry/v1/admin/versions/${randomUUID()}/networks/1/overlay`, auth)).status, 404,
     'and neither is a version that does not exist');
-  t.equal((await server.fetch(path)).status, 401, 'and the route is authenticated');
+  t.equal((await server.fetch(path)).status, 403, 'and the route is authenticated');
   const wrongMethod = await server.fetch(path, { method: 'POST', headers: auth.headers });
   t.equal(wrongMethod.status, 405);
   t.equal(wrongMethod.headers.get('allow'), 'PUT, GET, OPTIONS', 'the path takes both verbs');
@@ -1050,7 +1051,7 @@ t.test('a market overlay carries the reviewed decisions', async t => {
      WHERE registry_version_id = ?1 AND deployment_key = 'weth'`
   ).bind(versionId).run();
   const detail = await (await server.fetch(`/registry/v1/admin/versions/${versionId}`, {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    headers: { ...as(ADMIN_TOKEN) },
   })).json() as { unreviewed: { networks: number[], markets: string[] } };
   t.same(detail.unreviewed, { networks: [], markets: [ '1/weth' ] }, 'the version lists what nobody has reviewed');
 
@@ -1062,7 +1063,7 @@ t.test('a market overlay carries the reviewed decisions', async t => {
   ));
   t.equal(reviewedWeth.status, 200, 'reviewing it edits the rows the import wrote');
   const after = await (await server.fetch(`/registry/v1/admin/versions/${versionId}`, {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    headers: { ...as(ADMIN_TOKEN) },
   })).json() as { unreviewed: { networks: number[], markets: string[] } };
   t.same(after.unreviewed.markets, [], 'and takes it off the list');
 
@@ -1100,7 +1101,7 @@ t.test('a market overlay carries the reviewed decisions', async t => {
 t.test('the versions there are can be listed, newest first', async t => {
   const db = await freshDatabase();
 
-  const empty = await (await server.fetch('/registry/v1/admin/versions', { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } })).json() as {
+  const empty = await (await server.fetch('/registry/v1/admin/versions', { headers: { ...as(ADMIN_TOKEN) } })).json() as {
     activeVersionId: string | null, versions: unknown[],
   };
   t.same(empty, { activeVersionId: null, next: null, versions: [] }, 'an environment with no versions lists none');
@@ -1110,7 +1111,7 @@ t.test('the versions there are can be listed, newest first', async t => {
 
   const candidate = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 2 });
 
-  const listed = await (await server.fetch('/registry/v1/admin/versions', { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } })).json() as {
+  const listed = await (await server.fetch('/registry/v1/admin/versions', { headers: { ...as(ADMIN_TOKEN) } })).json() as {
     activeVersionId: string,
     versions: Array<{
       id: string, status: string, attempt: number, isActive: boolean, snapshotChecksum: string | null,
@@ -1138,12 +1139,12 @@ t.test('the versions there are can be listed, newest first', async t => {
   );
 
   const importing = await (await server.fetch('/registry/v1/admin/versions?status=importing', {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    headers: { ...as(ADMIN_TOKEN) },
   })).json() as { versions: Array<{ id: string }> };
   t.same(importing.versions.map(version => version.id), [ candidate.versionId ], 'the listing filters by status');
 
   const one = await (await server.fetch('/registry/v1/admin/versions?limit=1', {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    headers: { ...as(ADMIN_TOKEN) },
   })).json() as { versions: Array<{ id: string }>, next: string | null };
   t.equal(one.versions.length, 1, 'and is bounded');
   t.equal(one.next, one.versions[0]!.id, 'naming where the next page starts');
@@ -1153,25 +1154,25 @@ t.test('the versions there are can be listed, newest first', async t => {
    * version the next one starts after, and the last names none.
    */
   const rest = await (await server.fetch(`/registry/v1/admin/versions?limit=1&before=${one.next}`, {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    headers: { ...as(ADMIN_TOKEN) },
   })).json() as { versions: Array<{ id: string }>, next: string | null };
   t.same([ ...one.versions, ...rest.versions ].map(version => version.id), listed.versions.map(version => version.id),
     'the pages are the listing, in its order');
   t.equal(rest.next, null, 'and the last page names no next one');
   t.equal(
-    (await server.fetch(`/registry/v1/admin/versions?before=${randomUUID()}`, { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } })).status,
+    (await server.fetch(`/registry/v1/admin/versions?before=${randomUUID()}`, { headers: { ...as(ADMIN_TOKEN) } })).status,
     404,
     'a page cannot start after a version that does not exist',
   );
 
   for (const query of [ '?status=nonsense', '?limit=0', '?limit=1000', '?limit=half' ]) {
     t.equal(
-      (await server.fetch(`/registry/v1/admin/versions${query}`, { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } })).status,
+      (await server.fetch(`/registry/v1/admin/versions${query}`, { headers: { ...as(ADMIN_TOKEN) } })).status,
       400,
       `${query} is refused`,
     );
   }
-  t.equal((await server.fetch('/registry/v1/admin/versions')).status, 401, 'the listing is behind the token');
+  t.equal((await server.fetch('/registry/v1/admin/versions')).status, 403, 'the listing is behind Access');
 });
 
 t.test('a sync run reports its checkpoints without its lease owner', async t => {
@@ -1193,7 +1194,7 @@ t.test('a sync run reports its checkpoints without its lease owner', async t => 
   ).bind(randomUUID(), runId, 'b'.repeat(40), now).run();
 
   const response = await server.fetch(`/registry/v1/admin/sync-runs/${runId}`, {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    headers: { ...as(ADMIN_TOKEN) },
   });
   t.equal(response.status, 200);
   const body = await response.json() as { syncRun: Record<string, unknown>, items: Array<Record<string, unknown>> };
@@ -1209,7 +1210,7 @@ t.test('a sync run reports its checkpoints without its lease owner', async t => 
 
   t.equal(
     (await server.fetch(`/registry/v1/admin/sync-runs/${randomUUID()}`, {
-      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+      headers: { ...as(ADMIN_TOKEN) },
     })).status,
     404,
   );
@@ -1292,11 +1293,11 @@ t.test('a sync run nobody holds can be cancelled, with a reason', async t => {
 });
 
 /*
- * Who made a change is the name of the token it was sent with, wherever the
+ * Who made a change is the Access identity it was sent as, wherever the
  * audit keeps one: the move that switched a version on, and the status that
  * reports it; a cancelled run; an overlay event.
  */
-t.test('a command records the name of the token it was sent with', async t => {
+t.test('a command records the Access identity it was sent as', async t => {
   const db = await freshDatabase();
 
   const versionId = await seedValidated(db);
@@ -1305,9 +1306,9 @@ t.test('a command records the name of the token it was sent with', async t => {
   t.equal(
     await db.prepare(`SELECT actor FROM registry_activations WHERE registry_version_id = ?1`).bind(versionId).first<string>('actor'),
     'alice',
-    'and the move is recorded under the token\'s name',
+    'and the move is recorded under the identity',
   );
-  const status = await server.fetch('/registry/v1/admin/status', { headers: { 'Authorization': `Bearer ${OLGA}` } });
+  const status = await server.fetch('/registry/v1/admin/status', { headers: { ...as(OLGA) } });
   const { active } = await status.json() as { active: { activatedBy: string, approvedBy: string } };
   t.same([ active.activatedBy, active.approvedBy ], [ 'alice', 'bob' ], 'which the status reports, with who approved it');
 
@@ -1336,7 +1337,7 @@ t.test('a command records the name of the token it was sent with', async t => {
   t.equal(
     await db.prepare(`SELECT actor FROM registry_overlay_events WHERE registry_version_id = ?1`).bind(draft).first<string>('actor'),
     'olga',
-    'and the overlay event is recorded under the token\'s name',
+    'and the overlay event is recorded under the identity',
   );
 });
 
@@ -1456,7 +1457,7 @@ t.test('an administrative sync says whether it is the whole answer', async t => 
  */
 t.test('what a candidate changes against the active version is served while it imports', async t => {
   const db = await freshDatabase();
-  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  const auth = { headers: { ...as(ADMIN_TOKEN) } };
 
   const activeId = await seedValidated(db);
   await switchOn(activeId, 'activate');
@@ -1520,6 +1521,6 @@ t.test('what a candidate changes against the active version is served while it i
 
   t.equal((await server.fetch(`/registry/v1/admin/versions/${randomUUID()}/changes`, auth)).status, 404,
     'a version that does not exist has nothing to compare');
-  t.equal((await server.fetch(`/registry/v1/admin/versions/${versionId}/changes`)).status, 401,
+  t.equal((await server.fetch(`/registry/v1/admin/versions/${versionId}/changes`)).status, 403,
     'and the route is authenticated');
 });

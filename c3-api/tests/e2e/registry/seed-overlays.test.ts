@@ -9,8 +9,9 @@ import type { MarketOverlay } from '../../../src/registry/overlay.js';
 import { readSnapshot, readUnreviewed } from '../../../src/registry/repository.js';
 
 import { applyMigrations } from '../../util/d1.js';
-import { loadRegistrySnapshotFixture, seedCandidate, sha256Hex, snapshotChecksumOf } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
 import { bodyFor, readSeed, readSeedComets, readSeedText } from '../../util/registry-seed.js';
+import { credentials, serveCerts } from '../../util/access.js';
 import { registryWorker } from '../../util/registry-worker.js';
 
 /*
@@ -21,24 +22,28 @@ import { registryWorker } from '../../util/registry-worker.js';
  * names, so the PUT reads nothing from the chain: that is the preflight's to
  * check, against a real node (REGISTRY_RUNBOOK.md).
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
+const ADMIN_TOKEN = 'test-admin';
 
-// bob's, an admin of another name, the second person a version is switched on by
-const BOB = 'registry-bob-token-for-tests';
+// bob, an admin of another name, the second person a version is switched on by
+const BOB = 'bob';
 
 const server = createTestHarness({
-  workers: [ registryWorker({
-    COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([
-      { name: 'test-admin', sha256: sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null },
-      { name: 'bob',        sha256: sha256Hex(BOB),         role: 'admin', notAfter: null },
-    ]),
-  }) ],
+  workers: [ registryWorker([
+    { id: ADMIN_TOKEN, role: 'admin' },
+    { id: BOB, role: 'admin' },
+  ]) ],
 });
 
 t.before(async () => {
   await server.listen();
 });
 t.teardown(() => server.close());
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ ADMIN_TOKEN, BOB ]);
 
 // a deployment the source has and the seed does not describe
 const UNDESCRIBED = '0x5555555555555555555555555555555555555555';
@@ -73,12 +78,12 @@ async function unreviewedCandidate(): Promise<{ db: D1Database, versionId: strin
   return { db, versionId, snapshot };
 }
 
-const auth = { 'Authorization': `Bearer ${ADMIN_TOKEN}` };
+const auth = { ...as(ADMIN_TOKEN) };
 
 function post(path: string, body?: unknown, token: string = ADMIN_TOKEN): Promise<Response> {
   return server.fetch(path, {
     method:  'POST',
-    headers: { 'Authorization': `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    headers: { ...as(token), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }) as unknown as Promise<Response>;
 }

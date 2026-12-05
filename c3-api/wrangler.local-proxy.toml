@@ -61,7 +61,21 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+# the local Access application and its admins, as in wrangler.toml
+ACCESS_TEAM_DOMAIN = "c3-api-local.cloudflareaccess.com"
+ACCESS_AUD = "c3-api-local-admin"
+COMET_REGISTRY_ADMINS = [
+    { id = "local-admin@example.com", role = "admin" },
+    { id = "local-approver@example.com", role = "admin" },
+]
 
 [[vars.URL_SERVICE_BINDING_OVERRIDES]]
 host    = "node-provider-proxy.invalid"
 binding = "node_provider_proxy"
+
+# what `wrangler dev` gives every request as Cloudflare Access would, as in wrangler.toml
+[access.dev]
+aud = "c3-api-local-admin"
+
+[access.dev.identity]
+email = "local-admin@example.com"

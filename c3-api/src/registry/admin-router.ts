@@ -2,7 +2,8 @@ import type { Env } from '../../entrypoint.js';
 
 import { SyncOutcome, parseMarketKey } from '../../lib/model/comet-registry.js';
 
-import { allows, authenticateAdmin, refuseRole } from '../http/bearer-auth.js';
+import { allows, authenticateAdmin, refuseRole } from '../http/access-auth.js';
+import type { AccessContext } from '../http/access-auth.js';
 import { clientOf } from '../http/client-address.js';
 import { ApiError, methodNotAllowed } from '../http/errors.js';
 import { MAX_BODY_BYTES, jsonResponse, readJsonObject } from '../http/json.js';
@@ -62,18 +63,16 @@ function creationReader(env: Env): CreationReader {
  * before either limiter is asked (routeRegistry).
  *
  * The first counts every request under the administrative prefix by the
- * client's address, before its token is checked or its path matched: a
- * caller guessing tokens, or paths, pays for every guess. The second counts
- * an authenticated request by its credential and its route family: it
- * protects the registry from a stuck script or a runaway retry loop, while
- * the D1 sync fence remains the real concurrency authority.
+ * client's address, before its Access identity is checked or its path
+ * matched: a caller probing paths pays for every probe. The second counts an
+ * admitted request by its Access identity and its route family: it protects
+ * the registry from a stuck script or a runaway retry loop, while the D1 sync
+ * fence remains the real concurrency authority.
  *
- * Each token has budgets of its own, so a monitor polling the status with a
- * token of its own spends nothing of an operator's. Callers who share a token
- * share its budgets, as they share its name in the audit rows: that is a
- * property of the credential, not of the limiter.
+ * Each identity has budgets of its own, so a monitor polling the status with
+ * a service token of its own spends nothing of an operator's.
  *
- * `role` is the least role a token needs for the route (bearer-auth.ts). The
+ * `role` is the least role an identity needs for the route (access-auth.ts). The
  * status is a monitor's, every other read a reader's, and an import and an
  * overlay write an operator's. Activation and rollback decide what is served,
  * and are an admin's, and so is an approval, the second person an activation
@@ -244,16 +243,14 @@ const NO_ADDRESS = 'no-address';
 
 /*
  * What every request under the administrative prefix that came over https
- * spends first, before its token is checked and before its path is matched,
+ * spends first, before its identity is checked and before its path is matched,
  * from the budget of the address Cloudflare saw it come from
  * (`CF-Connecting-IP`) — of its /64, for an IPv6 client, which can send from
  * any address of it (clientOf).
  *
- * Counting only the requests that fail would not slow guessing down: a right
- * guess answers 200 and would never be counted. Counting after the match
- * would leave the paths no route takes, which answer 404, free to enumerate.
- * An operator and a monitor polling the status fit inside the budget many
- * times over; a guess at a token at that pace gets nowhere.
+ * Counting after the match would leave the paths no route takes, which
+ * answer 404, free to enumerate. An operator and a monitor polling the status
+ * fit inside the budget many times over.
  *
  * The platform's limiter counts approximately. Cloudflare's Rate Limiting
  * page (last updated Nov 12, 2026): "Rate limits are approximate and apply
@@ -262,9 +259,10 @@ const NO_ADDRESS = 'no-address';
  * kept where it runs, so requests at an even pace are refused once past the
  * budget, while a burst faster than the counts are brought up to date gets
  * more through — about twice the budget, in a test — and is then refused only
- * in part until they settle. That is enough: a token made as the runbook says
- * is 32 random bytes, and twice the guesses come no nearer to one. A strict
- * count would take a Durable Object in front of every administrative request.
+ * in part until they settle. That is enough: Access stops a caller without a
+ * login before the worker, so this budget only slows down one with a login.
+ * A strict count would take a Durable Object in front of every
+ * administrative request.
  */
 async function limitAddress(env: Env, request: Request): Promise<void> {
   const address = request.headers.get('cf-connecting-ip');
@@ -276,15 +274,14 @@ async function limitAddress(env: Env, request: Request): Promise<void> {
 }
 
 /*
- * The limiter key names the credential, never the token: `fingerprint` is a
- * prefix of the token's SHA-256, which distinguishes two configured tokens
- * without carrying either one into a key that is logged and counted. Its
- * counts are as approximate as the address's (limitAddress).
+ * The limiter key names the Access identity, which the role list already
+ * makes public, and the route family. Its counts are as approximate as the
+ * address's (limitAddress).
  */
-async function limit(env: Env, fingerprint: string, family: string): Promise<void> {
-  const allowed = await env.REGISTRY_ADMIN_RATE_LIMITER.limit({ key: `registry-admin:${fingerprint}:${family}` });
+async function limit(env: Env, identity: string, family: string): Promise<void> {
+  const allowed = await env.REGISTRY_ADMIN_RATE_LIMITER.limit({ key: `registry-admin:${identity}:${family}` });
   if (!allowed.success) {
-    throw rateLimited(`too many ${family} requests with this token`);
+    throw rateLimited(`too many ${family} requests from this identity`);
   }
 }
 
@@ -503,6 +500,8 @@ async function routeAdmin(
   env: Env,
   context: RegistryContext,
   pathname: string,
+  // what the platform says of the request when Cloudflare Access admitted it, else nothing
+  access: AccessContext | undefined,
 ): Promise<Response | null> {
   // every request that came over https spends from its address's budget first, a path no route takes among them
   await limitAddress(env, request);
@@ -516,11 +515,11 @@ async function routeAdmin(
   /*
    * Authentication comes before anything the answer could tell an anonymous
    * caller apart by: which verbs a path takes, and whether the version it
-   * names exists, stay behind the token. Which paths exist does not — API.md
-   * publishes them — so a path that is none of them answers 404 without a
-   * token being asked for, as any unknown path does.
+   * names exists, stay behind Access. Which paths exist does not — API.md
+   * publishes them — so a path that is none of them answers 404 without an
+   * identity being asked for, as any unknown path does.
    */
-  const credential = await authenticateAdmin(request, env);
+  const credential = await authenticateAdmin(request, env, access);
 
   const route = matching.find(entry => entry.method === request.method);
   if (route === undefined) {
@@ -530,16 +529,16 @@ async function routeAdmin(
 
   /*
    * The role is checked once the verb is known, since one path takes verbs
-   * of different roles, and before the token's own budget is spent: a route
-   * the token may not call costs it nothing but the address's.
+   * of different roles, and before the identity's own budget is spent: a
+   * route it may not call costs it nothing but the address's.
    */
   if (!allows(credential.role, route.role)) {
     throw refuseRole(credential, route.role);
   }
 
-  await limit(env, credential.fingerprint, route.family);
+  await limit(env, credential.name, route.family);
 
-  // a command records the token's name as its actor, wherever the audit keeps one
+  // a command records the Access identity as its actor, wherever the audit keeps one
   const admin: AdminContext = { ...context, actor: credential.name };
 
   const [ , versionId, second, third ] = route.match!;
