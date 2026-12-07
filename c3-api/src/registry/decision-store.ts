@@ -16,9 +16,9 @@ import { registryHeaders } from './version-headers.js';
  * types lib/model/comet-registry.ts gives it.
  *
  * One decision and a whole list of them are written alike, by one batch
- * whose statements take the decisions as one JSON parameter: a list of any
- * length is a handful of statements, and it is written completely or not at
- * all.
+ * whose statements take the decisions as one JSON parameter, and a list's
+ * reason as one more: a list of any length is a handful of statements, and it
+ * is written completely or not at all.
  */
 
 /*
@@ -173,8 +173,8 @@ function changedWhileApplied(): ApiError {
 
 /*
  * The statements built from a kind's tables are put together line by line:
- * each keeps the text its kind's own module wrote by hand, to the byte, and
- * the kinds wrote them at different depths.
+ * each keeps the layout its kind's own module wrote by hand, and the kinds
+ * wrote them at different depths.
  */
 
 function fromParameter(member: string): string {
@@ -215,6 +215,9 @@ function selectList(items: string[]): string {
   return `  SELECT ${[ ...lines, line ].join(',\n         ')}`;
 }
 
+// an event's reason: the row's own, or the list's where the row names it with `r` true (keyed)
+const LISTED_REASON = `CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE ${fromParameter('r')} END`;
+
 // the statements of a write, which writeDecisions explains: a subject without a row has the flag unset
 function decisionWrites<Subject extends Record<keyof Subject, string | number>>(
   tables: KindTables<Subject>,
@@ -236,7 +239,7 @@ function decisionWrites<Subject extends Record<keyof Subject, string | number>>(
       `  INSERT INTO ${events} (`,
       `    id, ${columns}, ${previous}, ${flag}, actor, reason, created_at`,
       '  )',
-      selectList([ fromParameter('i'), ...values, `${alias}.${flag}`, fromParameter('s'), '?2', fromParameter('r'), '?3' ]),
+      selectList([ fromParameter('i'), ...values, `${alias}.${flag}`, fromParameter('s'), '?2', LISTED_REASON, '?3' ]),
       '  FROM json_each(?1) AS row',
       ...differing,
     ].join('\n'),
@@ -310,17 +313,22 @@ function activeVersionStatement(db: D1Database): D1PreparedStatement {
  * The decisions a statement is about, as the one JSON parameter it reads with
  * json_each: `i` is the event id a write records for the decision, then what
  * the decision is about, `s` the decision as 0 or 1, and `r` the reason or
- * null.
+ * null. A row whose reason is the list's has `r` true, and the write binds
+ * the list's reason once, as ?4 (writeDecisions): D1 refuses a bound value
+ * past 2,000,000 bytes, and a reason repeated in every row of a long list
+ * passes that, where the body it came in did not. A command about one
+ * decision has no list, and says so with null.
  */
 function keyed<Subject extends object, Decision extends Subject & DecisionBase, Listed extends Decision, State extends StateRow>(
   kind: DecisionKind<Subject, Decision, Listed, State>,
   decisions: Array<NoInfer<Decision>>,
+  listReason: string | null,
 ): string {
   return JSON.stringify(decisions.map(decision => ({
     i: crypto.randomUUID(),
     ...kind.identity(decision),
     s: kind.flagOf(decision) ? 1 : 0,
-    r: decision.reason,
+    r: decision.reason !== null && decision.reason === listReason ? true : decision.reason,
   })));
 }
 
@@ -360,7 +368,8 @@ function requireActive<Subject extends object, Decision extends Subject & Decisi
  * batch's own final read, never from what the request saw on the way in.
  *
  * The kind's statements each read the decisions from ?1, with the actor as ?2
- * and the time as ?3. The event and the decision row are written only for a
+ * and the time as ?3, and the event a list's reason as ?4, for the rows that
+ * give it (keyed). The event and the decision row are written only for a
  * decision that differs from the one stored, where nothing stored is the
  * decision not taken, and only for a row that states a reason. The condition
  * is evaluated inside the batch, against what is stored when the batch runs,
@@ -381,13 +390,14 @@ async function writeDecisions<Subject extends object, Decision extends Subject &
   payload: string,
   actor: string,
   conflicts: { left: () => ApiError, changed: () => ApiError },
+  listReason: string | null,
 ): Promise<State[]> {
   const timestamp = new Date().toISOString();
 
   let results: D1Result[];
   try {
     results = await db.batch([
-      db.prepare(kind.writes.events).bind(payload, actor, timestamp),
+      db.prepare(kind.writes.events).bind(payload, actor, timestamp, listReason),
       db.prepare(kind.writes.rows).bind(payload, actor, timestamp),
       db.prepare(kind.writes.expectations).bind(payload),
       kind.states(db, payload),
@@ -430,9 +440,9 @@ async function setDecision<Subject extends object, Decision extends Subject & De
   change: NoInfer<Decision> & { actor: string },
   left: () => ApiError,
 ): Promise<State> {
-  const [ before ] = rowsOf<State>(await kind.states(db, keyed(kind, [ change ])).all());
+  const [ before ] = rowsOf<State>(await kind.states(db, keyed(kind, [ change ], null)).all());
   requireActive(kind, before, change);
-  const [ after ] = await writeDecisions(db, kind, keyed(kind, [ change ]), change.actor, { left, changed: left });
+  const [ after ] = await writeDecisions(db, kind, keyed(kind, [ change ], null), change.actor, { left, changed: left }, null);
   return after!;
 }
 
@@ -479,7 +489,7 @@ async function planDecisions<Subject extends object, Decision extends Subject & 
   list: DecisionList<NoInfer<Listed>>,
 ): Promise<{ registryVersion: VersionRefV1, planned: Array<Planned<Listed, State>> }> {
   const decisions = decisionsOf(kind, list);
-  const states    = rowsOf<State>(await kind.states(db, keyed(kind, decisions)).all());
+  const states    = rowsOf<State>(await kind.states(db, keyed(kind, decisions, list.reason)).all());
   const registryVersion = activeVersionOf(states[0]);
 
   const planned = decisions.map((decision, index) => {
@@ -520,18 +530,21 @@ async function reviewDecisions<Subject extends object, Decision extends Subject 
 /*
  * The write of a list alone, without the review before it: every decision it
  * changes, with one event each, in one transaction that also requires every
- * row to hold what the list says once it is done. A list that met a
+ * row to hold what the list says once it is done. Each row carries the
+ * reason it is written with, or null for a row only asserted, and the list's
+ * own reason is bound once for the rows that give it. A list that met a
  * concurrent activation or change writes nothing: the kind says how the
  * activation is refused (`left`), and every kind refuses the change alike.
  */
 async function writeDecisionList<Subject extends object, Decision extends Subject & DecisionBase, Listed extends Decision, State extends StateRow>(
   db: D1Database,
   kind: DecisionKind<Subject, Decision, Listed, State>,
-  list: DecisionList<NoInfer<Listed>>,
+  decisions: Array<NoInfer<Listed>>,
+  listReason: string | null,
   actor: string,
   left: () => ApiError,
 ): Promise<State[]> {
-  return await writeDecisions(db, kind, keyed(kind, decisionsOf(kind, list)), actor, { left, changed: changedWhileApplied });
+  return await writeDecisions(db, kind, keyed(kind, decisions, listReason), actor, { left, changed: changedWhileApplied }, listReason);
 }
 
 /*
@@ -570,7 +583,7 @@ async function applyDecisions<Subject extends object, Decision extends Subject &
     );
   }
   const decisions = planned.map(({ decision, action }) => action === 'change' ? decision : { ...decision, reason: null });
-  const states    = await writeDecisionList(db, kind, { reason: null, decisions }, actor, left);
+  const states    = await writeDecisionList(db, kind, decisions, list.reason, actor, left);
   return {
     registryVersion: activeVersionOf(states[0]),
     summary: {

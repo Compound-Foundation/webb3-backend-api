@@ -98,9 +98,15 @@ function collateralStatusOf({ asset, symbol, price }: Collateral): CollateralSta
 
 const { implement, pipe } = Compute.Functor<MarketSummary>({});
 const marketSummary = implement({
-  // 10: an empty market's APRs come from its Comet's rate model (#23).
-  // 9 is taken by values of another shape.
-  version: 10,
+  /*
+   * 12: the market's totals in USD as well, beside those in the unit its feeds
+   * answer in, and its collaterals as the registry version names them
+   * (collaterals.ts). 11: where the feed the version names for the base asset
+   * reverts, the base price is read through the feed the Comet names
+   * (base-price.ts), so a block summarized as `error` before is summarized
+   * again.
+   */
+  version: 12,
   /*
    * validate that the block requested does not predate the market
    * contract creation block.

@@ -157,10 +157,14 @@ t.test('a list of decisions is exported, reviewed, and applied as one', async t 
   t.equal(applied.header('x-registry-version'), versionId);
   t.same(
     (await db.prepare(
-      `SELECT actor FROM token_policy_events WHERE reason <> 'decided by hand' ORDER BY rowid`
-    ).all<{ actor: string }>()).results?.map(row => row.actor),
-    [ ADMIN_ACTOR, ADMIN_ACTOR, ADMIN_ACTOR ],
-    'one event per change, each under the name of the token that applied the list',
+      `SELECT actor, reason FROM token_policy_events WHERE reason <> 'decided by hand' ORDER BY rowid`
+    ).all<{ actor: string, reason: string }>()).results?.map(row => [ row.actor, row.reason ]),
+    [
+      [ ADMIN_ACTOR, 'initial approved list' ],
+      [ ADMIN_ACTOR, 'initial approved list' ],
+      [ ADMIN_ACTOR, 'the base of the Base market' ],
+    ],
+    'one event per change, each under the name of the token that applied the list, with the reason the review showed',
   );
   t.same(
     (await db.prepare(`SELECT chain_id, token_address, is_strategic FROM token_policies ORDER BY chain_id, token_address`).all()).results,

@@ -2,7 +2,6 @@ import * as Eth      from '../../eth-constants.js';
 import * as Key      from '../../symbolic/key.js';
 import * as Index    from '../../symbolic/index.js';
 import * as Compute  from '../../symbolic/computation.js';
-import * as Fallible from '../../fallible/fallible.js';
 
 import type { MarketSummary } from './market-summary.js';
 
@@ -30,64 +29,57 @@ const { implement, pipe1 } = Compute.Functor<MarketDaySummary>({});
  * summary at that block the same way.
  */
 const marketDaySummary = implement({
-  // 10: an empty market's APRs come from its Comet's rate model (#23).
-  // 9 is taken by values of another shape.
-  version: 10,
-  index: Index.DailyBlockIndex,
   /*
-   * Key the computation by the materialized `date' of the block,
-   * not based on the exact block number or timestamp.
+   * 13: the market's totals in USD as well, and its collaterals as the
+   * registry version names them (marketSummary, version 12). 12: a day whose
+   * base feed reverted is summarized again, through the feed the Comet named
+   * that day (base-price.ts), rather than kept as the `error` cached before.
+   * 11: a day is summarized at the block it is given, the first block of its
+   * UTC day (dayOpeningBlock), and reports that block's own timestamp; up to
+   * 9 the block was projected onto a grid a day's worth of blocks apart, by an
+   * average block time per network, and the timestamp estimated from it.
    */
-  key(name, context) {
-    const { block, ...indexedContext } = (
-      Fallible.must(this.index.project(context))
-    );
-    const date = (
-      context.block.date
-      ?? Eth.Timestamp.toDateString(
-        Eth.Block.hasTimestamp(context.block)
-          ? Eth.estimateBlockTimestampRelative(context.network, block, context.block)
-          : Eth.estimateBlockTimestamp(context.network, block)
-      )
-    );
-    return Key.toKey(name, { date, ...indexedContext });
+  version: 13,
+  /*
+   * Every day the market has reached is kept: the history asks for a day
+   * once it has ended, at the first block of the day, which does not change.
+   */
+  index: Index.Make<MarketDaySummary['expects']>({
+    covers: ({ contract, block }) => block.number >= contract.creation.block.number,
+    includes({ contract, block }) {
+      return block.number >= contract.creation.block.number;
+    },
+    project: context => context,
+  }),
+  /*
+   * Key the computation by the date of the block, not by its number or
+   * timestamp.
+   */
+  key(name, { block, ...context }) {
+    return Key.toKey(name, { date: dateOf(context.network, block), ...context });
   },
   /*
    * Compute a market-day-summary at the requested block.
    */
-  compute(context) {
-    /*
-     * Project the input context onto the nearest indexed point, then
-     * compute a market-summary at that block. This ensures that a
-     * market-day-summary always computes the same block for the same day.
-     */
-    const { apiHost, nodeHost, nodeKey, network, contract, block } = (
-      Fallible.must(this.index.project(context))
-    );
-    /*
-     * NOTE: be wary of timestamp skew and possible misattributed dates.
-     * These estimates will vary in accuracy by network, by contract, and
-     * over time.
-     *
-     * NOTE that the caller is welcome to provide a custom timestamp or
-     * date estimate, or both, and the market-day-summary computation will
-     * not override it.
-     */
-    const timestamp = (
-      Eth.Block.hasTimestamp(context.block)
-        ? Eth.estimateBlockTimestampRelative(context.network, block, context.block)
-        : Eth.estimateBlockTimestamp(context.network, block)
-    );
-    const date = (
-      context.block.date
-      ?? Eth.Timestamp.toDateString(timestamp)
-    );
+  compute({ apiHost, nodeHost, nodeKey, network, contract, block }) {
+    const timestamp = block.timestamp ?? Eth.estimateBlockTimestamp(network, block);
+    const date = block.date ?? Eth.Timestamp.toDateString(timestamp);
     return pipe1([
       { marketSummary: { apiHost, nodeHost, nodeKey, network, contract, block } },
       summary => ({ ...summary, timestamp, date }),
     ]);
   },
 });
+
+/*
+ * The date of a block: the one it carries, or that of its timestamp, which a
+ * block without one has estimated from the network's average block time.
+ */
+function dateOf(network: MarketDaySummary['expects']['network'], block: Eth.Block): string {
+  return block.date ?? Eth.Timestamp.toDateString(
+    block.timestamp ?? Eth.estimateBlockTimestamp(network, block)
+  );
+}
 
 export {
   MarketDaySummary,

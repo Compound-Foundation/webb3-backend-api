@@ -56,7 +56,7 @@ t.test('the hidden and the deprecated decisions are recorded apart', async t => 
   const mEth = collateral('usdt', 'mETH');
   await decide(HIDDEN_READS, 'usdt', 'mETH', true);
   await decide(DEPRECATED_READS, 'usdc', 'weETH', true);
-  await recordDecisions(HIDDEN_RECORD, deps);
+  await recordDecisions(HIDDEN_RECORD, deps, true);
   t.same([ await recorded(kv, HIDDEN_KEY), await recorded(kv, DEPRECATED_KEY) ], [ [ mEth ], [] ],
     'a hidden command records the hidden decisions alone');
   t.same((await markedDecisions(DEPRECATED_RECORD, deps)).decisions.subjects, [ collateral('usdc', 'weETH') ],
@@ -80,8 +80,8 @@ t.test('each kind writes its record in the bytes it always has', async t => {
   const kv = MemoryKv({});
   const deps = { db, kv, ttlSeconds: 300, staleSeconds: 3600, debug: quietLog, now: () => new Date('2026-10-27T09:00:00.000Z') };
 
-  await recordDecisions(DEPRECATED_RECORD, deps);
-  await recordDecisions(HIDDEN_RECORD, deps);
+  await recordDecisions(DEPRECATED_RECORD, deps, true);
+  await recordDecisions(HIDDEN_RECORD, deps, true);
   t.equal(await kv.get(DEPRECATED_KEY),
     '{"at":"2026-10-27T09:00:00.000Z","collaterals":[{"chainId":1,"cometAddress":"0x3afdc9bca9213a35503b077a6072f3d0d5ab0840","tokenAddress":"0xd5f7838f5c461feff7fe49ea5ebaf7728bb0adfa"},{"chainId":1,"cometAddress":"0x3afdc9bca9213a35503b077a6072f3d0d5ab0840","tokenAddress":"0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee"}]}',
     'the deprecated collaterals');

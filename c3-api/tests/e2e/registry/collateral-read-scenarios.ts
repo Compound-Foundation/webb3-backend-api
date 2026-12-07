@@ -5,7 +5,7 @@ import type { ActiveMarketV1, ActiveSnapshotV1, RegistrySnapshotV1 } from '../..
 import type { CollateralOfComet } from '../../../src/registry/collateral-decision-repository.js';
 import { DEPRECATED_RECORD, HIDDEN_RECORD } from '../../../src/registry/collateral-decisions.js';
 import type { RecordedKind } from '../../../src/registry/decision-records.js';
-import { markedDecisions } from '../../../src/registry/decision-records.js';
+import { markedDecisions, recordDecisions } from '../../../src/registry/decision-records.js';
 
 import { consoleLines } from '../../util/console.js';
 import { executionContext, settledWithin } from '../../util/execution-context.js';
@@ -26,8 +26,8 @@ import '../../../shim/node-self.js';
  * they answer; ETags that change with the flags they name, and only then; and
  * while the database cannot be reached, the decisions the Worker last
  * recorded, said to be unconfirmed. Then the record those answers come from:
- * every command that decides records the kind's decisions once it has
- * committed, and before it answers, leaving the other kind's record as it
+ * every command that changes a decision records the kind's decisions once it
+ * has committed, and before it answers, leaving the other kind's record as it
  * is; a read takes them from D1, keeps the record in step, and while D1
  * cannot be reached answers with the record, saying so.
  *
@@ -278,7 +278,7 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
         `with the ${adjective} decisions last recorded`);
       t.equal((await get(env, path, { 'If-None-Match': response.headers.get('etag')! })).status, 200, 'and confirms nothing');
     }
-    t.ok(logs.includes(`warn: ${label} decisions unreadable; answering with the ones last recorded`), 'the log says where the flags came from');
+    t.ok(logs.includes(`warn: ${label} decisions unreadable`), 'the log says which decisions could not be read');
     t.equal(logs.filter(line => line.includes(`${label} decisions unreadable`)).length, 1, 'once a minute, not once a request');
   });
 
@@ -318,43 +318,59 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     t.equal(await windowless.get(kind.record.key), null, 'and records nothing');
   });
 
-  t.test(`${adjective} decisions the database does not give are answered from the record, and said to be unconfirmed`, async t => {
-    const { registry, decide } = await fixture(t);
+  /*
+   * The record stands in for an outage, beside the version D1 last named, so
+   * for no longer than the fallback window after D1 last named it. Beside a
+   * version the database names now it would stand in for as long as the
+   * database gave the version and not the decisions, so decisions the
+   * database does not give are a 503 there, though the record holds them.
+   */
+  t.test(`${adjective} decisions the database does not give beside a version it names are a 503, though the record holds them`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
     const logs = captureLogs(t);
-    const kv = MemoryKv({});
+    const kv   = MemoryKv({});
+    const lBtc = collateral('wbtc', 'LBTC');
     await decide(kind, 'wbtc', 'LBTC', true);
     await json(await envOf(registry.db, kv), '/registry/v1/active');
+    t.same(await recorded(kv, kind.record.key), [ lBtc ], `the record holds the ${adjective} decisions`);
 
     const env = await envOf(failingStatements(registry.db, statementsOf(kind.decisions)), kv);
-    const response = await get(env, '/registry/v1/active');
-    t.equal(response.status, 200, 'a version the database confirms is answered');
-    t.equal(response.headers.get('x-registry-version'), registry.versionId, 'under the version on');
-    t.equal(response.headers.get('x-registry-stale'), '0', 'as no older than now, since the version is the one on');
-    t.equal(response.headers.get('cache-control'), 'no-store', `but not to be kept, since its ${adjective} flags are as last recorded`);
-    t.same(flaggedIn((await response.json() as ActiveSnapshotV1).networks, flag), [ 'wbtc/LBTC' ], 'which they are');
-    t.equal((await get(env, '/registry/v1/active', { 'If-None-Match': response.headers.get('etag')! })).status, 200,
-      'and such an answer confirms no copy');
-    t.ok(logs.includes(`warn: ${label} decisions unreadable; answering with the ones last recorded`), 'the log says the flags came from the record');
+    for (const path of [ '/registry/v1/active', '/registry/v1/networks/1/markets', `/registry/v1/networks/1/markets/${lBtc.cometAddress}` ]) {
+      const response = await get(env, path);
+      t.same([ response.status, (await response.json() as Envelope).error.code ], [ 503, 'UPSTREAM_UNAVAILABLE' ],
+        `${path}: a version the database names is not answered with flags it did not give`);
+      t.equal(response.headers.get('x-registry-version'), registry.versionId, 'and the answer names that version');
+      t.equal(response.headers.get('x-registry-stale'), null, 'as the one on');
+    }
+    t.ok(logs.some(line => line.includes('RegistryUnavailable: the database named the version but did not give the collateral decisions')),
+      'the log puts the failure down to the decisions');
+    t.ok(logs.includes(`warn: ${label} decisions unreadable`), 'and says which kind could not be read');
   });
 
   /*
-   * Nothing recorded, or a record that is not one, is nothing to answer with,
-   * and only a read the version answers waits for the decisions.
+   * During an outage, nothing recorded, or a record that is not one, is
+   * nothing to answer with, and only a read the version answers waits for
+   * the decisions.
    */
   t.test(`without a record to answer with, ${adjective} decisions the database does not give are a 503`, async t => {
     const { registry, collateral, decide } = await fixture(t);
     captureLogs(t);
+    let down  = false;
+    const kv  = MemoryKv({});
+    const env = await envOf(failingStatements(registry.db, NO_STATEMENT, { down: () => down }), kv);
     await decide(kind, 'wbtc', 'LBTC', true);
-    const failing = failingStatements(registry.db, statementsOf(kind.decisions));
+    t.equal((await get(env, '/registry/v1/active')).status, 200, 'a read while the database answers caches the version');
+    await kv.delete(kind.record.key);
 
+    down = true;
     for (const path of [ '/registry/v1/active', '/registry/v1/networks/1/markets', `/registry/v1/networks/1/markets/${collateral('wbtc', 'LBTC').cometAddress}` ]) {
-      const response = await get(await envOf(failing, MemoryKv({})), path);
+      const response = await get(env, path);
       t.same([ response.status, (await response.json() as Envelope).error.code ], [ 503, 'UPSTREAM_UNAVAILABLE' ],
         `${path}: nothing recorded is nothing to answer with`);
     }
-    const garbled = MemoryKv({ seed: { [kind.record.key]: { collaterals: 'not a list' } } });
-    t.equal((await get(await envOf(failing, garbled), '/registry/v1/active')).status, 503, 'nor is a record that is not one');
-    const refused = await get(await envOf(failing, MemoryKv({})), '/registry/v1/networks/999/markets');
+    await kv.put(kind.record.key, JSON.stringify({ collaterals: 'not a list' }));
+    t.equal((await get(env, '/registry/v1/active')).status, 503, 'nor is a record that is not one');
+    const refused = await get(env, '/registry/v1/networks/999/markets');
     t.same([ refused.status, (await refused.json() as Envelope).error.code ], [ 404, 'NOT_FOUND' ],
       'while a market read the version refuses is refused as before');
 
@@ -363,23 +379,28 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
      * fallback window, so nothing records the decisions and nothing answers
      * with them.
      */
-    const kv = MemoryKv({});
+    const failing    = failingStatements(registry.db, statementsOf(kind.decisions));
+    const unrecorded = MemoryKv({});
     const windowless = { REGISTRY_STALE_FALLBACK_MAX_S: '0' };
-    await json(await envOf(registry.db, kv, windowless), '/registry/v1/active');
-    t.equal(await kv.get(kind.record.key), null, 'without a window, a read records nothing');
-    t.equal((await get(await envOf(failing, kv, windowless), '/registry/v1/active')).status, 503,
+    await json(await envOf(registry.db, unrecorded, windowless), '/registry/v1/active');
+    t.equal(await unrecorded.get(kind.record.key), null, 'without a window, a read records nothing');
+    t.equal((await get(await envOf(failing, unrecorded, windowless), '/registry/v1/active')).status, 503,
       'and decisions the database does not give are a 503 there');
   });
 
   /*
    * The version selects what a market read asks for before the decisions mark
    * it, so a request the version refuses is refused as it always was, even
-   * while the decisions cannot be read and nothing is recorded to answer with:
-   * only a request the version answers waits for them.
+   * while the decisions cannot be read and there is no record to answer with,
+   * or only one beside a version the database names: only a request the
+   * version answers waits for them.
    */
   t.test(`a market read the version refuses is refused as before, whatever the ${adjective} decisions did`, async t => {
     const { registry } = await fixture(t);
     captureLogs(t);
+    const recording = MemoryKv({});
+    await json(await envOf(registry.db, recording), '/registry/v1/active');
+    t.same(await recorded(recording, kind.record.key), [], `a read records the ${adjective} decisions, none here`);
     const refused = [
       [ '/registry/v1/networks/01/markets',                                              400, 'BAD_REQUEST' ],
       [ '/registry/v1/networks/999/markets',                                             404, 'NOT_FOUND' ],
@@ -388,8 +409,12 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
       [ '/registry/v1/networks/1/markets/0x0000000000000000000000000000000000000001',   404, 'NOT_FOUND' ],
       [ '/registry/v1/networks/0x1/markets/0x0000000000000000000000000000000000000001', 400, 'BAD_REQUEST' ],
     ] as const;
-    for (const [ setting, overrides ] of [ [ 'nothing recorded', {} ], [ 'no fallback window', { REGISTRY_STALE_FALLBACK_MAX_S: '0' } ] ] as const) {
-      const env = await envOf(failingStatements(registry.db, statementsOf(kind.decisions)), MemoryKv({}), overrides);
+    for (const [ setting, kv, overrides ] of [
+      [ 'nothing recorded',   MemoryKv({}), {} ],
+      [ 'a record',           recording,    {} ],
+      [ 'no fallback window', MemoryKv({}), { REGISTRY_STALE_FALLBACK_MAX_S: '0' } ],
+    ] as const) {
+      const env = await envOf(failingStatements(registry.db, statementsOf(kind.decisions)), kv, overrides);
       for (const [ path, status, code ] of refused) {
         const response = await get(env, path);
         t.same([ response.status, (await response.json() as Envelope).error.code ], [ status, code ], `${setting}: ${path} is refused`);
@@ -438,6 +463,197 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     }
   });
 
+  /*
+   * A command that changes nothing writes the record only where it does not
+   * hold the decisions in force, as a read's check does: KV takes one write a
+   * second to a key, which a request sent again must not take from a change
+   * beside it, and a record KV refused a change before is still put right.
+   * The writes to the record are counted through the binding the commands
+   * use; the stale record is put straight into the store.
+   */
+  t.test(`a command that changes no ${adjective} decision writes the record only where it does not hold them`, async t => {
+    const { registry, collateral } = await fixture(t);
+    const mEth   = collateral('usdt', 'mETH');
+    const store  = MemoryKv({});
+    const writes: unknown[] = [];
+    const env    = await envOf(registry.db, bindingOf(store, { put: async (parameters, write) => { writes.push(parameters[0]); await write(); } }));
+    const path   = kind.decisions.path(1, { cometAddress: mEth.cometAddress, tokenAddress: mEth.tokenAddress });
+    const stale  = JSON.stringify({ at: '2026-10-01T00:00:00.000Z', collaterals: [ collateral('wbtc', 'LBTC') ] });
+    const decided = await C3Api.fetch(command('PATCH', path, { [flag]: true, reason: 'decided by a command' }), env);
+    t.equal(decided.status, 200);
+    t.same(await recorded(store, kind.record.key), [ mEth ], 'a change records the decisions in force');
+
+    const unchanged = [
+      [ 'PATCH', path, { [flag]: true, reason: 'the decision in force, sent again' },
+        (answer: unknown) => (answer as { changed: boolean }).changed ],
+      [ 'POST', kind.decisions.list.apply, { reason: 'the decisions in force, listed again', [kind.decisions.list.key]: [ { ...mEth, [flag]: true } ] },
+        (answer: unknown) => (answer as { summary: { changed: number } }).summary.changed > 0 ],
+    ] as const;
+    for (const [ method, route, body, changed ] of unchanged) {
+      writes.length = 0;
+      const again = await C3Api.fetch(command(method, route, body), env);
+      t.equal(again.status, 200);
+      t.equal(changed(await again.json()), false, `${method} ${route} with the decisions in force changes nothing`);
+      t.notOk(writes.includes(kind.record.key), 'and writes nothing to a record that holds them');
+      await store.put(kind.record.key, stale);
+      const repaired = await C3Api.fetch(command(method, route, body), env);
+      t.equal(repaired.status, 200);
+      t.ok(writes.includes(kind.record.key), 'sent again to a record that does not hold them, as after a write KV refused,');
+      t.same(await recorded(store, kind.record.key), [ mEth ], 'it writes the decisions in force');
+    }
+  });
+
+  /*
+   * A command that finds a read of its isolate recording the decisions it
+   * committed waits for that check rather than write them twice, and writes
+   * them itself where the check did not leave them in the record: KV refused
+   * the read's write, so an outage right after the command would otherwise
+   * answer with the decisions before it.
+   */
+  t.test(`a command records its ${adjective} decisions itself where the read it waited for could not`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const warnings: unknown[] = [];
+    const weEth = collateral('usdc', 'weETH');
+    const store = MemoryKv({});
+    let refuse = true;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let writing!: () => void;
+    const started = new Promise<void>(resolve => { writing = resolve; });
+    const kv = bindingOf(store, {
+      put: async (_parameters, write) => {
+        if (!refuse) {
+          await write();
+          return;
+        }
+        refuse = false;
+        writing();
+        await released;
+        throw new Error('KV refused the write');
+      },
+    });
+    const deps = depsOf(registry.db, kv, warnings);
+
+    await decide(kind, 'usdc', 'weETH', true);
+    const reading = markedDecisions(kind.record, deps);
+    await started;
+    const commanding = recordDecisions(kind.record, deps, true);
+    t.notOk(await settledWithin(commanding, 300), 'the command waits for the check of the read under way');
+    release();
+    await Promise.all([ reading, commanding ]);
+    t.same(warnings, [ `${label} record unwritable` ], 'whose write KV refused');
+    t.same(await recorded(store, kind.record.key), [ weEth ], 'and then writes the decisions itself');
+  });
+
+  /*
+   * What a command records once it has waited is what the database holds
+   * then: a command that committed while it waited may have recorded later
+   * decisions, which the ones it read before must not put back.
+   */
+  t.test(`a command that waited for a read records the ${adjective} decisions the database holds once it is done`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const warnings: unknown[] = [];
+    const weEth = collateral('usdc', 'weETH');
+    const mEth  = collateral('usdt', 'mETH');
+    const store = MemoryKv({});
+    let refuse = true;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let writing!: () => void;
+    const started = new Promise<void>(resolve => { writing = resolve; });
+    const kv = bindingOf(store, {
+      put: async (_parameters, write) => {
+        if (!refuse) {
+          await write();
+          return;
+        }
+        refuse = false;
+        writing();
+        await released;
+        throw new Error('KV refused the write');
+      },
+    });
+    const deps = depsOf(registry.db, kv, warnings);
+
+    await decide(kind, 'usdc', 'weETH', true);
+    const reading = markedDecisions(kind.record, deps);
+    await started;
+    const first = recordDecisions(kind.record, deps, true);
+    t.notOk(await settledWithin(first, 300), 'the first command waits for the check of the read under way');
+    await decide(kind, 'usdt', 'mETH', true);
+    await recordDecisions(kind.record, deps, true);
+    t.same(await recorded(store, kind.record.key), [ mEth, weEth ], 'a second command records both decisions meanwhile');
+    release();
+    await Promise.all([ reading, first ]);
+    t.same(warnings, [ `${label} record unwritable` ], 'KV refuses the read\'s write');
+    t.same(await recorded(store, kind.record.key), [ mEth, weEth ], 'and the first command records both too, not the one it read before');
+  });
+
+  /*
+   * Where the database stops answering while the command waits, it cannot
+   * read them again, and records the decisions it read right after it
+   * committed, which hold its own: the outage that follows answers with its
+   * decision.
+   */
+  t.test(`a command that waited for a read records the ${adjective} decisions it read before where the database stops answering`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const warnings: unknown[] = [];
+    const weEth = collateral('usdc', 'weETH');
+    const store = MemoryKv({});
+    let refuse = true;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let writing!: () => void;
+    const started = new Promise<void>(resolve => { writing = resolve; });
+    const kv = bindingOf(store, {
+      put: async (_parameters, write) => {
+        if (!refuse) {
+          await write();
+          return;
+        }
+        refuse = false;
+        writing();
+        await released;
+        throw new Error('KV refused the write');
+      },
+    });
+    let down = false;
+    const deps = depsOf(failingStatements(registry.db, NO_STATEMENT, { down: () => down }), kv, warnings);
+
+    await decide(kind, 'usdc', 'weETH', true);
+    const reading = markedDecisions(kind.record, deps);
+    await started;
+    const commanding = recordDecisions(kind.record, deps, true);
+    t.notOk(await settledWithin(commanding, 300), 'the command waits for the check of the read under way');
+    down = true;
+    release();
+    await Promise.all([ reading, commanding ]);
+    t.same(warnings, [ `${label} record unwritable`, `${label} decisions not read again: recording the ones read before` ],
+      'KV refuses the read\'s write, and the database the command\'s second read');
+    t.same(await recorded(store, kind.record.key), [ weEth ], 'and the command records the decisions it read before');
+    const outage = await markedDecisions(kind.record, deps);
+    t.same([ outage.recorded, outage.decisions.subjects ], [ true, [ weEth ] ], 'which the outage answers with');
+  });
+
+  /*
+   * Where the database does not answer the command's read right after it
+   * committed, the command has no decisions to record, and leaves the record
+   * as it was rather than write it without them: a later read records them.
+   */
+  t.test(`a command that cannot read the ${adjective} decisions it committed leaves the record as it was`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const warnings: unknown[] = [];
+    const mEth  = collateral('usdt', 'mETH');
+    const store = MemoryKv({});
+    await store.put(kind.record.key, JSON.stringify({ at: '2026-10-01T00:00:00.000Z', collaterals: [ mEth ] }));
+    const deps = depsOf(failingStatements(registry.db, NO_STATEMENT, { down: () => true }), store, warnings);
+
+    await decide(kind, 'usdc', 'weETH', true);
+    await recordDecisions(kind.record, deps, true);
+    t.same(warnings, [ `${label} record not written: the decisions could not be read` ], 'the database does not answer its read');
+    t.same(await recorded(store, kind.record.key), [ mEth ], 'and the record keeps the decisions it held');
+  });
+
   t.test(`a read takes the ${adjective} decisions from the database, and from the record while it cannot be reached`, async t => {
     const { registry, collateral, decide } = await fixture(t);
     const warnings: unknown[] = [];
@@ -453,10 +669,10 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     const unreachable = failingStatements(registry.db, statementsOf(kind.decisions));
     const fallback = await markedDecisions(kind.record, depsOf(unreachable, kv, warnings));
     t.same([ fallback.recorded, fallback.decisions.subjects ], [ true, [ mEth ] ],
-      'while the database does not give them, a read answers with the record, and says so');
+      'while the database does not give them, a read takes the record\'s, and says so');
     await markedDecisions(kind.record, depsOf(unreachable, kv, warnings));
-    t.same(warnings, [ `${label} decisions unreadable; answering with the ones last recorded` ],
-      'which the log says once a minute, not once a request');
+    t.same(warnings, [ `${label} decisions unreadable` ],
+      'and the log says they could not be read once a minute, not once a request');
 
     await t.rejects(markedDecisions(kind.record, depsOf(unreachable, MemoryKv({}))), unavailable,
       'with nothing recorded, there is nothing to answer with');

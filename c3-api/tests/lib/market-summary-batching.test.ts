@@ -599,7 +599,7 @@ t.test('every collateral answers its token\'s fields and its own value in its ma
   const wbtc = entryOf(every, WBTC);
   t.equal(wbtc.status, 'error', 'WBTC\'s market, whose base asset could not be priced');
   t.ok(collateralsOf(wbtc).every(collateral => collateral.collateral_value_status === 'fresh'), 'answers its collaterals, valued all the same');
-  t.strictSame([ collateralOf(wbtc, 'pumpBTC').collateral_value_usd, wbtc.collateral_value_block ], [ '86106.69', { number: 29_999_997, timestamp: 1_789_999_997 } ],
+  t.strictSame([ collateralOf(wbtc, 'pumpBTC').collateral_value_usd, wbtc.collateral_value_block ], [ '86106.69', { number: 29_999_997, timestamp: 1_789_999_964 } ],
     'pumpBTC: one at 1 BTC, at the USD price of BTC, a decimal string, which WBTC\'s market dates by the block it was read at, the one USDT\'s was');
 
   const mainnet = await (await marketHandlers.latestSummary({ ...everyMarket(), network: 'ethereum-mainnet' }, context())).json() as Summary[];
@@ -743,9 +743,10 @@ t.test('the values of a market\'s collaterals add up to its total in USD, exactl
 /*
  * A market dates the values of its collaterals once, by the block it was read
  * at, its own block of the minute, which markets of one chain need not share:
- * its number, and the timestamp its header gives, which the node gives a
- * second older for each block below the latest. A value is never carried over
- * from an earlier minute, so it is never stale. Where the node gives no
+ * its number, and the timestamp its header gives, which the node gives older
+ * by the network's average block time for each block below the latest. A
+ * value is never carried over from an earlier minute, so it is never stale.
+ * Where the node gives no
  * header of that block — a provider that does not have it yet answers null,
  * and a call can still fail — the summary answers all the same, every value
  * and status as read, and leaves out that market's block alone.
@@ -753,12 +754,12 @@ t.test('the values of a market\'s collaterals add up to its total in USD, exactl
 t.test('a market dates its values by its own block, and a header the node does not give leaves that out alone', async t => {
   const summary = await summaryFrom(t, nodeOf());
   t.strictSame(Object.fromEntries(summary.map(entry => [ `${entry.chain_id} ${entry.deployment_key}`, entry.collateral_value_block ])), {
-    '1 usdc':      { number: 29_999_996, timestamp: 1_789_999_996 },
+    '1 usdc':      { number: 29_999_996, timestamp: 1_789_999_952 },
     '1 weth':      { number: 30_000_000, timestamp: 1_790_000_000 },
-    '1 usdt':      { number: 29_999_997, timestamp: 1_789_999_997 },
-    '1 wbtc':      { number: 29_999_997, timestamp: 1_789_999_997 },
-    '8453 aero':   { number: 29_999_975, timestamp: 1_789_999_975 },
-    '534352 usdc': { number: 29_999_994, timestamp: 1_789_999_994 },
+    '1 usdt':      { number: 29_999_997, timestamp: 1_789_999_964 },
+    '1 wbtc':      { number: 29_999_997, timestamp: 1_789_999_964 },
+    '8453 aero':   { number: 29_999_975, timestamp: 1_789_999_950 },
+    '534352 usdc': { number: 29_999_994, timestamp: 1_789_999_988 },
   }, 'each market at its own block of the minute, with the timestamp of its own header');
 
   const logged = consoleLines(t, [ 'warn' ]);

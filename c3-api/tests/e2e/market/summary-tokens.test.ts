@@ -144,15 +144,16 @@ function fixedPumpBtc(expiresAt: string | null): RegistrySnapshotV1 {
  * deployment key: the latest block less what its creation block leaves over
  * of a minute's blocks on its chain, as the minutely index projects it — five
  * blocks on mainnet, and thirty on Base and on Scroll — with the timestamp the
- * node gives it, a second older for each block below the latest.
+ * node gives it, older by the network's average block time for each block
+ * below the latest.
  */
 const MARKET_BLOCK_REFS: Record<string, BlockRefV1> = {
-  '1 usdc':      { number: 23_499_996, timestamp: 1_791_204_926 },
+  '1 usdc':      { number: 23_499_996, timestamp: 1_791_204_882 },
   '1 weth':      { number: 23_500_000, timestamp: 1_791_204_930 },
-  '1 usdt':      { number: 23_499_997, timestamp: 1_791_204_927 },
-  '1 wbtc':      { number: 23_499_997, timestamp: 1_791_204_927 },
-  '8453 aero':   { number: 23_499_995, timestamp: 1_791_204_925 },
-  '534352 usdc': { number: 23_499_984, timestamp: 1_791_204_914 },
+  '1 usdt':      { number: 23_499_997, timestamp: 1_791_204_894 },
+  '1 wbtc':      { number: 23_499_997, timestamp: 1_791_204_894 },
+  '8453 aero':   { number: 23_499_995, timestamp: 1_791_204_920 },
+  '534352 usdc': { number: 23_499_984, timestamp: 1_791_204_898 },
 };
 const MARKET_BLOCKS = Object.fromEntries(Object.entries(MARKET_BLOCK_REFS).map(([ market, { number } ]) => [ market, number ]));
 
@@ -563,7 +564,7 @@ t.test('while D1 cannot be reached, the deprecated and the hidden decisions come
     before.map(entry => ({ ...entry, collaterals: entry.collaterals!.map(collateral => without(collateral, ...strategic)) })),
     'and everything else as when D1 answered');
   for (const kind of [ 'deprecated', 'hidden' ]) {
-    t.ok(logs.some(line => line === `warn: ${kind} collateral decisions unreadable; answering with the ones last recorded`),
+    t.ok(logs.some(line => line === `warn: ${kind} collateral decisions unreadable`),
       `the log says where the ${kind} decisions came from`);
   }
   t.ok(logs.some(line => line === 'error: the summary could not read the token policies'), 'and which decisions could not be read');

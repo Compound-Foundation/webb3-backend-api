@@ -3,20 +3,25 @@ import type { Test } from 'tap';
 import { Interface, defaultAbiCoder, type FunctionFragment } from '@ethersproject/abi';
 import { BigNumber } from '@ethersproject/bignumber';
 
+import * as Eth from '../../lib/eth-constants.js';
+
+import type * as KnownNetwork from '../../lib/well-known/networks/network.js';
 import type { RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
 
 /*
  * A node provider for the reads of Comet markets, answering from a registry
- * snapshot at one latest block. What a Comet is made of is answered as the
+ * snapshot at one latest block. A block below it is as many seconds older as
+ * its distance times the network's average block time (eth-constants.ts), so
+ * a search by timestamp finds the first block of a day where the average
+ * puts it; a block above it the node does not have yet, and answers null.
+ * What a Comet is made of is answered as the
  * snapshot describes it: its collaterals, by asset index; its base asset's
  * feed; its tokens' symbols. Of its values, a market holds one unit of every
  * collateral, its totals are accrued at the latest block, and every other
  * value is 1.0 at eight decimals, a price among them, and so is what an
  * account holds and is owed, in the token the snapshot says the market pays.
- * A block is answered by its number: the latest block as given, and one below
- * it as many seconds older as it is blocks below it. `script` changes what
- * one read answers — a value, a revert, an error of the node, or a failure of
- * the call — or what a block read does.
+ * `script` changes what one read answers — a value, a revert, an error of the
+ * node, or a failure of the call — or what a block read does.
  *
  * It is the one fake node of the Comet reads, so a read the computations
  * start to make is added here once. A read it does not know fails the test,
@@ -95,7 +100,7 @@ function fakeNode(snapshot: RegistrySnapshotV1, latest: Block, script: NodeScrip
     if (method === 'eth_getBlockByNumber') {
       const reference = params[0] === 'latest' ? 'latest' : Number.parseInt(params[0], 16);
       const scripted  = script.block?.(reference);
-      const block     = scripted !== undefined ? scripted : reference === 'latest' ? latest : blockAt(latest, reference);
+      const block     = scripted !== undefined ? scripted : blockAt(network, latest, reference === 'latest' ? latest.number : reference);
       return block === 'fail'
         ? { jsonrpc: '2.0', id, error: { code: -32000, message: 'header not found' } }
         : block === null
@@ -155,9 +160,13 @@ function fakeNode(snapshot: RegistrySnapshotV1, latest: Block, script: NodeScrip
   return { fetch, requests };
 }
 
-// the block of a number at or below the latest, as the node answers it: a second older for every block below the latest
-function blockAt(latest: Block, number: number): Block {
-  return { number, timestamp: latest.timestamp - (latest.number - number) };
+// the block of a number as the node answers it unless a test scripts it: none above the latest, and below it older by the network's average block time
+function blockAt(network: string, latest: Block, number: number): Block | null {
+  if (number > latest.number) {
+    return null;
+  }
+  const age = Math.floor((latest.number - number) * Eth.estimateSecondsTakenForBlock(network as KnownNetwork.Name, latest));
+  return { number, timestamp: latest.timestamp - age };
 }
 
 // puts `node` in place of the global fetch for the length of a test
@@ -174,4 +183,4 @@ const asked       = (node: FakeNode) => new Set<string>(node.requests.flatMap(re
   .map(call => call.params[0].to.toLowerCase())));
 
 export type { Block, Call, FakeNode, NodeError, NodeScript, Read };
-export { COMET, asked, blockAt, fakeNode, headerReads, serve };
+export { COMET, asked, fakeNode, headerReads, serve };

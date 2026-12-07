@@ -16,6 +16,7 @@ import { jsonResponse } from '../http/json.js';
 import type { Log } from '../log.js';
 
 import type { CachedSnapshot, PinnedVersion } from './cache.js';
+import { RegistryUnavailable } from './cache.js';
 import type { CollateralOfComet } from './collateral-decision-repository.js';
 import type { CollateralMarks } from './collateral-decisions.js';
 import { markedMarket, markedNetwork, markedRepresentation } from './collateral-decisions.js';
@@ -27,12 +28,11 @@ import type { VersionRef } from './version-headers.js';
 import {
   activateVersion,
   approveVersion,
-  readActivationHistory,
   readActiveVersionId,
-  readApprovals,
   readMarket,
   readUnreviewed,
   readVersion,
+  readVersionDecisions,
   readVersions,
 } from './repository.js';
 import { readNetworkOverlay } from './overlay-store.js';
@@ -45,7 +45,7 @@ import type { RegistryEvent } from './notifications.js';
 import { overlayDigest, overlayOfMarket, parseMarketOverlay } from './overlay.js';
 import { requireVersion, validateStoredVersion } from './admin.js';
 import { syncRunSummary } from './status.js';
-import { cancelRun, readRun, readRunItems } from './sync.js';
+import { cancelRun, readRunWithItems } from './sync.js';
 
 /*
  * The registry HTTP handlers. They resolve a version, shape the response, and
@@ -96,15 +96,15 @@ type RegistryContext = {
    * the collaterals of the active version with (collateral-decisions.ts):
    * read from D1, or during an outage from the record the Worker keeps of
    * each kind (decision-records.ts). `record` keeps a kind's record after a
-   * command that may have changed it, and never fails the command.
+   * command, by whether it `changed` a decision, and never fails the command.
    */
   marks:  () => Promise<{ marks: CollateralMarks, recorded: boolean }>,
-  record: <Subject>(kind: RecordedKind<Subject>) => Promise<void>,
+  record: <Subject>(kind: RecordedKind<Subject>, changed: boolean) => Promise<void>,
   /*
    * Announces a change that went live, or an approval of one
-   * (notifications.ts), once the command that made it has committed. It
-   * returns at once: the message is read and sent by a task the answer never
-   * waits for, and nothing it meets fails the command.
+   * (notifications.ts), once its command has written it. It returns at once:
+   * the message is read and sent by a task the answer never waits for, and
+   * nothing it meets fails the command.
    */
   notify: (event: RegistryEvent) => void,
 };
@@ -170,10 +170,11 @@ async function snapshotResponse(
 ): Promise<Response> {
   const etag    = etagOf(ref, representation);
   /*
-   * A stale answer is the version that was active when D1 last answered, or
-   * one marked with decisions last recorded, and it must not be stored
-   * anywhere: not in a browser, not in a CDN, not under a conditional request.
-   * It names its own age, so a client that cares can refuse it.
+   * A stale answer is the version that was active when D1 last answered,
+   * marked, where it marks collaterals, with the decisions last recorded, and
+   * it must not be stored anywhere: not in a browser, not in a CDN, not under
+   * a conditional request. It names its own age, so a client that cares can
+   * refuse it.
    */
   const stale   = staleFor !== undefined && staleFor !== null;
   const headers = {
@@ -232,13 +233,16 @@ async function activeSnapshot(context: RegistryContext): Promise<CachedSnapshot>
  * a market it does not serve — is refused as it always has been. Only a
  * request the version answers fails for want of the decisions.
  *
- * Decisions that came from a record rather than from D1 are not confirmed
- * either, so the answer says so as one from an older version does: as that
- * version's age, or as 0 seconds old when the version itself was read now.
+ * Decisions that came from a record rather than from D1 stand in for an
+ * outage only: beside the version D1 last named, whose age the answer gives,
+ * so for no longer than the fallback window after D1 last named it. Beside a
+ * version D1 named now the record would stand in for as long as D1 gave the
+ * version and not the decisions, so the request fails as one does past the
+ * window.
  */
 async function activeWithDecisions(context: RegistryContext): Promise<{
   snapshot: RegistrySnapshotV1,
-  // the decisions, and how stale an answer marked with them is; it throws what reading them failed with
+  // the decisions, and how stale an answer marked with them is; it throws what reading them failed with, or that a record stood beside a version D1 named now
   marking:  () => { marks: CollateralMarks, staleFor: number | null },
 }> {
   const [ active, decisions ] = await Promise.allSettled([ activeSnapshot(context), context.marks() ]);
@@ -253,7 +257,10 @@ async function activeWithDecisions(context: RegistryContext): Promise<{
         throw decisions.reason;
       }
       const { marks, recorded } = decisions.value;
-      return { marks, staleFor: staleFor ?? (recorded ? 0 : null) };
+      if (recorded && staleFor === null) {
+        throw new RegistryUnavailable(`the database named the version but did not give the collateral decisions`);
+      }
+      return { marks, staleFor };
     },
   };
 }
@@ -471,11 +478,14 @@ async function getVersions(context: RegistryContext, query: URLSearchParams): Pr
 
 async function getVersionDetail(context: RegistryContext, versionId: string): Promise<Response> {
   const version = await requireVersion(context.db, versionId);
-  // reads that do not depend on each other, so one round trip of waiting rather than four
-  const [ validation, activations, approvals, unreviewed ] = await Promise.all([
+  /*
+   * reads that do not depend on each other, waited for together rather than
+   * in turn; the moves and the approvals, which name each other, come from
+   * one batch, so an approval's activation is among the moves
+   */
+  const [ validation, { activations, approvals }, unreviewed ] = await Promise.all([
     readValidationSummary(context.db, versionId),
-    readActivationHistory(context.db, versionId),
-    readApprovals(context.db, versionId),
+    readVersionDecisions(context.db, versionId),
     readUnreviewed(context.db, versionId),
   ]);
   return jsonResponse({
@@ -505,16 +515,14 @@ async function getVersionDetail(context: RegistryContext, versionId: string): Pr
 }
 
 /*
- * One import run and its per-root checkpoints. The lease owner is a secret
- * that fences concurrent invocations, so it is never part of the answer; the
- * expiry is, because that is what tells an operator when the run becomes
- * resumable.
+ * One import run and its per-root checkpoints, read together, so its counts
+ * and its roots come from one moment (readRunWithItems). The lease owner is a
+ * secret that fences concurrent invocations, so it is never part of the
+ * answer; the expiry is, because that is what tells an operator when the run
+ * becomes resumable.
  */
 async function getSyncRun(context: RegistryContext, syncRunId: string): Promise<Response> {
-  const [ run, items ] = await Promise.all([
-    readRun(context.db, syncRunId),
-    readRunItems(context.db, syncRunId),
-  ]);
+  const { run, items } = await readRunWithItems(context.db, syncRunId);
   if (run === null) {
     throw new ApiError('NOT_FOUND', `no sync run with that id`);
   }
@@ -603,8 +611,10 @@ async function getChanges(context: RegistryContext, versionId: string): Promise<
 
   return jsonResponse({
     versionId,
-    status:       version.status,
-    comparedWith: activeId,
+    status:           version.status,
+    // the snapshot these changes are of, which an approval of them names; null until the version is validated
+    snapshotChecksum: version.snapshot_checksum,
+    comparedWith:     activeId,
     ...await readChanges(context.db, versionId, activeId),
   });
 }
@@ -694,13 +704,14 @@ async function postActivation(
   await requireVersion(context.db, versionId);
   const result = await activateVersion(context.db, { versionId, action, actor: context.actor, reason, ...expectation });
   /*
-   * A move that changed what is served is announced, and one that changed
-   * nothing is not. It is handed over before the warm-up, which can take a
-   * while: a client that hangs up meanwhile ends the request, and must not
-   * take the announcement of a move already made with it.
+   * A move that changed what is served is announced once its write has
+   * answered; one that changed nothing, or was refused, is not, and neither is
+   * one whose write failed — even one the database made but whose answer it
+   * lost, which the version's detail lists. It is handed over before the
+   * warm-up, so a client that hangs up meanwhile does not take it along.
    */
   if (result.changed && result.activationId !== null) {
-    context.notify({ activationId: result.activationId });
+    context.notify({ activationId: result.activationId, versionId });
   }
   /*
    * A rollback names a version that was validated long ago, and whose bytes
@@ -716,22 +727,25 @@ async function postActivation(
 
 /*
  * Approves a validated version for an activation by somebody else, against
- * the version its giver read the changes against, which must still be on
- * (approveVersion). Every request records an approval of its own, and each
- * one is announced at once, as a move is: the channel hears that a change is
- * on its way while it can still be stopped.
+ * the version its giver read the changes against, which must still be on,
+ * and of the snapshot those changes were of (approveVersion). Every request
+ * records an approval of its own, and each one is announced once it is
+ * given, as a move is: the channel most often hears that a change is on its
+ * way before it goes live, though nothing holds the activation back until it
+ * has (notifications.ts).
  */
 async function postApproval(
   context: AdminContext,
   versionId: string,
   reason: string,
   ttlSeconds: number,
-  expectedActiveVersionId: string | null,
+  expected: { expectedActiveVersionId: string | null, expectedSnapshotChecksum: string },
 ): Promise<Response> {
   // a version that does not exist is not a state conflict, and answers as every other route does
   await requireVersion(context.db, versionId);
-  const approval = await approveVersion(context.db, { versionId, actor: context.actor, reason, ttlSeconds, expectedActiveVersionId });
-  context.notify({ approvalId: approval.id });
+  const approval = await approveVersion(context.db, { versionId, actor: context.actor, reason, ttlSeconds, ...expected });
+  // announced once its write has answered, as a move is (postActivation)
+  context.notify({ approvalId: approval.id, versionId });
   return jsonResponse({ approval });
 }
 
