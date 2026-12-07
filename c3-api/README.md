@@ -55,18 +55,10 @@ market contract for `{contract}` and a network (e.g. mainnet) for
 `{network}`.
 
 The registry's public reads answer `503 REGISTRY_NOT_ACTIVE` until a registry
-version is active. Bring one up as an operator brings up an environment: put
-the hashes of two admin tokens of your own into `.dev.vars`, as entries of
-`COMET_REGISTRY_ADMIN_TOKENS` with the role `admin` under two names — one
-approves the version and the other switches it on — before starting the
-worker ([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and follow
-[Bringing an environment up for the first time](./REGISTRY_RUNBOOK.md#bringing-an-environment-up-for-the-first-time)
-from the root of the checkout, with your first token in `TOKEN`, and your
-second in it for step 5, the scripts its requests check the routing with
-built,
-`(cd c3-api && npx tsc -p tsconfig.scripts.json)`, and
-`export API=http://localhost:8787 NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`:
-`NO_PROXY` and `no_proxy` keep the token off any proxy set for plain http.
+version is active. Follow [The preflight](./REGISTRY_RUNBOOK.md#the-preflight)
+to bring one up locally. Wrangler simulates Cloudflare Access, so local
+requests need no authentication header. Approve and activate with the two
+local identities.
 
 See [API.md](./API.md) for documentation of routes with examples.
 
@@ -109,8 +101,8 @@ and an hourly Cron trigger for its resumable sync.
 run on your own machine, before its token is checked, 60 a minute for each
 client address (`CF-Connecting-IP`; an IPv6 client by its /64), so wrong
 tokens and unknown paths are paid for too; `REGISTRY_ADMIN_RATE_LIMITER`
-counts every authenticated one on a route its token's role reaches, reads as
-well as commands, 30 a minute for each admin token and route family. Every
+counts every authenticated one on a route its identity's role reaches, reads as
+well as commands, 30 a minute for each identity and route family. Every
 environment gives each its own namespace id. Both are Workers Rate Limiting
 bindings, and count approximately: each Cloudflare location counts on its
 own, and, in the words of Cloudflare's
@@ -118,9 +110,7 @@ own, and, in the words of Cloudflare's
 page (last updated Nov 12, 2026), "Counts are eventually consistent: each
 check uses a local count, and updates reach other running instances in the
 background." A fast burst therefore gets past a budget before the refusals
-start ([API.md](./API.md#registry-v1)). A strict count would take a Durable
-Object in front of every administrative request, which tokens of 32 random
-bytes do not need. One invocation imports
+start ([API.md](./API.md#registry-v1)). One invocation imports
 `COMET_SYNC_MARKETS_PER_INVOCATION` markets and leaves the rest to the next
 one, resuming from the checkpoints in `APP_DB`; upstream is checked for a new
 commit once per `COMET_UPSTREAM_CHECK_INTERVAL_S`. The chain is read again for
@@ -169,9 +159,9 @@ The secrets, and every other value an environment sets outside
 `wrangler.toml`, from `c3-api`, with the account check of
 [Before you start](./REGISTRY_RUNBOOK.md#before-you-start) first:
 `npx tsc -p tsconfig.scripts.json && ENVIRONMENT=<environment> node dist/scripts/environment-address.js > /dev/null && npx wrangler kv key list --binding kv_mainnet --env <environment> --remote --prefix account-check > /dev/null && npx wrangler secret put <NAME> --env <environment>`.
-The admin token list, `COMET_REGISTRY_ADMIN_TOKENS`, goes in
-only as step 4 of [The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)
-puts it, after its check. Every deployed environment sets
+The registry's Access configuration and role list live in `wrangler.toml`.
+See [Cloudflare Access](./REGISTRY_RUNBOOK.md#cloudflare-access).
+Every deployed environment sets
 `COMET_GITHUB_TOKEN`: without a
 token GitHub allows 60 API requests an hour per address, and a Worker shares
 its address with every other Worker that leaves Cloudflare through it.
@@ -292,16 +282,11 @@ has not created yet, is a `500`, never masked by the cache.
 
 An operator changes what the registry serves by importing, reviewing,
 validating, approving and activating a version; see the admin routes in
-[./API.md](./API.md). Each administrative token has a name and a role, and
-an environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
-([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)); without that
-list, the admin API refuses every request. It takes requests over `https`
-only, and refuses one sent over plain `http` before reading its token —
-anywhere but at `localhost`, `127.0.0.1` and `[::1]`, where a worker run on
-your own machine is reached over `http`. Every change a token makes is
-recorded under its name, but for a validation, which decides nothing and
-records only its checks; its role — `monitor`, `reader`, `operator` or
-`admin` — bounds the routes it may call. The step-by-step procedure, with
+[API.md](./API.md). Cloudflare Access authenticates each person by email
+and each service token by client ID. The environment's `COMET_REGISTRY_ADMINS`
+list assigns that identity a role. The worker requires HTTPS outside
+loopback and records the identity on approvals, activations, rollbacks,
+overlay events and syncs. The step-by-step procedure, with
 what to expect at each step and what to do when something else happens, is
 [./REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md).
 
@@ -361,17 +346,17 @@ behind a check of the routing, each in the same command:
 ```sh
 # 1. import the whole source in one request. The run ends "heldForReview";
 #    note the registryVersionId it answers
-curl --disable -X POST .../registry/v1/admin/sync -H "Authorization: Bearer $TOKEN" \
+curl --disable -X POST .../registry/v1/admin/sync -H "cf-access-token: $(cloudflared access token -app="$API")" \
   -H 'Content-Type: application/json' -d '{}'
 
 # 2. check that the candidate holds every market of the seed, under the Comet
 #    production.comets.json names for it
-curl --disable .../registry/v1/admin/versions/$VERSION/changes -H "Authorization: Bearer $TOKEN" \
+curl --disable .../registry/v1/admin/versions/$VERSION/changes -H "cf-access-token: $(cloudflared access token -app="$API")" \
   | jq -r '.markets.added[] | "\(.scope) \(.market.contracts.comet)"'
 
 # 3. send the seed: every decision, one transaction
 curl --disable -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" -H 'Content-Type: application/json' \
   --data-binary @registry/seed/production.json
 
 # 4. validate; one admin reads the changes and approves them, by the
@@ -380,7 +365,7 @@ curl --disable -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
 curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
 curl --disable .../registry/v1/admin/versions/$VERSION/changes ...
 curl --disable -X POST .../registry/v1/admin/versions/$VERSION/approve ... \
-  -H "Authorization: Bearer $APPROVER_TOKEN" \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" \
   -d '{"reason": "read its changes", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}'
 curl --disable -X POST .../registry/v1/admin/versions/$VERSION/activate ... \
   -d '{"reason": "first registry version", "expectedActiveVersionId": null}'

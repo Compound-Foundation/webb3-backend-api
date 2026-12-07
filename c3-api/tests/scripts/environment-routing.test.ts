@@ -252,7 +252,7 @@ t.test('anything else is refused, and nothing is printed', async t => {
     [ 'no environment',                         cloudflare(), OAUTH, null,
       /^ENVIRONMENT is not set/ ],
     [ 'a clock two hours ahead of Cloudflare\'s', cloudflare({ skew: -2 * 3_600_000 }), OAUTH, 'production',
-      /^this machine's clock is 120 minutes ahead of Cloudflare's: set it right, since step 4 counts a rotation's 30 days by it/ ],
+      /^this machine's clock is 120 minutes ahead of Cloudflare's: set it right, since cloudflared tells by it whether an Access login has expired/ ],
     [ 'a clock two hours behind',               cloudflare({ skew: 2 * 3_600_000 }), OAUTH, 'production',
       /^this machine's clock is 120 minutes behind Cloudflare's/ ],
   ];

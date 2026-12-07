@@ -556,15 +556,14 @@ errors, which are JSON in one envelope:
 
 `code` is what a client branches on, `message` is for a person, and
 `requestId` names the request in the worker's log: quote it when you report
-one. Every `5xx`, `401` and `403` answer is logged under it, and so is the
+one. Every `5xx` and `403` answer is logged under it, and so is the
 outcome of every import an administrative sync runs; any other answer says
 all there is to say about it, and is not logged. `details`, when present,
 says more about the failure. A `500` is answered with the code `INTERNAL` and
 the message `the request could not be completed`, never with what failed,
 such as a database error: that is in the log, under the `requestId`.
 
-`error.code` is the kind of answer: `BAD_REQUEST` (400), `UNAUTHORIZED`
-(401), `FORBIDDEN` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405),
+`error.code` is the kind of answer: `BAD_REQUEST` (400), `FORBIDDEN` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405),
 `CONFLICT` (409), `PAYLOAD_TOO_LARGE` (413), `UNPROCESSABLE` (422),
 `RATE_LIMITED` (429), `REGISTRY_NOT_ACTIVE` (503), `UPSTREAM_UNAVAILABLE` (503)
 and `INTERNAL` (500). A failure the registry names more precisely — an
@@ -619,16 +618,24 @@ A `{chain_id}` is written in decimal without a leading zero — `1`, never
 `PUT …/overlays`, and is at most 9007199254740991; anything else is `400`,
 so that one resource has one URL.
 
-Administrative routes require `Authorization: Bearer <token>` — a `401` names
-the scheme in `WWW-Authenticate` — and answer no CORS headers at all. The
-scheme is read in any case, and one space or more may follow it; a header
-with anything after the token is answered as one without a token. The
-examples below show each request alone: send a token to a deployed
-environment as [REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#before-you-start)
-does, behind its check of how Cloudflare routes the address, in the same
-command.
+Cloudflare Access protects `/registry/v1/admin`. These routes send no CORS
+headers. On a deployed worker, `ctx.access` must name the application's
+`ACCESS_AUD`. The worker verifies the `Cf-Access-Jwt-Assertion` JWT using
+RS256 and the keys at `https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`.
+It checks the team issuer, application audience, expiry and any not-before
+time, allowing 30 seconds of clock difference.
 
-They take requests over `https` only. A request under `/registry/v1/admin`
+People sign in once a day with `cloudflared access login "$API/registry/v1/admin/status"`
+and send `-H "cf-access-token: $(cloudflared access token -app="$API")"` with curl.
+The monitor sends its Access service token in `CF-Access-Client-Id` and
+`CF-Access-Client-Secret`. The application needs a Service Auth policy for
+that token. Check the environment's routing immediately before sending a
+request. See [Cloudflare Access](./REGISTRY_RUNBOOK.md#cloudflare-access).
+
+Locally, omit the Access header. With `ENVIRONMENT = "local"`, Wrangler's
+`[access.dev]` context supplies the identity when the JWT is absent.
+
+Administrative routes take requests over `https` only. A request under `/registry/v1/admin`
 that comes over plain `http` — a preflight, or a path no route takes, among
 them — is refused with `403 FORBIDDEN`, `details.code` `HTTPS_REQUIRED` and
 the message `the administrative API takes requests over https only`, before
@@ -639,12 +646,22 @@ On a custom domain, such a request reaches the worker only while the
 domain's Cloudflare zone does not redirect `http` to `https` itself: the
 zone's Always Use HTTPS setting, or a redirect rule, answers before any
 worker runs ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#before-you-start)
-says how to check). Either way, a token sent over `http` has crossed the
-network in clear text: its entry is dropped from the list at once, as one
-that may have leaked, not rotated out, and its holder is given a new one
-([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#the-admin-tokens)).
+says how to check). Revoke a credential exposed over plain HTTP.
 A worker run on one's own machine takes `http` at `localhost`, `127.0.0.1`
 and `[::1]`.
+
+On every admin path, the worker checks the browser headers immediately after
+the HTTPS check, before the CORS preflight, either rate limiter or authentication.
+If present, `Sec-Fetch-Site` must be `same-origin` or `none`. If present,
+`Origin` must match the API's origin (scheme, host and port).
+If either check fails, the worker returns `403 FORBIDDEN` with
+`details.code: CROSS_SITE_REQUEST`.
+
+A browser can send its Access login cookie with a request another page starts.
+Access uses that cookie to issue the assertion. The header checks prevent another site
+from making changes as the signed-in admin. Locally, they prevent another page
+from acting as the developer's `[access.dev]` identity. Requests from curl,
+cloudflared, the monitor and scripts pass this check when they send neither header.
 
 What they answer is kept by no cache: every answer under
 `/registry/v1/admin`, whatever it says, a refusal and a preflight included,
@@ -652,14 +669,23 @@ carries `Cache-Control: no-store` and `Pragma: no-cache`, so neither a
 browser nor anything between it and the worker keeps a copy of the
 registry's state or of who changed it.
 
-Each token has a name and a role. The name is who holds the token, and every
-change the token makes is recorded under it: the `actor` of an approval, an
-activation, a rollback or an overlay event, the `requestedBy` of an import it
-asks for and the `createdBy` of that import's version, and the name in a
+Each environment assigns roles in the `COMET_REGISTRY_ADMINS` array in
+`wrangler.toml`. Each entry has an `id` and a `role`. Review changes as code.
+The listed emails are public.
+
+A non-empty `email` claim names a person. Without one, the worker accepts `common_name`
+only if it has the exact service token client ID form (32 lowercase hex digits
+followed by `.access`). An ordinary client-certificate common name does not
+qualify. The worker rejects an email with the form of a client ID.
+It lowercases only ASCII letters A–Z and requires
+`^[a-z0-9][a-z0-9._@-]{0,63}$`.
+
+This identity is the `actor` of an approval, an
+activation, a rollback or an overlay event. It is also the `requestedBy`
+of an administrative sync, the `createdBy` of that import's version, and the name in a
 cancelled run's `cancelled by <name>: <reason>`. A validation, which decides
 nothing, is the one command that records no name: it records the checks it
-ran. The role is what the token may call, and each role may call everything
-the one before it may:
+ran. Each role includes the permissions of the preceding roles:
 
 | Role | May call |
 |---|---|
@@ -673,66 +699,41 @@ not held for review validates its draft by itself once it completes, whoever
 asked for it. What is served is decided by `POST …/activate` and
 `POST …/rollback` alone.
 
+List a service token client ID only as `monitor` or `reader`. Any other role
+makes the list malformed (`ACCESS_MISCONFIGURED`). A service token is a shared
+secret and cannot approve or activate a version.
+
 A version is switched on by two people. An admin approves it
 (`POST …/approve`), and an admin of another name activates it
-(`POST …/activate`): names, not tokens, are people, so two tokens of one
-holder — a token and the one rotated in for it — never approve each other's
-activation. There is no role of its own for approving: any admin may approve
-what another switches on. A rollback (`POST …/rollback`) needs nobody's
+(`POST …/activate`). Approval and activation require two distinct identities.
+Any admin may approve what another switches on. A rollback (`POST …/rollback`) needs nobody's
 approval, so that undoing a bad version takes one person, but it goes back
 one step only: to the version the one on replaced when it was last
 activated, if that is older. Going further back is another rollback, and
 going anywhere else is an activation. Every approval, and every move that
 changes what is served, is announced (below).
 
-An environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
-([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and takes
-no other token.
+The worker returns `403 FORBIDDEN` for the refusals below.
 
-- A token the environment does not list is refused with `401`, the message
-  `the bearer token is not valid` and `Bearer error="invalid_token"`; so is a
-  token past its expiry, with the message `the bearer token has expired`.
-- A token whose role does not reach the route is refused with
-  `403 FORBIDDEN` and `WWW-Authenticate: Bearer error="insufficient_scope"`.
-  The message names the token, its role and the role the route needs, which
-  `details` carries as `role` and `requiredRole`. A method the path does not
-  take is still `405`, whatever the role.
-- An environment that lists no token — no list, a blank one, or `[]` — or
-  whose list the worker cannot read, such as one with an entry that names a
-  field twice, or two tokens of one name that both last more than 31 days by
-  the worker's clock, which a rotation would leave taken for good, answers
-  `403 FORBIDDEN` to every administrative request that reaches its token
-  check, whatever it carries, and asks for no token: a malformed list refuses
-  every token, those of its well-formed entries too. Step 4 of the runbook's
-  "The admin tokens" holds a rotation to 30 days before it puts a list, a day
-  short of it, for the clocks.
-  The address limit below comes first, so a request past it is `429` all the
-  same, and a path no route takes is `404`. The message says which: the API
-  is not configured, or
-  `COMET_REGISTRY_ADMIN_TOKENS is malformed`, for which the worker's log line
-  `registry route refused`, under the answer's `requestId`, names the entry
-  and what is wrong with it.
+| Refusal | Meaning |
+|---|---|
+| `details.code: CROSS_SITE_REQUEST` | A browser header identifies another origin or gives a disallowed `Sec-Fetch-Site` value. |
+| `details.code: ACCESS_NOT_CONFIGURED` | The team domain or audience tag is missing, or the role list is empty. |
+| `details.code: ACCESS_MISCONFIGURED` | A setting is malformed. The message names the setting and the log gives the reason. |
+| `details.code: ACCESS_REQUIRED` | Access context missing or for another audience, or no assertion on a deployed request. |
+| `details.code: ACCESS_TOKEN_INVALID` | The assertion failed verification. Only the log gives the reason. |
+| `details.code: NOT_AN_ADMIN` | The identity is unlisted or fails the actor name check. |
+| `details.role` and `details.requiredRole` | The identity's role cannot call this route. |
 
-Every administrative request that comes over `https`, or over `http` to a
-worker run on one's own machine, is rate limited twice, reads as well as
-commands:
+If the worker cannot read the team's signing
+keys it returns `503 UPSTREAM_UNAVAILABLE`.
 
-- First, before its token is checked or its path is matched, by the address
-  it comes from: 60 a minute for each address — for each /64 of an IPv6
-  one, since a client can send from any address of its /64. Guessing a token,
-  or a path, costs as much as a request with the right one, and once an
-  address has spent its budget the right token is refused from it as well.
-- Then, once its token is checked and its role reaches the route, by its
-  token: 30 a minute for each token and each family of routes. Every read
-  shares one budget, and each kind of command has one of its own. The
-  budgets are the token's: a monitor polling the status with a token of its
-  own spends nothing of an operator's, and callers who share a token share
-  its budgets.
-
-Past either budget the answer is `429` `RATE_LIMITED`, saying in
-`Retry-After` how many seconds to wait, and in its message which budget ran
-out: `too many administrative requests from this address`, or
-`too many <family> requests with this token`.
+The worker checks the address limit before matching the path or checking
+the identity. Each client address has 60 requests per minute. IPv6 addresses
+in the same /64 share a budget. Once the worker admits the identity and its
+role, it counts 30 requests per minute per identity and route family. All
+reads share one family. Either limit returns `429 RATE_LIMITED` with
+`Retry-After` in seconds.
 
 Both budgets are counted by Cloudflare's rate limiter, and its counts are
 approximate. Each Cloudflare location counts on its own, and within one,
@@ -747,11 +748,8 @@ sent faster than the counts are brought up to date gets more through before
 the first `429` — about twice the address's budget, in a test of 120
 requests from one address in about five seconds — and until the counts settle
 only some of the requests after it are refused: the next one may still be
-answered on its merits, such as a `401` for a wrong token. Wait out the
-`Retry-After` of the first `429`, whatever is answered after it. This brings
-no token within reach of guessing: a token made as
-[the runbook](./REGISTRY_RUNBOOK.md#the-admin-tokens) says is 32 random
-bytes, and twice the guesses come no nearer to one.
+answered on its merits, such as a `403` for an invalid assertion. Wait out
+the `Retry-After` of the first `429`.
 
 A command's body is at most 64 KiB — 512 KiB for `PUT …/overlays` — and a
 larger one is refused with `413`. A `reason`, wherever a command takes one, is
@@ -775,19 +773,19 @@ move or the approval has committed, the worker posts:
 
 ```json
 {
-  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
+  "text": "[production] alice@example.com activated registry version c0d77dad-… (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob@example.com. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
   "unfurl_links": false,
   "unfurl_media": false,
   "registryEvent": {
     "kind": "activate",
     "environment": "production",
     "at": "2026-11-04T12:00:00.000Z",
-    "actor": "alice",
+    "actor": "alice@example.com",
     "reason": "switch on the new commit",
     "version": { "id": "c0d77dad-…", "sourceRepository": "compound-foundation/comet", "sourceCommitSha": "a34d9b57…", "checksum": "1bd74ebe…" },
     "previousVersion": { "id": "d9698ddd-…", "sourceRepository": "compound-foundation/comet", "sourceCommitSha": "5d2e1f04…", "checksum": "748b4d56…" },
     "activationId": "3e96812b-…",
-    "approval": { "id": "5b1f0c2e-…", "actor": "bob", "createdAt": "2026-11-04T11:00:00.000Z", "expiresAt": "2026-11-05T11:00:00.000Z" },
+    "approval": { "id": "5b1f0c2e-…", "actor": "bob@example.com", "createdAt": "2026-11-04T11:00:00.000Z", "expiresAt": "2026-11-05T11:00:00.000Z" },
     "changes": {
       "networks": { "added": [ 8453 ], "removed": [], "changed": [] },
       "markets": { "added": [ "8453/usdc" ], "removed": [], "changed": [ "1/usdc", "1/weth" ], "unserved": [] }
@@ -801,7 +799,7 @@ move or the approval has committed, the worker posts:
   networks that added, removed or changed, and last, why. A rollback reads
   `… rolled the registry back to version <id> (commit …) at <at> from
   <id>. …`, a move made while nothing was on says `with no version on
-  before`, and an approval reads `… bob approved registry version <id>
+  before`, and an approval reads `… bob@example.com approved registry version <id>
   (commit …) at <at> until <expiresAt>, against <id>. …` — or `with no
   version on` — with what switching the version on would change.
   `What changed could not be read.` stands in for the counts when they
@@ -815,7 +813,7 @@ move or the approval has committed, the worker posts:
 - `registryEvent` is for a receiver that acts on the message, with every
   value as it is recorded, unescaped: `kind` (`activate`, `rollback` or
   `approve`), `environment`, `at` (when the move was made, or the approval
-  given), `actor` (the token's name), `reason`, the version switched on or
+  given), `actor` (the Access identity), `reason`, the version switched on or
   approved (`version`) and the one it replaced, or that was on when the
   approval was given (`previousVersion`, `null` when nothing was on), each as
   `id`, `sourceRepository`, `sourceCommitSha` and `checksum`, `activationId`
@@ -1125,7 +1123,7 @@ can check that it is empty without knowing the registry's rules:
 | `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next |
 
 ```sh
-$ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
+$ curl --disable -s "$API/registry/v1/admin/status" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq
 ```
 ```json
 {
@@ -1136,8 +1134,8 @@ $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $T
     "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
     "checksum": "1bd74ebe00d845e0fa5e648b22a2c39e60d9a62bf6c58190320fa01cd9a26a4a",
     "activatedAt": "2026-09-21T18:44:02.881Z",
-    "activatedBy": "alice",
-    "approvedBy": "bob",
+    "activatedBy": "alice@example.com",
+    "approvedBy": "bob@example.com",
     "ageSeconds": 138518
   },
   "cache": { "snapshotCached": true, "pointerAgeSeconds": 412, "readable": true },
@@ -1189,7 +1187,7 @@ A drift, as `chainCheck.drifts` names it:
 
 One import run and its per-root checkpoints, including why a root failed and
 when the run becomes resumable. `requestedBy` is who started the run — the
-name of the token an administrative sync was sent with, and
+Access identity that requested an administrative sync, and
 `registry-cron:<environment>` for the hourly job — and `reason` the reason
 its request gave, if any.
 `triggerKind` is `manual` for a run a request started with
@@ -1260,7 +1258,7 @@ what became of it. The markets of one version are read by its id.
 
 `createdBy` is who asked for the import that created the version, as its run
 records them in `requestedBy`: for a version an administrative sync created,
-the name of the token the sync was sent with, whatever its request asked for,
+the Access identity that requested the sync, whatever its request asked for,
 and `registry-cron:<environment>` for one the hourly job created.
 Why a sync was asked for is kept with its run:
 `GET /registry/v1/admin/sync-runs/{sync_run_id}` answers `requestedBy` and
@@ -1280,7 +1278,7 @@ closed this way: reviews do not carry across commits, so such a draft stays
 open until it is validated.
 
 ```sh
-$ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Authorization: Bearer $TOKEN" | jq
+$ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq
 ```
 ```json
 {
@@ -1297,7 +1295,7 @@ $ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Autho
       "snapshotChecksum": null,
       "createdAt": "2026-09-23T08:12:44.019Z",
       "validatedAt": null,
-      "createdBy": "olga"
+      "createdBy": "olga@example.com"
     }
   ]
 }
@@ -1335,7 +1333,7 @@ does), and whether an activation by another admin could use it now
       "action": "activate",
       "previousVersionId": "d9698ddd-…",
       "targetVersionId": "c0d77dad-…",
-      "actor": "alice",
+      "actor": "alice@example.com",
       "reason": "switch on the new commit",
       "createdAt": "2026-10-19T08:12:44.019Z",
       "approvalId": "5b1f0c2e-…"
@@ -1347,7 +1345,7 @@ does), and whether an activation by another admin could use it now
       "versionId": "c0d77dad-…",
       "snapshotChecksum": "1bd74ebe…",
       "activeVersionId": "d9698ddd-…",
-      "actor": "bob",
+      "actor": "bob@example.com",
       "reason": "read the changes: one market added",
       "createdAt": "2026-10-19T07:58:10.402Z",
       "expiresAt": "2026-10-20T07:58:10.402Z",
@@ -1416,7 +1414,7 @@ written:
     "versionId": "c0d77dad-…",
     "snapshotChecksum": "1bd74ebe…",
     "activeVersionId": "d9698ddd-…",
-    "actor": "bob",
+    "actor": "bob@example.com",
     "reason": "read the changes: one market added",
     "createdAt": "2026-10-19T07:58:10.402Z",
     "expiresAt": "2026-10-20T07:58:10.402Z",
@@ -1469,7 +1467,7 @@ audit event. Activating the version that is already active changes nothing,
 and needs no approval.
 
 The activation uses the newest approval of the version that is in force, was
-given by another name than the activating token's, was given while the
+given by an identity other than the one activating the version, was given while the
 version now on was on, and has not been used, or overtaken by a move
 recorded after it that switched the version on. Without one it is refused
 with `409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The

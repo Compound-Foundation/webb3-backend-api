@@ -3,7 +3,6 @@ import t from 'tap';
 import { randomUUID } from 'node:crypto';
 
 import C3Api, { type Env } from '../../../entrypoint.js';
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import { ApiError } from '../../../src/http/errors.js';
 import { syncAnswer, syncFailure } from '../../../src/registry/admin-router.js';
 import { CHECK_KEY } from '../../../src/registry/drift.js';
@@ -11,11 +10,18 @@ import { RegistryError } from '../../../src/registry/errors.js';
 import { ERROR_STATUS, asApiError } from '../../../src/registry/router.js';
 import { runRegistrySync } from '../../../src/registry/scheduled.js';
 
+import { ISSUER, accessSettings, admitted, credentials, serveCerts } from '../../util/access.js';
 import { MemoryKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import { makeTestEnv } from '../../util/test-env.js';
 
 import '../../../shim/node-self.js';
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ 'test-admin', 'olga' ]);
 
 /*
  * What an administrative sync answers when the invocation failed. A script
@@ -201,17 +207,15 @@ t.test('an administrative sync refused while another imports is logged under its
     DEBUG:                            '',
     MEMORY_CACHE_SEED:                'registry-sync-failure',
     APP_DB:                           registry.db,
-    COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([
-      { name: 'test-admin', sha256: await sha256Hex('registry-admin-token-for-tests'), role: 'admin', notAfter: null },
-    ]),
+    ...accessSettings([ { id: 'test-admin', role: 'admin' } ]),
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
     REGISTRY_ADMIN_AUTH_RATE_LIMITER: { limit: async () => ({ success: true }) },
   });
   const response = await C3Api.fetch(new Request('https://api.test.local/registry/v1/admin/sync', {
     method:  'POST',
-    headers: { 'Authorization': 'Bearer registry-admin-token-for-tests', 'Content-Type': 'application/json' },
+    headers: { ...as('test-admin'), 'Content-Type': 'application/json' },
     body:    '{}',
-  }), env);
+  }), env, admitted());
 
   t.equal(response.status, 409);
   const { error } = await response.json() as { error: { requestId: string, details: { code: string } } };
@@ -237,6 +241,10 @@ t.test('an administrative sync with work left answers 202, and attempts up to fi
   const fetchBefore = globalThis.fetch;
   globalThis.fetch = (async (input: Request | string, init?: RequestInit) => {
     const { url } = new Request(input, init);
+    // the Access team's certs stay with the fetch serveCerts patched
+    if (url.startsWith(ISSUER)) {
+      return fetchBefore(input, init);
+    }
     if (url.endsWith('/commits/main')) {
       return new Response('c'.repeat(40));
     }
@@ -256,9 +264,7 @@ t.test('an administrative sync with work left answers 202, and attempts up to fi
     DEBUG:                             '',
     MEMORY_CACHE_SEED:                 'registry-sync-default',
     APP_DB:                            registry.db,
-    COMET_REGISTRY_ADMIN_TOKENS:       JSON.stringify([
-      { name: 'olga', sha256: await sha256Hex('registry-operator-token-for-tests'), role: 'operator', notAfter: null },
-    ]),
+    ...accessSettings([ { id: 'olga', role: 'operator' } ]),
     REGISTRY_ADMIN_RATE_LIMITER:       { limit: async () => ({ success: true }) },
     REGISTRY_ADMIN_AUTH_RATE_LIMITER:  { limit: async () => ({ success: true }) },
     // the Cron's batch, which an administrative sync does not keep to
@@ -266,9 +272,9 @@ t.test('an administrative sync with work left answers 202, and attempts up to fi
   });
   const sync = (body: unknown) => C3Api.fetch(new Request('https://api.test.local/registry/v1/admin/sync', {
     method:  'POST',
-    headers: { 'Authorization': 'Bearer registry-operator-token-for-tests', 'Content-Type': 'application/json' },
+    headers: { ...as('olga'), 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
-  }), env);
+  }), env, admitted());
 
   const one = await sync({ markets: 1 });
   t.equal(one.status, 202, 'an import with work left is accepted, for a later request to continue');
@@ -360,17 +366,15 @@ t.test('a cancel is answered with what it found or did, whatever happens to the 
     DEBUG:                            '',
     MEMORY_CACHE_SEED:                'registry-sync-cancel',
     APP_DB:                           db,
-    COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([
-      { name: 'test-admin', sha256: await sha256Hex('registry-admin-token-for-tests'), role: 'admin', notAfter: null },
-    ]),
+    ...accessSettings([ { id: 'test-admin', role: 'admin' } ]),
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
     REGISTRY_ADMIN_AUTH_RATE_LIMITER: { limit: async () => ({ success: true }) },
   });
   const cancel = () => C3Api.fetch(new Request(`https://api.test.local/registry/v1/admin/sync-runs/${runId}/cancel`, {
     method:  'POST',
-    headers: { 'Authorization': 'Bearer registry-admin-token-for-tests', 'Content-Type': 'application/json' },
+    headers: { ...as('test-admin'), 'Content-Type': 'application/json' },
     body:    JSON.stringify({ reason: 'a stored overlay no longer parses' }),
-  }), env);
+  }), env, admitted());
 
   const refused = await cancel();
   t.equal(refused.status, 409, 'a run an invocation holds is not cancelled');
@@ -467,6 +471,10 @@ t.test('a Cron that loses the running slot to an administrative sync has nothing
   const fetchBefore = globalThis.fetch;
   globalThis.fetch = (async (input: Request | string, init?: RequestInit) => {
     const { url } = new Request(input, init);
+    // the Access team's certs stay with the fetch serveCerts patched
+    if (url.startsWith(ISSUER)) {
+      return fetchBefore(input, init);
+    }
     if (url.endsWith('/commits/main')) {
       started = randomUUID();
       await db.prepare(

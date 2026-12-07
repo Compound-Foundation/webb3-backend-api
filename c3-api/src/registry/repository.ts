@@ -1112,9 +1112,10 @@ async function approveVersion(
 
 /*
  * The approval an activation by `actor` at `at` may use, replacing `active`:
- * the newest by another name, or null for none. Names, not tokens, are the
- * people here: two tokens of one holder never approve each other's
- * activation.
+ * the newest by another name, or null for none. Names are Access
+ * identities: a person's email, one per person. A service token, the one
+ * identity that is not a person, is never listed with a role that approves
+ * or activates (src/http/access-auth.ts).
  */
 async function usableApprovalOf(
   db: D1Database,

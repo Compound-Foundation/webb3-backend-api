@@ -3,10 +3,10 @@ import t, { Test } from 'tap';
 import { randomUUID } from 'node:crypto';
 
 import C3Api, { Env } from '../../../entrypoint.js';
-import { sha256 } from '../../../lib/hash.js';
 import { POINTER_KEY } from '../../../src/registry/cache.js';
 import { maintainRegistryCache } from '../../../src/registry/scheduled.js';
 
+import { accessSettings, admitted, credentials, serveCerts } from '../../util/access.js';
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import { seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
@@ -21,20 +21,23 @@ import '../../../shim/node-self.js';
  * the Cron's upkeep fails nothing. The status is what says the cache is gone,
  * and with it the older version a database outage would be answered from.
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
+const ADMIN_TOKEN = 'test-admin';
 
-// bob's, an admin of another name, who approves what test-admin switches on
-const BOB = 'registry-bob-token-for-tests';
+// bob, an admin of another name, who approves what test-admin switches on
+const BOB = 'bob';
 
 type Envelope = { error: { code: string, message: string, requestId: string } };
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ ADMIN_TOKEN, BOB ]);
 
 async function envWith(overrides: Partial<Env>): Promise<Env> {
   return makeTestEnv({
     MEMORY_CACHE_SEED:                'registry-kv-outage',
-    COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([
-      { name: 'test-admin', sha256: await sha256(ADMIN_TOKEN), role: 'admin', notAfter: null },
-      { name: 'bob',        sha256: await sha256(BOB),         role: 'admin', notAfter: null },
-    ]),
+    ...accessSettings([ { id: ADMIN_TOKEN, role: 'admin' }, { id: BOB, role: 'admin' } ]),
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
     REGISTRY_ADMIN_AUTH_RATE_LIMITER: { limit: async () => ({ success: true }) },
     kv_registry:                      refusingKv(),
@@ -43,15 +46,15 @@ async function envWith(overrides: Partial<Env>): Promise<Env> {
 }
 
 async function get(env: Env, path: string, headers: Record<string, string> = {}): Promise<Response> {
-  return C3Api.fetch(new Request(`https://api.test.local${path}`, { headers }), env);
+  return C3Api.fetch(new Request(`https://api.test.local${path}`, { headers }), env, admitted());
 }
 
 async function post(env: Env, path: string, body: unknown, token: string = ADMIN_TOKEN): Promise<Response> {
   return C3Api.fetch(new Request(`https://api.test.local${path}`, {
     method:  'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { ...as(token), 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
-  }), env);
+  }), env, admitted());
 }
 
 function captureLogs(t: Test): string[] {
@@ -155,7 +158,7 @@ t.test('the status says the namespace does not answer', async t => {
   captureLogs(t);
   const env = await envWith({ APP_DB: registry.db });
 
-  const response = await get(env, '/registry/v1/admin/status', { 'Authorization': `Bearer ${ADMIN_TOKEN}` });
+  const response = await get(env, '/registry/v1/admin/status', { ...as(ADMIN_TOKEN) });
   t.equal(response.status, 200, 'the status a monitor polls answers');
   const status = await response.json() as { alerts: string[], cache: unknown };
   t.ok(status.alerts.includes('cache-unreadable'), 'naming cache-unreadable');

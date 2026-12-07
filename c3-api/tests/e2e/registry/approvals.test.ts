@@ -6,12 +6,12 @@ import { createTestHarness } from 'wrangler';
 
 import type { Env } from '../../../entrypoint.js';
 import type { ActivationResultV1, ApprovalV1 } from '../../../lib/model/comet-registry.js';
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import { registryConfig } from '../../../src/registry/config.js';
 import { activateVersion, approveVersion, readVersionDecisions } from '../../../src/registry/repository.js';
 
 import { applyMigrations } from '../../util/d1.js';
 import { loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
+import { accessToken, credentials, serveCerts } from '../../util/access.js';
 import { registryWorker } from '../../util/registry-worker.js';
 
 /*
@@ -21,31 +21,35 @@ import { registryWorker } from '../../util/registry-worker.js';
  * last activated, if that is older. These tests hold the rules through the
  * worker, as a client meets them.
  */
-const ALICE = 'registry-alice-token-for-tests';
-const BOB   = 'registry-bob-token-for-tests';
-// carol rotating her token: two tokens of one name, which are one person,
-// the old one with the cutoff a rotation gives it, a week from now
-const CAROL_OLD = 'registry-carol-old-token-for-tests';
-const CAROL_NEW = 'registry-carol-new-token-for-tests';
-
-const admin = async (name: string, token: string) => ({ name, sha256: await sha256Hex(token), role: 'admin', notAfter: null });
-const WEEK_AHEAD = new Date(Date.now() + 7 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+const ALICE = 'alice';
+const BOB   = 'bob';
+// carol logged in twice, on two machines: two Access tokens, which name one person
+const CAROL_OLD = 'carol-first-login';
+const CAROL_NEW = 'carol-second-login';
 
 const server = createTestHarness({
-  workers: [ registryWorker({
-    COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([
-      await admin('alice', ALICE),
-      await admin('bob', BOB),
-      { ...(await admin('carol', CAROL_OLD)), notAfter: WEEK_AHEAD },
-      await admin('carol', CAROL_NEW),
-    ]),
-  }) ],
+  workers: [ registryWorker([
+    { id: ALICE, role: 'admin' },
+    { id: BOB, role: 'admin' },
+    { id: 'carol', role: 'admin' },
+  ]) ],
 });
 
 t.before(async () => {
   await server.listen();
 });
 t.teardown(() => server.close());
+
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as, carol's two logins among them
+const people = await credentials([ ALICE, BOB ]);
+const carol: Record<string, Record<string, string>> = {
+  [CAROL_OLD]: { 'Cf-Access-Jwt-Assertion': await accessToken({ email: 'carol' }, { claims: { iat: Math.floor(Date.now() / 1000) - 3600 } }) },
+  [CAROL_NEW]: { 'Cf-Access-Jwt-Assertion': await accessToken({ email: 'carol' }) },
+};
+const as = (identity: string): Record<string, string> => carol[identity] ?? people(identity);
 
 const snapshot = loadRegistrySnapshotFixture();
 
@@ -75,7 +79,7 @@ type Answer = { status: number, body: Record<string, unknown> & { error?: { code
 async function post(path: string, body: unknown, token: string): Promise<Answer> {
   const response = await server.fetch(path, {
     method:  'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { ...as(token), 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
   });
   return { status: response.status, body: await response.json() as Answer['body'] };
@@ -111,7 +115,7 @@ async function switchOn(versionId: string, replacing: string | null): Promise<Ac
 }
 
 async function detailOf(versionId: string): Promise<{ approvals: ApprovalV1[], activations: Array<{ id: string, approvalId: string | null }> }> {
-  const response = await server.fetch(`/registry/v1/admin/versions/${versionId}`, { headers: { 'Authorization': `Bearer ${ALICE}` } });
+  const response = await server.fetch(`/registry/v1/admin/versions/${versionId}`, { headers: { ...as(ALICE) } });
   return await response.json() as { approvals: ApprovalV1[], activations: Array<{ id: string, approvalId: string | null }> };
 }
 
@@ -134,7 +138,7 @@ t.test('an activation needs an approval by an admin of another name', async t =>
   t.equal(own.status, 200, 'an admin approves a version');
   const approval = own.body.approval as ApprovalV1;
   t.match(approval, { versionId: first, actor: 'alice', reason: 'read its changes', activeVersionId: null, activationId: null, usable: true },
-    'by the name of the token, against what is on, here nothing');
+    'by the identity that sent it, against what is on, here nothing');
   const { approvalTtlSeconds } = registryConfig(await server.getWorker<Env>().getEnv());
   t.equal(Date.parse(approval.expiresAt) - Date.parse(approval.createdAt), approvalTtlSeconds * 1000,
     'for as long as COMET_REGISTRY_APPROVAL_TTL_S says');
@@ -156,15 +160,15 @@ t.test('an activation needs an approval by an admin of another name', async t =>
 });
 
 /*
- * A name is a person: two tokens of one name — a holder rotating a token —
- * never approve each other's activation.
+ * An identity is a person: two Access logins of one person, two tokens that
+ * name one email, never approve each other's activation.
  */
-t.test('two tokens of one name are one person', async t => {
+t.test('two logins of one person are one person', async t => {
   const db    = await freshDatabase();
   const first = await versionsOf(db)();
 
-  t.equal((await approve(first, CAROL_OLD, null)).status, 200, 'carol approves with her old token');
-  t.ok(refusedFor(await activate(first, CAROL_NEW), 'APPROVAL_REQUIRED'), 'and cannot switch the version on with her new one');
+  t.equal((await approve(first, CAROL_OLD, null)).status, 200, 'carol approves from one login');
+  t.ok(refusedFor(await activate(first, CAROL_NEW), 'APPROVAL_REQUIRED'), 'and cannot switch the version on from the other');
   t.equal((await activate(first, ALICE)).status, 200, 'while alice can');
 });
 
@@ -357,7 +361,7 @@ t.test('an approval names the snapshot whose changes its giver read', async t =>
   const db = await freshDatabase();
   const { versionId } = await seedCandidate(db, snapshot, { versionId: randomUUID() });
   const changesOf = async () => await (await server.fetch(`/registry/v1/admin/versions/${versionId}/changes`, {
-    headers: { 'Authorization': `Bearer ${BOB}` },
+    headers: { ...as(BOB) },
   })).json() as { snapshotChecksum: string | null };
 
   t.equal((await changesOf()).snapshotChecksum, null, 'the changes of a version that still imports name no snapshot');

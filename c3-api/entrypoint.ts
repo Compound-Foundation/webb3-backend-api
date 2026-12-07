@@ -49,9 +49,9 @@ interface Env extends Flags.Env, ServiceBindings {
   kv_registry:  KVNamespace,
   // application database shared by all D1-backed features
   APP_DB:       D1Database,
-  // every registry admin request, reads included, keyed per admin token and route family
+  // every registry admin request, reads included, keyed per Access identity and route family
   REGISTRY_ADMIN_RATE_LIMITER: RateLimiter,
-  // every request under the registry admin prefix, before its token is checked, keyed per client address
+  // every request under the registry admin prefix, before its identity is checked, keyed per client address
   REGISTRY_ADMIN_AUTH_RATE_LIMITER: RateLimiter,
   ENVIRONMENT:  string,
   /*
@@ -79,10 +79,19 @@ interface Env extends Flags.Env, ServiceBindings {
   // how long an approval lets its version be switched on, in seconds (src/registry/config.ts)
   COMET_REGISTRY_APPROVAL_TTL_S: string,
   /*
-   * comet registry secrets, never set in wrangler.toml: the admin tokens, a
-   * JSON list of { name, sha256, role, notAfter } (src/http/bearer-auth.ts)
+   * the Cloudflare Access application in front of the registry admin API:
+   * the team that issues its tokens, <team>.cloudflareaccess.com, and the
+   * application's audience tag (src/http/access-auth.ts)
    */
-  COMET_REGISTRY_ADMIN_TOKENS?: string,
+  ACCESS_TEAM_DOMAIN?: string,
+  ACCESS_AUD?: string,
+  /*
+   * who may call the registry admin API, and with which role: a list of
+   * { id, role }, where id is a person's email or a service token's client
+   * ID, in lowercase (src/http/access-auth.ts)
+   */
+  COMET_REGISTRY_ADMINS?: unknown,
+  // comet registry secrets, never set in wrangler.toml
   COMET_GITHUB_TOKEN?: string,
   // the https webhook every version switched on or approved is announced to, whose URL is its credential (src/registry/notifications.ts)
   COMET_REGISTRY_WEBHOOK_URL?: string,
@@ -204,6 +213,8 @@ export default {
         requestId,
         // what a command leaves to finish after its answer, such as announcing what it switched on
         defer: task => execution?.waitUntil(task),
+        // set by the platform on a request Cloudflare Access admitted, and by `[access.dev]` under `wrangler dev`
+        access: execution?.access,
       }));
     }
     /*

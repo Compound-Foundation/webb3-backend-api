@@ -64,7 +64,7 @@ token goes there:
   that may not read the zone or its routes stops the check at
   `no active zone that this login reads …`, or at a `403` for the routes;
 - while this machine's clock is more than an hour from Cloudflare's, which
-  its answers carry: step 4 counts a rotation's 30 days by it;
+  its response headers carry;
 - while a variable that points Wrangler elsewhere than Cloudflare's own API
   is set, in the shell or in a `.env` file of `c3-api` that Wrangler reads
   for the environment (`.env`, `.env.local`, `.env.<environment>` and
@@ -124,24 +124,12 @@ commands after it.
   **before** the worker release that needs it:
   `npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null && npm run "d1:migrate:$ENVIRONMENT"`.
 - The worker is deployed, and it reaches the node provider proxy.
-- The environment has admin tokens, and you hold one of your own with the
-  role `admin` — the token itself, not its hash. See
-  [The admin tokens](#the-admin-tokens) if the environment has none yet, or
-  none for you.
-- A second person with an `admin` token of their own approves what you switch
-  on (step 5 of the bring-up). Each of their requests runs the routing check
-  too, so they also need a checkout and a `CLOUDFLARE_API_TOKEN` with which
-  it passes. Give them one that may only read — Zone Read, Workers Routes
-  Read, Workers Scripts Read and Workers KV Storage Read: a login, or a token
-  that may edit Workers scripts, could put the environment's secrets, its
-  list of admin tokens among them, and so give one person two names. As
-  [The admin tokens](#the-admin-tokens) says, whoever can put that secret
-  can make a token of any name, so the rule holds only against those who
-  cannot put it. A version is switched on by two people, and two tokens of
-  one name are one person. So the environment's list names two admins at
-  least before the release with approvals reaches it
-  ([The admin tokens](#the-admin-tokens)); with one, nobody there can switch
-  a version on.
+- Two people have separate Cloudflare logins and the `admin` role in this
+  environment. One approves the version and the other activates it.
+  [Cloudflare Access](#cloudflare-access) describes how to grant access.
+  Both need `cloudflared` and a checkout. The approver's Wrangler API token
+  needs Zone Read, Workers Routes Read, Workers Scripts Read and Workers KV
+  Storage Read for the routing check.
 - The release with approvals is deployed to all of the environment's traffic
   at once, never beside the release before it in a gradual deployment, and
   every Worker bound to the environment's database runs it before anyone
@@ -178,10 +166,10 @@ the decisions you send it against the source and the chain. Those decisions
 are the seed of the commit being deployed,
 [`c3-api/registry/seed/production.json`](./registry/seed/README.md), so send
 the requests to `API` from the root of a checkout of that commit, with `jq`
-installed, after setting your token:
+and `cloudflared` installed. With `API` set above, sign in once a day:
 
 ```sh
-export TOKEN='<your admin token>'
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js) && cloudflared access login "$API/registry/v1/admin/status"
 ```
 
 Keep the `https://`. The address read gives it, and the routing check below
@@ -189,10 +177,18 @@ refuses any other `API` before a token goes out, so no command here sends
 your token over plain `http`; send none that way by other means either. The
 admin API refuses a request sent over plain `http` (`403`, `details.code`
 `HTTPS_REQUIRED`) without reading its token, but the token has crossed the
-network in clear text by then: drop it, as
-[The admin tokens](#the-admin-tokens) says of a token that may have leaked.
+network in clear text by then. Revoke an exposed Access session or service token.
 Only a worker on your own machine is reached over `http`, as in
 [the preflight](#the-preflight).
+
+On every admin path the worker checks browser headers immediately after HTTPS,
+before the CORS preflight, either rate limiter or authentication. When present,
+`Sec-Fetch-Site` must be `same-origin` or `none`, and `Origin` must match the
+API's scheme, host and port. A browser can send its Access cookie when another
+page makes a request. Access turns that cookie into the assertion. The worker's
+check prevents another site from acting as the admin. Locally, the check protects the
+simulated admin. The curl, cloudflared, monitor and script requests that send neither
+header pass this check.
 
 That refusal is the worker's. On a custom domain, such as production's, a
 request over plain `http` reaches the worker only if the domain's Cloudflare
@@ -202,39 +198,34 @@ setting or a redirect rule does
 last updated Apr 23, 2026, lists Always Use HTTPS as respected from a client
 to a Worker). A redirect answers before the worker runs: the token crosses
 the network in clear text all the same, and a client that follows the
-redirect and keeps its `Authorization` header goes on working. Check once on
+redirect and keeps its Access header goes on working. Check once on
 each custom domain, with no token, so that nothing is sent in clear text:
 
 ```sh
 : "${API:?read it first, as above}" && curl --disable -sS -o /dev/null -w '%{http_code}\n' "http://${API#https://}/registry/v1/admin/status"
 ```
 
-`403` is the worker's refusal. A `301`, or another redirect, is the zone's,
-and it can stay: it keeps every other route on `https`, and a token sent to
-an `http://` address is dropped all the same, though nothing refused its
-request. Only a zone that redirects with a rule of its own can leave
+Check the response body for the worker's `HTTPS_REQUIRED` refusal. A redirect
+can come from Cloudflare before the worker sees the request.
+Only a zone that redirects with a rule of its own can leave
 `/registry/v1/admin/` out of it, for the worker to refuse such a request;
 Always Use HTTPS redirects every request, on every host of the zone. A
 `curl: (N) …` line, with `000`, is a request that did not reach the domain:
 run it again. Any other code is neither the worker's refusal nor the zone's
 redirect: run it without `-o /dev/null` to see the answer.
 
-Once the environment lists your token, the status names the environment that
-answers at `API`, which must be `$ENVIRONMENT`; any other answer is one step 5
-of [The admin tokens](#the-admin-tokens) explains. Read it in `c3-api`, the
-routing checked again right before it, as every request that carries a
-token is: a route can change between one command and the next, and the
-check stops the request when it has:
+Check the status in `c3-api`. It must name `$ENVIRONMENT`. Run the routing
+check again immediately before each request because a route can change
+between commands. For a refusal, see [When something goes wrong](#when-something-goes-wrong).
 
 ```sh
-API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq -r '.environment // .error.code'
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq -r '.environment // .error.code'
 ```
 
 Every command below that sends your token runs the same check first, in
 the same command: from the root of the checkout,
 `(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable …`,
-and in step 5 of [The admin tokens](#the-admin-tokens) and step 3 of
-[Announcing changes](#announcing-changes), which run in `c3-api`,
+and in step 3 of [Announcing changes](#announcing-changes), which runs in `c3-api`,
 `API="$API" node dist/scripts/environment-routing.js && curl --disable …`.
 Send every request that carries your token this way, those this runbook
 names only in prose too. A route that has moved since, while you waited for
@@ -258,31 +249,62 @@ terminal to the request it then sends, so send a token to a deployed
 environment from the terminal only, where every command runs the check first,
 in the same command. To use them:
 
-- Create a Postman environment with the variables `API`,
-  `http://localhost:8787`; `TOKEN`, the admin token your worker's list in
-  `.dev.vars` takes, as its current value alone, its initial value left empty,
-  since Postman shares an initial value with your team along with the
-  environment; and `V`, the draft's id, filled in step 1. Send from the
-  Postman desktop app, or on the web through the Desktop Agent: the Cloud
-  Agent sends each request from Postman's servers, which do not reach your
-  machine. Add `localhost`, `127.0.0.1` and `::1` to the proxy bypass of
-  **Settings → Proxy**, or turn the proxy off, so the token in plain http goes
-  to no proxy.
-- Send every administrative request with `Authorization: Bearer {{TOKEN}}` —
-  or set **Authorization → Bearer Token → `{{TOKEN}}`** once on the collection
-  and let the requests inherit it.
+- Set `API` to `http://localhost:8787` in the Postman environment. Set `V`
+  to the draft's id from step 1. Use the desktop app or Desktop Agent and
+  bypass the proxy for localhost. Local requests need no authentication header.
 - A body is **Body → raw → JSON**. Postman then adds
   `Content-Type: application/json` itself.
 - Postman shows the whole answer; each step says which fields to look at.
 
-### The admin tokens
+### Cloudflare Access
 
-Every administrative route takes a bearer token. Each person who works on
-the registry, and each monitor, has a token of their own, with a name and a
-role. The name is who holds the token: every change it makes is recorded
-under that name, but for a validation, which decides nothing and records
-only its checks. The role is what it may call, and each role may call
-everything the one before it may:
+Set up Access separately for each deployed environment. The old registry
+tokens stop working at deployment.
+
+Deploy when no approval is pending. If an
+approval is pending at deployment, wait until the last approval given under an
+old token expires before anyone activates. `COMET_REGISTRY_APPROVAL_TTL_S`
+sets the lifetime (24 hours by default). Approvals are append-only and cannot
+be cleared. An old approval records a token name such as `alice`. The
+two-person rule compares names. Until expiry, the same person can activate
+that approval under their Access email.
+
+**1. Create the application.** In Zero Trust → Access → Applications, add
+a self-hosted application on the environment's custom domain. Set its path
+to `registry/v1/admin` and cover all paths beneath it. Set the application
+session duration to 24 hours. Select the Cloudflare identity provider, with
+which people sign in with their Cloudflare accounts, as the only login
+method, and leave one-time PIN (OTP) off.
+
+In the application's cookie settings,
+set SameSite to Strict and keep HttpOnly enabled. These settings supplement the
+worker's cross-site request check.
+
+**2. Add the policies.** Add an Allow policy that includes each person's
+email explicitly. Under Access → Service auth, create a service token for
+the monitor. Add a Service Auth policy to the application that includes that
+token. Store its client secret with the monitor.
+
+**3. Set the environment's variables.** In `wrangler.toml`, comment [5],
+set `ACCESS_TEAM_DOMAIN` to the team's domain and copy the application's
+Application Audience (AUD) tag into `ACCESS_AUD`. In `COMET_REGISTRY_ADMINS`,
+list each person's lowercase email and the service token's lowercase client
+ID once, with its role. For example, use
+`{ id = "approver@example.com", role = "admin" }`. Give the monitor the
+`monitor` role.
+
+A client ID of 32 lowercase hex digits followed by `.access`
+can have only the `monitor` or `reader` role. Any other role makes the list
+malformed (`ACCESS_MISCONFIGURED`). A service token is a shared secret. It
+cannot approve or activate a version. These variables are reviewed as code. Every listed email
+is public because this repository is public.
+
+Stage sets `ACCESS_TEAM_DOMAIN` to `sweet-bird-2287.cloudflareaccess.com`.
+The example monitor ID is `00000000000000000000000000000000.access`.
+Replace the example identities, then set `ACCESS_AUD` in the same change.
+The audience tag opens the stage admin API. Production
+ships closed, with `ACCESS_AUD = ""` and `COMET_REGISTRY_ADMINS = []`.
+Roles include all the permissions of the roles above them in this table:
 
 | Role | May call | For |
 |---|---|---|
@@ -291,264 +313,26 @@ everything the one before it may:
 | `operator` | besides, imports, cancelling a run, and overlay writes | someone who reviews drafts |
 | `admin` | besides, validate, approve, activate and rollback | someone who decides what is served |
 
-An import not held for review validates its draft by itself once it
-completes, so an `operator` can import a version that validates; switching
-it on takes two `admin`s of two names, one who approves it and another who
-activates it. So an environment needs two people with the role `admin`, each
-holding a token of their own, and one person never holds two names: the
-names are what the registry tells people apart by.
-
-The worker keeps only the SHA-256 of each token: what is configured cannot
-be used as a token. Tokens go to their holders through the team's password
-manager, and their hashes — never the tokens — into the environment, as one
-secret: the list `COMET_REGISTRY_ADMIN_TOKENS`. Whoever can put that secret
-can make a token of any name and role, so leave it to the environment's
-owner. Each environment has tokens and a list of its own: a token is made
-for one environment and listed in no other.
-
-The steps below work on the environment `ENVIRONMENT` names, as
-[Before you start](#before-you-start) sets it; set it there first if you came
-here directly. The environment's list is the file
-`~/tokens.$ENVIRONMENT.json`. Step 4 puts it with `--env "$ENVIRONMENT"`, and
-reads the environment's address into `API` again, where step 5 checks the
-token.
-
-A worker you run on your own machine, such as the preflight's, takes its
-list from `.dev.vars` instead. Make its token and write its list as steps 1
-to 3 say, as `~/tokens.local.json`, the entries of each new token's holder
-checked with the command step 3 gives for it; put it into `.dev.vars` as the
-end of step 4 says, never with Wrangler, before the worker starts; and check
-it as step 5 says, after `export API=http://localhost:8787`, where the
-status names `local`.
-
-**1. Make a token** for its holder. 32 random bytes are plenty:
+**4. Deploy and check access.** Deploy the reviewed configuration to the
+environment. Follow [Before you start](#before-you-start) to set `API`,
+sign in and check the status as each person. For the monitor, run this
+check from `c3-api` with its client ID and secret in the environment:
 
 ```sh
-export NEW_TOKEN="$(openssl rand -hex 32)"
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS "$API/registry/v1/admin/status" \
+  -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
+  -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" | jq '.environment // .error'
 ```
 
-**2. Hash it.** Use `printf`, not `echo`: `echo` adds a newline, the newline
-would be part of what is hashed, and the token you then send would not match.
+**Adding or removing a person.** Add or remove their exact email in the
+application's Allow policy and in the environment's role list. Review and
+deploy the list. Keep two distinct admins for approval and activation.
 
-```sh
-printf '%s' "$NEW_TOKEN" | shasum -a 256 | cut -d ' ' -f 1
-```
-
-On Linux `sha256sum` takes the place of `shasum -a 256`, and OpenSSL works
-anywhere. Keep the `cut` with either: each prints more than the hash — `  -`
-or ` *stdin` after it — and the list takes the 64 hex digits alone.
-
-```sh
-printf '%s' "$NEW_TOKEN" | openssl dgst -sha256 -r | cut -d ' ' -f 1
-```
-
-**3. Write the list**, `~/tokens.$ENVIRONMENT.json`, with an entry for each
-token. Keep it outside the checkout, where git would not ignore it:
-
-```json
-[
-  { "name": "alice",          "sha256": "<the hash from step 2>", "role": "admin",    "notAfter": null },
-  { "name": "bob",            "sha256": "<his token's hash>",     "role": "admin",    "notAfter": null },
-  { "name": "olga",           "sha256": "<her token's hash>",     "role": "operator", "notAfter": null },
-  { "name": "status-monitor", "sha256": "<the monitor's hash>",   "role": "monitor",  "notAfter": null }
-]
-```
-
-Each entry has these four, and nothing else:
-
-- `name` — who holds the token: 1 to 64 lowercase letters, digits, `.`,
-  `_`, `@` or `-`, the first a letter or a digit. Two entries share a name
-  only while their holder rotates a token, and then the token it replaces has
-  a `notAfter` within 30 days: step 4 refuses a list with two tokens of one
-  name that both last longer, which would leave the old one taken for good,
-  and the worker one past 31 days, a day more by its own clock, so that a
-  clock a little off never has it refuse a list step 4 put.
-- `sha256` — the hash from step 2. A token is listed once.
-- `role` — `monitor`, `reader`, `operator` or `admin`.
-- `notAfter` — `null`, or the last instant the token is taken at, in UTC,
-  such as `2027-05-01T00:00:00Z`.
-
-Cloudflare stores a secret of at most 5 KB, which is about thirty entries,
-so drop the entries of expired tokens whenever you put the list again. It
-never shows a secret again either: keep the file, which holds hashes and no
-token, where the next change will start from, such as the password manager.
-Each environment's list has one owner, and each change starts from that file
-as the last put left it, one change at a time: step 4 replaces the secret
-whole, so a list made from an older copy would put back a token dropped
-since.
-
-Check the entry the file gives each new token, and in a rotation its
-holder's other entry, before you put the list:
-the worker records every change under that name, and allows what that role
-allows, so a hash in the entry of another holder of the same role would
-pass every check below, and the worker would record that holder's name.
-With the token in `NEW_TOKEN`, this prints every entry of its holder, its
-own marked `"new":true`:
-
-```sh
-: "${NEW_TOKEN:?make it first, as step 1 does}" && jq -c --arg sha "$(printf '%s' "$NEW_TOKEN" | shasum -a 256 | cut -d ' ' -f 1)" '[.[] | select((.sha256 | strings | ascii_downcase) == $sha) | .name] as $holders | [.[] | select(.name as $n | any($holders[]; . == $n)) | {name, role, notAfter, new: (((.sha256 | strings | ascii_downcase) == $sha) // false)}]' "$HOME/tokens.${ENVIRONMENT:?export it first}.json"
-```
-
-On Linux `sha256sum` takes the place of `shasum -a 256`, as in step 2.
-There must be one entry marked `"new":true`, with its holder's name and
-role, and the `notAfter` you meant: `null`, or the instant the token is to
-stop being taken. For a new holder it is the only entry: one marked
-`"new":false` is someone else's, whose name the new entry took. In a
-rotation there is one more, `"new":false`, the token being replaced, which
-must have the cutoff you gave it, a few days ahead, never `null`; a rotation
-that prints no such entry has lost the old entry, or has the new one under
-another name than the old one's. Any further `"new":false` entry is an older
-token of the holder's, which must have a cutoff too, and goes once that has
-passed. `[]` is a token the file does not list, or one hashed with `echo`;
-two entries marked `"new":true`, or another name, role or `notAfter`, a hash
-in the wrong entry. Correct the file and check again. For a worker you run
-on your own machine, check its list, `~/tokens.local.json`:
-
-```sh
-: "${NEW_TOKEN:?make it first, as step 1 does}" && jq -c --arg sha "$(printf '%s' "$NEW_TOKEN" | shasum -a 256 | cut -d ' ' -f 1)" '[.[] | select((.sha256 | strings | ascii_downcase) == $sha) | .name] as $holders | [.[] | select(.name as $n | any($holders[]; . == $n)) | {name, role, notAfter, new: (((.sha256 | strings | ascii_downcase) == $sha) // false)}]' "$HOME/tokens.local.json"
-```
-
-**4. Put the list into the environment**, from `c3-api`. The command builds
-the scripts it runs, and reads the environment's address into `API` again,
-its routing checked first, as [Before you start](#before-you-start) does,
-and prints it: step 5 checks the token there. A list the worker cannot read
-closes the administrative API to every token, the owner's too, so it then
-reads the file exactly as the worker will read the secret, with the worker's
-own code (`scripts/admin-tokens.ts`), and puts nothing the worker would
-refuse. It then checks the account Wrangler uses, as
-[Before you start](#before-you-start) says, and makes sure the environment's
-Worker exists in it: put into a Worker that is not there, Wrangler creates
-one by that name, without asking when it reads from a pipe. Wrangler reads
-the secret from the pipe, and it takes effect without a deploy:
-
-```sh
-unset API; npx tsc -p tsconfig.scripts.json \
-  && node dist/scripts/environment-routing.js \
-  && API="$(node dist/scripts/environment-address.js)" && export API && echo "API=$API" \
-  && LIST="$(node dist/scripts/admin-tokens.js "$HOME/tokens.${ENVIRONMENT:?export it first}.json")" \
-  && npx wrangler kv key list --binding kv_mainnet --env "$ENVIRONMENT" --remote --prefix account-check > /dev/null \
-  && npx wrangler secret list --env "$ENVIRONMENT" > /dev/null \
-  && printf '%s\n' "$LIST" | npx wrangler secret put COMET_REGISTRY_ADMIN_TOKENS --env "$ENVIRONMENT"
-```
-
-Wherever the address read of [Before you start](#before-you-start) would
-stop, the command stops too, and puts nothing, leaving `API` empty.
-
-When the worker would refuse the list, the check prints what the worker
-would log, such as `COMET_REGISTRY_ADMIN_TOKENS[1].sha256 must be 64 hex
-digits` for a hash not yet filled in, or `COMET_REGISTRY_ADMIN_TOKENS[0]
-names notAfter twice` for a field written twice, which JSON alone would read
-by its last value, or `… are two tokens of … that last more than 30 days`
-for a rotation in which neither token stops within 30 days.
-`cannot read …` is a file that is not there, and `… is empty` an empty one.
-An error from `kv key list` is the account check stopping, for one of the
-reasons [Before you start](#before-you-start) gives, and
-`Worker "…" (env: …) not found` an environment whose Worker is not deployed
-yet. In each case nothing is put: correct it and run the command again. A
-list of no token, `[]`, is put, with a word that it closes the
-administrative API to every request.
-
-For a worker you run on your own machine, write its list as
-`~/tokens.local.json` and run the check alone, from `c3-api`:
-
-```sh
-npx tsc -p tsconfig.scripts.json && node dist/scripts/admin-tokens.js "$HOME/tokens.local.json"
-```
-
-and put the line it prints into `.dev.vars`, which git ignores, in single
-quotes — with two `admin` tokens of your own under two names, since a
-version is switched on by two:
-
-```
-COMET_REGISTRY_ADMIN_TOKENS='[{"name":"local-admin","sha256":"<the hash from step 2>","role":"admin","notAfter":null},{"name":"local-approver","sha256":"<the hash of a second token>","role":"admin","notAfter":null}]'
-```
-
-**5. Check each token** with two requests that change nothing. The first is
-a validation of a version that does not exist, with a body the worker
-refuses, `[]` in place of an object: the role is checked before the body is
-read, so the answer says whether the token is taken, and with which role.
-The second reads the status, which names the environment that takes the
-token at `API`. Each goes out, from `c3-api`, only once the routing of `API`
-is checked again right before it, the check of
-[Before you start](#before-you-start), since a route can change after step
-4, a deploy among the things in between, or between the two. In another
-shell, read `API` again first, as Before you start does. For a worker on
-your own machine, `API` is `http://localhost:8787`, which the check passes:
-the token never leaves the machine, and `--noproxy` keeps it off any proxy
-set for plain http.
-
-```sh
-API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/00000000-0000-4000-8000-000000000000/validate" \
-  -H "Authorization: Bearer $NEW_TOKEN" -H 'Content-Type: application/json' -d '[]' | jq -c .error
-API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $NEW_TOKEN" | jq -r '.environment // .error.code'
-```
-
-- `"code":"BAD_REQUEST"`, "the request body must be a JSON object": the
-  token is an `admin`'s. The body is refused before any version is looked
-  up, so nothing is validated, whatever the id.
-- `"code":"FORBIDDEN"` with `"details":{"role":"…","requiredRole":"admin"}`:
-  the token is taken, with the role `details.role` names, which must be the
-  role its entry lists.
-- The status prints the environment's name, which must be `$ENVIRONMENT`, or
-  `local` for a worker you run on your own machine. A token is listed in its
-  own environment alone, so another environment never names itself here: it
-  refuses the token, as below.
-
-`API is empty`, from the check, is an `API` this shell has not read. Where
-step 4 stopped before reading it, it also put nothing: run step 4 again once
-what stopped it is fixed. Otherwise read `API` again, as
-[Before you start](#before-you-start) says, or, for a worker on your own
-machine, run `export API=http://localhost:8787`. The check's
-`API is …, and the environment …'s address is …` is an `API` set by hand,
-such as an `http://` one: nothing was sent; read `API` again the same way. A
-`curl: (N) …` line is a request that did not reach the API, the host down or
-out of reach: wait for the host. Either way nothing was checked: run the
-block again. If `jq` reports a parse error, that answer is not JSON: run its
-line again, its check with it, without its `| jq …` to see it. Any other
-answer to the first request names its `code` and `message`, and the second
-prints that `code`:
-
-- `UNAUTHORIZED` (`401`), "a bearer token is required": `NEW_TOKEN` is empty
-  in this shell.
-- `UNAUTHORIZED` (`401`), "the bearer token is not valid": the environment at
-  `API` has no entry for this token. Either `API` is not `$ENVIRONMENT`'s
-  address, and another environment answered, or the list has no entry for
-  it: a hash made with `echo`, another token's, or the token itself, listed
-  in place of its hash. Read `API` again first, as
-  [Before you start](#before-you-start) says, then hash the token again
-  (step 2) and put the list again. If step 4 put a list into an environment
-  you did not mean, put that environment's own list back the same way.
-- `UNAUTHORIZED` (`401`), "the bearer token has expired": its `notAfter` has
-  passed.
-- `FORBIDDEN` (`403`), "… COMET_REGISTRY_ADMIN_TOKENS is malformed": the
-  worker cannot read the list, such as one with a hash copied with the `  -`
-  or ` *stdin` printed after it, or an entry that names a field twice, and
-  refuses every token until it can. Step 4 puts no such list, so it came
-  another way. The worker's log line `registry route refused`, under the
-  answer's `requestId`, names the entry and what is wrong with it; correct
-  the file and put it again (step 4).
-- `FORBIDDEN` (`403`), "… is not configured in this environment": the
-  environment at `API` has no list, or one with no entry, and an unconfigured
-  admin API is a closed one. Put the list (step 4), or, if you did, read
-  `API` again, as [Before you start](#before-you-start) says.
-
-**Rotating a token.** Make a new token for the same holder (steps 1 and 2),
-add its entry under the same name and role, give the old entry a `notAfter`
-a few days ahead, check the holder's entries as the end of step 3 does, and
-put the list (step 4). Step 4 refuses the list while both entries last more
-than 30 days, but it cannot tell which is the old one, and it takes a list
-whose new token is meant to stop within 30 days while the old one never
-does. Step 3's check tells them apart: the old token's entry,
-`"new":false`, must show the cutoff you gave it. Both tokens are taken until
-then: the holder switches, and after it the old one is refused as expired.
-Drop its entry the next time you put the list. A token that may have leaked
-is not rotated: drop its entry and put the list, which refuses it from then
-on. One sent over plain `http` may have: the worker refused the request
-(`403`, `HTTPS_REQUIRED`), but the token crossed the network in clear text to
-get there.
-Step 5 with that token then answers "the bearer token is not valid"; run that
-check again after the next put, since a list made from an older copy would
-put the token back (step 3).
+**Rotating the monitor's service token.** Create a replacement, include it
+in the Service Auth policy and add its client ID to the role list with the
+`monitor` role. Deploy, update both headers on the monitor and check status.
+Remove the old token from the policy, revoke it and deploy the role list
+without its client ID.
 
 ### Announcing changes
 
@@ -563,13 +347,13 @@ approval given. Nothing else is posted: not an import, a
 validation or a review, nor a move that changed nothing, nor a move or an
 approval that was refused. The channel reads:
 
-> [production] bob approved registry version c0d77dad-… (commit a34d9b5)
+> [production] bob@example.com approved registry version c0d77dad-… (commit a34d9b5)
 > at 2026-11-04T11:00:00.000Z until 2026-11-05T11:00:00.000Z, against
 > d9698ddd-…. Markets: 1 added, 0 removed, 2 changed, 0 no longer served;
 > networks: 1 added, 0 removed, 0 changed. Reason: "read the changes"
 >
-> [production] alice activated registry version c0d77dad-… (commit a34d9b5)
-> at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob.
+> [production] alice@example.com activated registry version c0d77dad-… (commit a34d9b5)
+> at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob@example.com.
 > Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks:
 > 1 added, 0 removed, 0 changed. Reason: "switch on the new commit"
 
@@ -595,7 +379,7 @@ printf 'The webhook URL: ' && read -rs WEBHOOK && echo && printf 'url = "%s"\n' 
   "unfurl_media": false,
   "registryEvent": {
     "kind": "activate", "environment": "production", "at": "2026-11-04T12:00:00.000Z",
-    "actor": "alice", "reason": "a test of the webhook",
+    "actor": "alice@example.com", "reason": "a test of the webhook",
     "version": {
       "id": "00000000-0000-4000-8000-000000000000", "sourceRepository": "compound-foundation/comet",
       "sourceCommitSha": "0000000000000000000000000000000000000000",
@@ -631,7 +415,7 @@ still in `c3-api`, the routing checked first, as every request that carries
 your token is:
 
 ```sh
-API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq -r '.notifications.webhook // .error.code'
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq -r '.notifications.webhook // .error.code'
 ```
 
 **You should see** `on`. `invalid` is a value that is not an `https` URL, or
@@ -684,17 +468,17 @@ on your machine, on a database of its own, against the real chain. Nothing of
 it reaches any environment.
 
 **Set it up.** In `c3-api` of a checkout of the commit being deployed, put
-into `.dev.vars` a `COMET_REGISTRY_ADMIN_TOKENS` that lists two admin tokens
-of your own under two names (see [The admin tokens](#the-admin-tokens)) —
-step 5 approves the version with one, and step 6 switches it on with the
-other — a `COMET_GITHUB_TOKEN`, and the `NODE_PROXY_HOST` and
+into `.dev.vars` a `COMET_GITHUB_TOKEN` and the `NODE_PROXY_HOST` and
 `NODE_PROXY_KEY` of a deployed node provider proxy whose providers keep
 archive state: the creation blocks are read at past blocks.
 Leave `COMET_REGISTRY_WEBHOOK_URL` out, or name a channel of your own:
 steps 5 and 6 approve a version and switch it on, which is announced.
 The local source is the one production imports,
 `Compound-Foundation/comet` at `main`. Then start the worker on an empty
-database, kept apart from your usual local one:
+database, kept apart from your usual local one. Run `wrangler dev` only on
+this machine's loopback address (the default). Never bind it with `--ip 0.0.0.0`
+or another address others can reach. The HTTPS check trusts `Host: localhost`,
+and the local worker admits a request without a token as the `[access.dev]` admin.
 
 ```sh
 cd c3-api
@@ -709,14 +493,21 @@ binding ([wrangler.local-proxy.toml](./wrangler.local-proxy.toml)). Give the
 proxy, in `../node-provider-proxy/.dev.vars`, the keys of providers that keep
 archive state, and add `-c wrangler.local-proxy.toml` to both commands.
 
-**Bring it up.** In another terminal, from the root of the checkout, with
-`export API=http://localhost:8787` and your first token in `TOKEN`, with
-`export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`,
-which keeps the token off any proxy set for plain http, and with the
-scripts built, `(cd c3-api && npx tsc -p tsconfig.scripts.json)`, since
-each request runs the routing check first, run steps 1 to 7
-of [the first bring-up](#bringing-an-environment-up-for-the-first-time),
-step 5 with your second token in `TOKEN`, and time them.
+**Bring it up.** From the root of the checkout, set `export API=http://localhost:8787`
+and build the routing scripts with `(cd c3-api && npx tsc -p tsconfig.scripts.json)`.
+Run and time steps 1 to 7 of [the first bring-up](#bringing-an-environment-up-for-the-first-time).
+Keep the routing check and omit the entire `-H "cf-access-token: …"` option
+from each local request. Wrangler and the test harness simulate Access with
+`[access.dev]`, audience `c3-api-local-admin` and email `local-admin@example.com`.
+Only `ENVIRONMENT = "local"` accepts the simulated identity without a JWT.
+Both local identities have the `admin` role.
+
+For step 5, set the email under `[access.dev.identity]` to
+`local-approver@example.com` and restart `wrangler dev` with the same
+persistence directory. Approve, then restore `local-admin@example.com` and
+restart before step 6 to activate. Edit the configuration you started
+Wrangler with. `wrangler.local-proxy.toml` mirrors these settings. Keep the
+identity change out of commits.
 
 **You should see** each step answer as it says. Step 2 prints its
 `compared:` line alone, or above it only markets the source has added, in
@@ -745,7 +536,7 @@ once you are done, too.
 ### 1. Import — take a snapshot of the source
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "cf-access-token: $(cloudflared access token -app="$API")" \
   -H 'Content-Type: application/json' -d '{}' | jq
 export V=<registryVersionId from the answer>
 ```
@@ -754,7 +545,6 @@ Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/sync
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 {}
@@ -856,13 +646,13 @@ After either `idle` answer, take the draft from the status, which also says
 how the job's import went:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "cf-access-token: $(cloudflared access token -app="$API")" \
   | jq '{draft: .candidates.importing, lastRun: .sync.lastRun}'
 export V=<the versionId listed under draft>
 ```
 
 In Postman, for a worker on your own machine,
-`GET {{API}}/registry/v1/admin/status` with the token: the `versionId`
+`GET {{API}}/registry/v1/admin/status` with the local identity: the `versionId`
 under `candidates.importing`, and `sync.lastRun`;
 `GET /registry/v1/admin/versions?status=importing` lists the same draft.
 
@@ -882,7 +672,7 @@ closes the incomplete one.
 ```sh
 set -o pipefail
 jq -r 'to_entries[] | "\(.key) \(.value)"' c3-api/registry/seed/production.comets.json | LC_ALL=C sort > seed-markets.txt &&
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > changes.json &&
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "cf-access-token: $(cloudflared access token -app="$API")" > changes.json &&
 jq -r '.markets.added[] | "\(.scope) \(.market.contracts.comet)"' changes.json | LC_ALL=C sort > draft-markets.txt &&
 LC_ALL=C comm -3 seed-markets.txt draft-markets.txt &&
 echo "compared: $(wc -l < draft-markets.txt | tr -d ' ') markets in the draft"
@@ -892,7 +682,6 @@ Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/changes
-Authorization: Bearer {{TOKEN}}
 ```
 
 Each entry of `markets.added` is a market of the draft, with its key as
@@ -942,7 +731,7 @@ the Comet of one line of the file.
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/overlays" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" -H 'Content-Type: application/json' \
   --data-binary @c3-api/registry/seed/production.json | jq '.error // {changed, unreviewed}'
 ```
 
@@ -950,7 +739,6 @@ Postman, for a worker on your own machine:
 
 ```http
 PUT {{API}}/registry/v1/admin/versions/{{V}}/overlays
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 <the file c3-api/registry/seed/production.json>
@@ -996,14 +784,13 @@ Any other answer is in [When something goes wrong](#when-something-goes-wrong).
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/validate" \
-  -H "Authorization: Bearer $TOKEN" | jq '.error // {status: .version.status}'
+  -H "cf-access-token: $(cloudflared access token -app="$API")" | jq '.error // {status: .version.status}'
 ```
 
 Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/versions/{{V}}/validate
-Authorization: Bearer {{TOKEN}}
 ```
 
 No body: the check decides nothing, so it takes no reason. In the answer,
@@ -1020,14 +807,13 @@ website. A draft that passes is **frozen**: nothing can change it any more.
 them to a developer:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V" -H "Authorization: Bearer $TOKEN" | jq .validation
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq .validation
 ```
 
 Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}
-Authorization: Bearer {{TOKEN}}
 ```
 
 The reasons are under `validation` in the answer.
@@ -1043,20 +829,17 @@ the seed as steps 2 and 3 say.
 
 ### 5. Have it approved
 
-This step is another admin's, not yours: someone with an `admin` token of
-their own, under another name, who reads what the version would change and
-approves exactly that. They run it from the root of their own checkout, with
-their own token in `TOKEN`, the id of the version to approve in `V`
-(`export V=<the versionId you give them>`), a `CLOUDFLARE_API_TOKEN` that
-may only read in place of a Cloudflare login, as the bullet on the second
-person in [Before you start](#before-you-start) says, and `API` read as that
-section says, each request behind its own routing check.
+A second admin reviews and approves the changes from their own checkout.
+They sign in to Access with their own email, set `V` to the version id
+(`export V=<the versionId you give them>`), and use their read-only Wrangler
+credentials for the routing check. They set `API` and check routing as in
+[Before you start](#before-you-start).
 
 First they read the changes, which the command keeps in a file in their home
 directory and prints in full:
 
 ```sh
-rm -f "$HOME/changes.${V:?export it first}.json" && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > "$HOME/changes.$V.json" && jq . "$HOME/changes.$V.json"
+rm -f "$HOME/changes.${V:?export it first}.json" && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "cf-access-token: $(cloudflared access token -app="$API")" > "$HOME/changes.$V.json" && jq . "$HOME/changes.$V.json"
 ```
 
 They read all of it: the networks and markets it adds, removes and changes,
@@ -1074,22 +857,20 @@ Then they approve what they read, from that file:
 ```sh
 SUM="$(jq -r '.snapshotChecksum // empty' "$HOME/changes.$V.json")" && : "${SUM:?the changes were not read: read them again}" \
   && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/approve" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" -H 'Content-Type: application/json' \
   -d "$(jq -c '{reason: "read the changes of \(.versionId) against \(.comparedWith // "no version on")", expectedActiveVersionId: .comparedWith, expectedSnapshotChecksum: .snapshotChecksum}' "$HOME/changes.$V.json")" | jq '.error // .approval'
 ```
 
-Postman, for a worker on your own machine, with the approver's token as
-`TOKEN`: first the changes, then the approval, with the `snapshotChecksum`
+Postman, for a local worker running as the approver from [The preflight](#the-preflight):
+first the changes, then the approval, with the `snapshotChecksum`
 of those changes.
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/changes
-Authorization: Bearer {{TOKEN}}
 ```
 
 ```http
 POST {{API}}/registry/v1/admin/versions/{{V}}/approve
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 {"reason": "read the changes of <V> against no version on", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}
@@ -1154,11 +935,11 @@ expired unused, step 5 is done again.
 
 ### 6. Switch it on
 
-Back to you, with your own token in `TOKEN` — not the approver's:
+Use your own Access identity to activate the version:
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/activate" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" -H 'Content-Type: application/json' \
   -d '{"reason":"first registry version", "expectedActiveVersionId":null}' | jq
 ```
 
@@ -1166,7 +947,6 @@ Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/versions/{{V}}/activate
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 {"reason": "first registry version", "expectedActiveVersionId": null}
@@ -1193,7 +973,7 @@ switch, approved as in step 5.
 
 **If not.** `409` with `details.code` `APPROVAL_REQUIRED`: there is no
 approval you may use. The message says against which version one is needed.
-Step 5 was not done, was done with your own token or another of your name,
+Step 5 was not done, was done with your own identity,
 has expired, was used, or was given while another version was on: have it
 done again.
 
@@ -1250,7 +1030,7 @@ commit ends as a version that is `validated` and waiting to be switched on,
 or `invalid`, with the checks it failed. The status names the one waiting:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq '.candidates.validated, .alerts'
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq '.candidates.validated, .alerts'
 export V=<the first versionId listed>
 ```
 
@@ -1272,14 +1052,13 @@ itself, because it would fail the same way.
 Every version there is, newest first, with the one that is on named:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions" -H "Authorization: Bearer $TOKEN" | jq
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq
 ```
 
 Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions
-Authorization: Bearer {{TOKEN}}
 ```
 
 `?status=importing` narrows it to the drafts held for review — an import
@@ -1293,7 +1072,7 @@ imported, the answer names the draft in `registryVersionId` — set `V` from it
 only when the answer is `completed` with `imported`:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "cf-access-token: $(cloudflared access token -app="$API")" \
   -H 'Content-Type: application/json' -d '{}' | jq '.error // {status, outcome, registryVersionId, reason}'
 export V=<registryVersionId>
 ```
@@ -1302,7 +1081,6 @@ Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/sync
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 {}
@@ -1318,7 +1096,7 @@ it answers with that commit's draft, importing it first if there is none.
 ### 2. See what switching it on would change
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "cf-access-token: $(cloudflared access token -app="$API")" \
   | jq '{status, comparedWith, added: [.markets.added[] | {scope, reviewed}], removed: .markets.removed,
          unserved: .markets.unserved,
          changed: [.markets.changed[] | "\(.scope) \(.field): \(.before) -> \(.after)"], networks}'
@@ -1328,7 +1106,6 @@ Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/changes
-Authorization: Bearer {{TOKEN}}
 ```
 
 Look at `markets.added` (each with `scope` and `reviewed`), `markets.removed`,
@@ -1388,7 +1165,7 @@ The scheduled job's draft of a commit is checked and frozen as soon as it is
 imported, so describing a market needs a new attempt of that commit, held open:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "cf-access-token: $(cloudflared access token -app="$API")" \
   -H 'Content-Type: application/json' \
   -d '{"forceNewAttempt": true, "holdForReview": true, "reason": "describe <chainId>/<deploymentKey>"}' | jq
 export V=<registryVersionId>
@@ -1398,7 +1175,6 @@ Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/sync
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 {"forceNewAttempt": true, "holdForReview": true, "reason": "describe <chainId>/<deploymentKey>"}
@@ -1422,7 +1198,7 @@ described before (step 5).
 ### 2. See what the import read about it
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "cf-access-token: $(cloudflared access token -app="$API")" \
   | jq '.markets.added[] | select(.reviewed | not)'
 ```
 
@@ -1430,7 +1206,6 @@ Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/changes
-Authorization: Bearer {{TOKEN}}
 ```
 
 The new market is the entry of `markets.added` with `"reviewed": false`; its
@@ -1448,14 +1223,13 @@ document:
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/markets/<chainId>/<similar deploymentKey>/overlay" \
-  -H "Authorization: Bearer $TOKEN" | jq .overlay
+  -H "cf-access-token: $(cloudflared access token -app="$API")" | jq .overlay
 ```
 
 Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/{{V}}/markets/<chainId>/<similar deploymentKey>/overlay
-Authorization: Bearer {{TOKEN}}
 ```
 
 Copy the `overlay` object from the answer: it is what step 5 sends, once the
@@ -1492,7 +1266,7 @@ as soon as it is sent.
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/markets/<chainId>/<deploymentKey>/overlay" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" -H 'Content-Type: application/json' \
   -d '{"reason": "describe <chainId>/<deploymentKey>", "overlay": { ... }}' | jq
 ```
 
@@ -1500,7 +1274,6 @@ Postman, for a worker on your own machine:
 
 ```http
 PUT {{API}}/registry/v1/admin/versions/{{V}}/markets/<chainId>/<deploymentKey>/overlay
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 {
@@ -1534,7 +1307,7 @@ has reviewed, so a description somebody else sent first is not overwritten:
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/networks/<chainId>/overlay" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" -H 'Content-Type: application/json' \
   -d '{"reason": "describe <chainId>", "overlay": {"displayName": "<the name the website shows>",
        "assetDisplayOverrides": [], "unwrappedCollateralAssets": [], "priceExceptions": []},
        "expectedDigest": null}' | jq
@@ -1558,7 +1331,7 @@ or switched on by itself: that is yours to do.
 ### 1. Read what changed
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq '.chainCheck'
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq '.chainCheck'
 ```
 
 Each entry of `drifts` names the network, the market (`chainId/deploymentKey`)
@@ -1578,7 +1351,7 @@ registry's feeds would use.
 ### 2. Import the commit again
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/sync" -H "cf-access-token: $(cloudflared access token -app="$API")" \
   -H 'Content-Type: application/json' \
   -d '{"forceNewAttempt": true, "reason": "read the chain again: 130/weth changed the feed of rsETH"}' | jq
 export V=<registryVersionId from the answer>
@@ -1588,7 +1361,6 @@ Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/sync
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 {"forceNewAttempt": true, "reason": "read the chain again: 130/weth changed the feed of rsETH"}
@@ -1653,7 +1425,7 @@ stores what drifted keeps it raised.
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/<previous version id>/rollback" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" -H 'Content-Type: application/json' \
   -d '{"reason":"why", "expectedActiveVersionId":"<the version that is on>"}' | jq
 ```
 
@@ -1661,7 +1433,6 @@ Postman, for a worker on your own machine:
 
 ```http
 POST {{API}}/registry/v1/admin/versions/<previous version id>/rollback
-Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
 {"reason": "why", "expectedActiveVersionId": "<the version that is on>"}
@@ -1690,7 +1461,7 @@ on what you read before could undo a switch made since, even one that
 switched that version off and on again.
 
 A rollback needs nobody's approval: undoing a bad version takes one person,
-with any `admin` token. It goes back one step: to the version the one on
+by any identity with the `admin` role. It goes back one step: to the version the one on
 replaced when it was last activated, if that is older. To go further back,
 roll back again from the version you restored; each step is announced on its
 own. Anything else is refused with `409` and `details.code`
@@ -1723,7 +1494,7 @@ too, under the newest `activate` onto it:
 
 ```sh
 export ON=<the version that is on>
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/${ON:?export it first}" -H "Authorization: Bearer $TOKEN" \
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/${ON:?export it first}" -H "cf-access-token: $(cloudflared access token -app="$API")" \
   | jq -rn '(try input catch error("no answer from the API: run it again")) | if .error then error(if .error.code == "NOT_FOUND" then "not a version" else "refused: \(.error.code), \(.error.message)" end) elif .version == null then error("no answer from the API: run it again") else .version.id as $on | first(.activations[] | select(.targetVersionId == $on and .action == "activate")) | .previousVersionId end'
 ```
 
@@ -1744,7 +1515,7 @@ routing check stopped, or one that did not reach the API, with
 
 ```sh
 export BACK=<the id it printed>
-for id in "$BACK" "$ON"; do (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$id" -H "Authorization: Bearer $TOKEN"; done \
+for id in "$BACK" "$ON"; do (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$id" -H "cf-access-token: $(cloudflared access token -app="$API")"; done \
   | jq -s 'if length != 2 then error("a request did not go out: run it again") else map(.version // error(if .error.code == "NOT_FOUND" or .error == null then "not a version" else "refused: \(.error.code), \(.error.message)" end) | [ .createdAt, .attempt, .id ]) | .[0] < .[1] end'
 ```
 
@@ -1752,7 +1523,6 @@ Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/versions/<the version that is on>
-Authorization: Bearer {{TOKEN}}
 ```
 
 `activations` lists the moves that switched the version on or off, newest
@@ -1777,14 +1547,13 @@ further back, roll back again from the version you restored: the newest
 One request tells you whether the registry is well:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "cf-access-token: $(cloudflared access token -app="$API")" | jq
 ```
 
 Postman, for a worker on your own machine:
 
 ```http
 GET {{API}}/registry/v1/admin/status
-Authorization: Bearer {{TOKEN}}
 ```
 
 **You should see** `"alerts": []`. Everything else in the answer is context:
@@ -1815,10 +1584,9 @@ When `alerts` is not empty, each name says what to do:
 | `cache-unreadable` | The KV namespace itself did not answer | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails |
 
 A monitor sends this request alone, `GET $API/registry/v1/admin/status` at
-the environment's `https://` address, every few minutes, with a `monitor`
-token of its own, and alerts when `alerts` is not empty, or when the request
-fails. It runs no routing check, so give it no other token: its role reads
-the status and nothing else.
+the environment's `https://` address, every few minutes. It sends the two
+service-token headers from [Cloudflare Access](#cloudflare-access) and alerts
+when `alerts` is not empty or the request fails.
 
 ## What the registry keeps
 
@@ -1851,7 +1619,7 @@ Every error answer of the registry is the envelope
 `{"error": {"code", "message", "requestId", "details"}}`: below,
 `503 UPSTREAM_UNAVAILABLE` names the status and `error.code`, and a code such
 as `SOURCE_REQUEST_FAILED` is the answer's `details.code`. The worker logs
-every `5xx`, `401` and `403` answer of the registry under its `requestId`, and
+every `5xx` and `403` answer of the registry under its `requestId`, and
 every import a sync request runs under the `requestId` of its answer — a
 refusal, such as a `409`, as the warning `registry sync refused`; any other
 refusal is explained by the answer alone, but for `422` "validation failed",
@@ -1870,14 +1638,18 @@ whose reasons are in the draft it names.
 | A network under `chainCheck.unreadable` in `/admin/status` | The check of the chain could not read that network, for the reason it names — most often `CHAIN_REQUEST_FAILED`, as in the row above. Nothing new is known about its markets: it raises no `chain-drift` of its own and clears none, since a drift found there before stays, with the `seenAt` of the last read that found it. The warning `registry chain not read` in the worker's log has the cause | Fix the proxy for that network. The check reads it again at the next hourly invocation, until it has read every network |
 | `chain-drift` in `/admin/status` | The chain answers a market's feed or collateral otherwise than the version on stores it | [A market that changed on chain](#a-market-that-changed-on-chain) |
 | `422`, `details.code` `OVERLAY_CREATION_BLOCK_WRONG`, writing an overlay, the seed among them | A `creationBlock` the document changes is not the block the market's Comet was deployed in; the message says whether it is before the deployment, after it, or past the latest block. Nothing was written | Send the block the chain's explorer gives as the Comet's "Contract Creation" (step 4 of [Describing a new market](#describing-a-new-market)). From the seed, the file's block is wrong, or the key now names another Comet: see step 3 of [the first bring-up](#3-send-the-seed) |
-| `401`, "the bearer token is not valid" | The token is not one the environment lists: a wrong one, or its hash in its place | Use the token itself; check it as step 5 of [The admin tokens](#the-admin-tokens) says |
-| `401`, "the bearer token has expired" | Your token's `notAfter` has passed: it was rotated out | Use the token that replaced it, or ask the environment's owner for one |
-| `403`, "the token … has the role …, and this route needs …" | Your token's role does not reach the route; `details.requiredRole` names the role that does | Ask for a token with that role, or ask its holder to make the change |
-| `403`, "the administrative API is misconfigured in this environment: …", or "… is not configured …" | The environment has no token in its list, or a list the worker cannot read, so every token is refused | Step 5 of [The admin tokens](#the-admin-tokens) says what each message means and what to do |
-| `403`, `details.code` `HTTPS_REQUIRED`, "the administrative API takes requests over https only", or a `301` to the `https://` address | The request was sent to an `http://` address. The worker refused it without reading its token — or, on a custom domain whose zone redirects `http` itself, Cloudflare redirected it before the worker ran — but the token crossed the network in clear text to get there | Send it to the `https://` address ([Before you start](#before-you-start)), and drop the token as one that may have leaked ([The admin tokens](#the-admin-tokens)): its holder is given a new one. A redirect is the zone's, and may stay ([Before you start](#before-you-start)) |
+| `403 FORBIDDEN`, `ACCESS_REQUIRED` | The worker lacks the Access context for this audience or a deployed request lacks the assertion | Check the application path, audience and login |
+| `403 FORBIDDEN`, `ACCESS_TOKEN_INVALID` | The assertion failed verification | Check the worker log under the request id for the reason |
+| `403 FORBIDDEN`, `NOT_AN_ADMIN` | The identity is unlisted or cannot be recorded as an actor | Check its lowercase email or client ID against the environment's role list |
+| `403 FORBIDDEN` with `details.role` and `details.requiredRole` | The identity lacks the required role | Ask someone with the required role to make the change |
+| `403 FORBIDDEN`, `details.code: ACCESS_NOT_CONFIGURED` | The team domain or audience tag is missing, or the role list is empty | Set the missing values for the environment and deploy |
+| `403 FORBIDDEN`, `details.code: ACCESS_MISCONFIGURED` | A setting is malformed. The message names it and the log gives the reason | Correct the setting and deploy |
+| `403 FORBIDDEN`, `details.code: CROSS_SITE_REQUEST` | The request has a different `Origin` or a `Sec-Fetch-Site` value other than `same-origin` or `none` | Make the browser request from the API's own origin |
+| `503 UPSTREAM_UNAVAILABLE` during authentication | The worker could not read the team's signing keys | Check Access availability and the team domain |
+| `403`, `HTTPS_REQUIRED` | The worker received the request over plain HTTP outside loopback | Use the checked HTTPS address and revoke any exposed credential |
 | `413` | The request body is larger than the route takes | Send less: a directory of overlays in several requests |
-| `429`, "too many administrative requests from this address" | More than 60 administrative requests in a minute from your address — over IPv6, from your /64 — whatever they were: every request under `/registry/v1/admin/` that comes over `https`, or over `http` to a worker on your own machine, is counted by address before its token is checked, a wrong token or a path no route takes included, and the right token is refused too once the address has spent its budget. The count is approximate ([API.md](./API.md#registry-v1)): a fast burst can get about twice the budget through before the first `429`, and until the counts settle a `401` can still follow a `429` | Wait the seconds its `Retry-After` names — a minute at most — from the first `429`, whatever is answered after it. A script in a loop, or a monitor sharing your address, is what spends it |
-| `429`, "too many … requests with this token" | More than 30 administrative requests in a minute with your token, counted per family of routes. Reads count too, and every read shares one budget, while each kind of command has its own; anyone using your token spends it with you. The count is approximate, as the address's is | Wait the seconds its `Retry-After` names. A monitor polls with a `monitor` token of its own, which spends nothing of yours |
+| `429`, "too many administrative requests from this address" | The address budget is 60 requests per minute (one budget per IPv6 /64), before identity or route checks | Wait the seconds in `Retry-After` |
+| `429`, "too many … requests from this identity" | The budget is 30 requests per minute per identity and route family. All reads share one family | Wait the seconds in `Retry-After`. Give the monitor its own service token |
 | `422`, `details.code` `OVERLAY_FEED_UNREADABLE`, writing an overlay | A feed the overlay names does not answer its decimals on that chain: it reverts, or nothing is deployed at that address there — most often a feed of another chain | Check the address against the chain's feed; a `503` instead is the node provider not answering, and worth trying again |
 | `409` writing overlays, "… registry version cannot be changed" or "is no longer importing" | The draft is no longer open: it was validated, switched on, or replaced by a newer attempt of its commit (`GET /registry/v1/admin/versions/<id>` says which) | Look for the newest open draft first (`GET /registry/v1/admin/versions?status=importing`) and continue there; start a new attempt (step 1 with `forceNewAttempt`) only if there is none |
 | `409` on validate, "the import … is still running" | The import has not finished | Send step 1 again until it completes |
@@ -1885,7 +1657,7 @@ whose reasons are in the draft it names.
 | `409` writing an overlay, "is no longer the one this was decided against" or "changed while this overlay was being written" | Somebody changed the draft between your read and your write | Read the overlay again — `GET …/markets/<chainId>/<deploymentKey>/overlay` or `GET …/networks/<chainId>/overlay`, whose answer has its `digest` — redo your change on it, and send it with that digest as `expectedDigest`, or under the document's key in `expectedDigests` of a `PUT …/overlays` |
 | `409` writing an overlay, "already has that slug", "is already the default" or "cannot carry a reward price feed" | The document conflicts with the rest of the draft: another market of the network keeps that slug, another market is the default, or the market's rewards contract names no reward token. The draft is open, and nothing was written | Change the document, not the draft. Choose another slug, or move it with both markets in one `PUT …/overlays`; move the default the same way, both markets in one request. Read both first, and send each one's `digest` under its key in `expectedDigests` (`{"1/usdc": "<digest>", "1/weth": "<digest>"}`), so a change made to either since is not undone. A market without a reward token takes `"rewardPriceFeed": null` and both rewards capabilities `false` |
 | `409` on activate, rollback or approve, "the active version is …", "the active version changed to … while this … was decided" or "other moves were written while this … was decided" | Somebody switched another version on after you looked, or while your request was deciding, or switched one on and back. Nothing of yours was recorded | Read the status again and decide again |
-| `409` on activate, `details.code` `APPROVAL_REQUIRED` | No approval of the version you may switch it on with: none was given, or it was given by you or another token of your name, has expired, was used, or was given while another version was on — the message names the version an approval is needed against. "Was no longer in force when it was written" is an approval that expired between the check of your request and its write | Have another admin approve it again, against the version on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)), then switch it on |
+| `409` on activate, `details.code` `APPROVAL_REQUIRED` | No approval of the version you may switch it on with: none was given, or it was given by your identity, has expired, was used, or was given while another version was on — the message names the version an approval is needed against. "Was no longer in force when it was written" is an approval that expired between the check of your request and its write | Have another admin approve it again, against the version on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)), then switch it on |
 | `409` on rollback, `details.code` `ROLLBACK_TARGET_INVALID` | A rollback goes back one step only, to the version the one on replaced when it was last activated, if that is older. This one is another — two steps back or more, never on, or newer — or nothing is on, or the version on was switched on in place of a newer one. The message names the version a rollback may restore now, or says that none may | Roll back to the version the message names, one step at a time, as [Switching back](#switching-back) says. To switch on any other version, approve it and activate it (steps 5 to 7 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `400` on approve, "expectedActiveVersionId is required" | The approval does not say which version on its changes were read against | Read the changes, and send the version on as `expectedActiveVersionId` — `comparedWith` in their answer, or `null` when nothing is on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `400` on approve, "expectedSnapshotChecksum is required" or "must be the 64 lowercase hex characters" | The approval does not name the snapshot whose changes were read, or names it in another form | Read the changes, and approve from them as step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) does, which sends their `snapshotChecksum` as `expectedSnapshotChecksum` |

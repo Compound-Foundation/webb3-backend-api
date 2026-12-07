@@ -6,7 +6,6 @@ import { createTestHarness } from 'wrangler';
 
 import type { Env } from '../../../entrypoint.js';
 import type { Address } from '../../../lib/model/comet-registry.js';
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import { activeSnapshot, cacheDepsOf } from '../../../src/registry/cache.js';
 import { CHECK_KEY, checkChain } from '../../../src/registry/drift.js';
 import { activateVersion, activationStatements, markInvalid, recordValidationResults } from '../../../src/registry/repository.js';
@@ -15,6 +14,7 @@ import { registryStatus } from '../../../src/registry/status.js';
 import { applyMigrations } from '../../util/d1.js';
 import { FakeChain, fakeChain } from '../../util/fake-chain.js';
 import { activateSeeded, approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
+import { credentials, serveCerts } from '../../util/access.js';
 import { registryWorker } from '../../util/registry-worker.js';
 
 /*
@@ -24,21 +24,19 @@ import { registryWorker } from '../../util/registry-worker.js';
  * and each condition worth waking someone for names itself, so a check can be
  * "alerts is empty" without the monitor knowing the registry's rules.
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
-const SECRETS     = {
-  COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([ { name: 'test-admin', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null } ]),
-};
+const ADMIN_TOKEN = 'test-admin';
+const ADMINS      = [ { id: ADMIN_TOKEN, role: 'admin' as const } ];
 
-const server = createTestHarness({ workers: [ registryWorker(SECRETS) ] });
+const server = createTestHarness({ workers: [ registryWorker(ADMINS) ] });
 
 // the worker again, with `vars` set over the ones wrangler.toml gives it, until the next freshDatabase
 async function withVars(vars: Record<string, string>): Promise<void> {
-  await server.update({ workers: [ { ...registryWorker(SECRETS), vars } ] });
+  await server.update({ workers: [ { ...registryWorker(ADMINS), vars } ] });
 }
 
-// the worker again, with secrets set beside its token list, until the next freshDatabase
+// the worker again, with secrets set beside its role list, until the next freshDatabase
 async function withSecrets(secrets: Record<string, string>): Promise<void> {
-  await server.update({ workers: [ registryWorker({ ...SECRETS, ...secrets }) ] });
+  await server.update({ workers: [ registryWorker(ADMINS, secrets) ] });
 }
 
 t.before(async () => {
@@ -46,8 +44,14 @@ t.before(async () => {
 });
 t.teardown(() => server.close());
 
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
+
+// the Access token of each identity the suite sends as
+const as = await credentials([ ADMIN_TOKEN ]);
+
 const snapshot = loadRegistrySnapshotFixture();
-const auth     = { 'Authorization': `Bearer ${ADMIN_TOKEN}` };
+const auth     = { ...as(ADMIN_TOKEN) };
 
 type Status = {
   environment: string,
@@ -892,9 +896,9 @@ t.test('the webhook is named by whether it is set, and raised when it is set wro
   t.same(off.notifications, { webhook: 'off' }, 'and it is off');
 });
 
-t.test('the status is behind the admin token', async t => {
+t.test('the status is behind Access', async t => {
   await freshDatabase();
-  t.equal((await server.fetch('/registry/v1/admin/status')).status, 401, 'an anonymous caller is refused');
+  t.equal((await server.fetch('/registry/v1/admin/status')).status, 403, 'an anonymous caller is refused');
   t.equal(
     (await server.fetch('/registry/v1/admin/status', { method: 'POST', headers: auth, body: '{}' })).status,
     405,

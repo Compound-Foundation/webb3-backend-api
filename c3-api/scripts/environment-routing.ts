@@ -3,12 +3,10 @@ import { execFileSync } from 'node:child_process';
 import { environmentOf, refuse, takesHost } from './environment.js';
 
 /*
- * Checks, before a token is sent to the environment's address, how
- * Cloudflare routes it, which the configuration cannot show.
- * REGISTRY_RUNBOOK.md runs it before it sets API, in "Before you start" and
- * in step 4 of "The admin tokens", so that API is set only to an address
- * this check took, and again in every command that sends a token, before
- * the request, so that a route changed since stops it.
+ * Checks how Cloudflare routes the environment's address before an Access
+ * token is sent. REGISTRY_RUNBOOK.md runs this in "Before you start" when
+ * setting API for "Cloudflare Access", and again before each request so a
+ * route changed since stops it.
  *
  *   npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-routing.js
  *
@@ -29,9 +27,9 @@ import { environmentOf, refuse, takesHost } from './environment.js';
  *   known issues.
  * An API that is set, even to nothing, must be the domain's address, and
  * this machine's clock must be within an hour of Cloudflare's, which its
- * answers carry: step 4 counts a rotation's 30 days by it. It refuses, and
- * prints nothing, on anything else, a request that Cloudflare refuses among
- * them, and it never prints the login, nor lets Wrangler write it to its log.
+ * answers carry, since cloudflared tells by it whether an Access login has
+ * expired. It refuses, and prints nothing, on anything else, a request that
+ * Cloudflare refuses among them, and it never prints the login, nor lets Wrangler write it to its log.
  * An API of a worker on this machine needs no check: a token sent there never
  * leaves it. It reads Cloudflare's own API, whatever the shell says, and,
  * through scripts/environment.ts, as the address read does, refuses while a
@@ -129,7 +127,7 @@ async function read(path: string, purpose: string): Promise<unknown> {
     }
     const skew = Date.now() - told;
     if (Math.abs(skew) > CLOCK_SKEW_MS) {
-      refuse(`this machine's clock is ${Math.round(Math.abs(skew) / 60_000)} minutes ${skew > 0 ? 'ahead of' : 'behind'} Cloudflare's: set it right, since step 4 counts a rotation's 30 days by it`);
+      refuse(`this machine's clock is ${Math.round(Math.abs(skew) / 60_000)} minutes ${skew > 0 ? 'ahead of' : 'behind'} Cloudflare's: set it right, since cloudflared tells by it whether an Access login has expired`);
     }
     clockChecked = true;
   }

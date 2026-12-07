@@ -30,8 +30,8 @@ d1_databases = [
     { binding = "APP_DB", database_name = "c3-api-local", database_id = "local:c3-api", migrations_dir = "migrations" },
 ]
 
-# [3] every registry admin request, reads included, is limited per admin
-# token and route family, and before its token is checked, per client
+# [3] every registry admin request, reads included, is limited per Access
+# identity and route family, and before its identity is checked, per client
 # address; every environment needs its own namespace ids
 ratelimits = [
     { name = "REGISTRY_ADMIN_RATE_LIMITER", namespace_id = "1001", simple = { limit = 30, period = 60 } },
@@ -62,10 +62,9 @@ FLAGS_ETH_COMPUTATION_INDEX_BIAS = "default"
 # environment repeats them. A number is a whole number, and empty is its
 # default; a value the registry does not take is named by the status as
 # configuration-invalid. Its secrets never go here (.dev.vars.example): the
-# admin tokens, COMET_REGISTRY_ADMIN_TOKENS, the webhook every version
-# switched on or approved is announced to, COMET_REGISTRY_WEBHOOK_URL, whose
-# URL is a credential, and in every deployed environment
-# COMET_GITHUB_TOKEN
+# webhook every version switched on or approved is announced to,
+# COMET_REGISTRY_WEBHOOK_URL, whose URL is a credential, and in every deployed
+# environment COMET_GITHUB_TOKEN
 COMET_SOURCE_REPOSITORY = "Compound-Foundation/comet"
 COMET_SOURCE_REF = "main"
 COMET_UPSTREAM_CHECK_INTERVAL_S = "86400"
@@ -74,9 +73,37 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+# [5] the Cloudflare Access application in front of /registry/v1/admin, and
+# who may call it with which role (src/http/access-auth.ts). An identity is a
+# person's email or a service token's client ID, in lowercase, listed once;
+# the roles nest: monitor, reader, operator, admin. A change to who is an
+# admin is a change to this file, reviewed as one. Without an audience tag or
+# without anyone listed, the admin API refuses every request. vars are not
+# inherited, so every environment states all three. Locally, `[access.dev]`
+# below admits every request as one identity; a version is switched on by two
+# admins, so the list has a second, which a local bring-up becomes by
+# changing the identity there and restarting `wrangler dev`
+# (REGISTRY_RUNBOOK.md, The preflight)
+ACCESS_TEAM_DOMAIN = "c3-api-local.cloudflareaccess.com"
+ACCESS_AUD = "c3-api-local-admin"
+COMET_REGISTRY_ADMINS = [
+    { id = "local-admin@example.com", role = "admin" },
+    { id = "local-approver@example.com", role = "admin" },
+]
 
 [[vars.URL_SERVICE_BINDING_OVERRIDES]]
 # we don't need to map any URLs to service bindings, there are none [1]
+
+# [5] what `wrangler dev` and the test harness give every request as Cloudflare
+# Access would: the application's audience tag, and who logged in. No deployed
+# environment reads it. Named environments inherit it, but `wrangler dev --env
+# <name>` admits nobody by it: its audience is not theirs, and outside the
+# local environment a request needs a token
+[access.dev]
+aud = "c3-api-local-admin"
+
+[access.dev.identity]
+email = "local-admin@example.com"
 
 [env.stage.vars]
 DEBUG = ""
@@ -91,6 +118,18 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+# [5] the stage Access application (REGISTRY_RUNBOOK.md, Cloudflare Access).
+# TODO: replace the example identities with the people and the monitor's
+# service token client ID, then set ACCESS_AUD to the application's audience
+# tag, in the same change: the audience tag is what opens the API
+ACCESS_TEAM_DOMAIN = "sweet-bird-2287.cloudflareaccess.com"
+ACCESS_AUD = ""
+COMET_REGISTRY_ADMINS = [
+    { id = "admin-one@example.com", role = "admin" },
+    { id = "admin-two@example.com", role = "admin" },
+    { id = "operator-one@example.com", role = "operator" },
+    { id = "00000000000000000000000000000000.access", role = "monitor" },
+]
 
 [[env.stage.vars.URL_SERVICE_BINDING_OVERRIDES]]
 host    = "node-provider-v3-api.compound.xyz"
@@ -135,6 +174,11 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+# [5] production has no Access application yet, so its admin API refuses
+# every request until ACCESS_AUD and the list are set
+ACCESS_TEAM_DOMAIN = "sweet-bird-2287.cloudflareaccess.com"
+ACCESS_AUD = ""
+COMET_REGISTRY_ADMINS = []
 
 [[env.production.vars.URL_SERVICE_BINDING_OVERRIDES]]
 host    = "node-provider-v3-api.compound.xyz"

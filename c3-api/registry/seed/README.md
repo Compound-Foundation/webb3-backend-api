@@ -35,11 +35,11 @@ Steps 2 and 3 of
 from the root of a checkout: check that the draft holds every market of the
 file under the Comet the companion names, then send it, each request behind
 the runbook's routing check, in the same command, as every request there
-that carries a token is.
+that carries an Access token is. Omit the Access header locally.
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PUT "$API/registry/v1/admin/versions/$V/overlays" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "cf-access-token: $(cloudflared access token -app="$API")" -H 'Content-Type: application/json' \
   --data-binary @c3-api/registry/seed/production.json | jq '.error // {changed, unreviewed}'
 ```
 
@@ -58,7 +58,7 @@ holds, the networks, the markets and their `expectedDigests` together — a key
 in `expectedDigests` without its document is refused with `400`:
 
 ```sh
-(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "Authorization: Bearer $TOKEN" > changes.json &&
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/changes" -H "cf-access-token: $(cloudflared access token -app="$API")" > changes.json &&
 jq --slurpfile changes changes.json '
   ([ $changes[0].networks.added[].chainId | tostring ] + [ $changes[0].markets.added[].scope ]) as $held
   | (.networks, .markets, .expectedDigests) |= with_entries(select(.key | IN($held[])))

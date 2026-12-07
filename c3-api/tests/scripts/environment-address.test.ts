@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /*
- * REGISTRY_RUNBOOK.md sets API from this, in "Before you start" and in step 4
- * of "The admin tokens", so the requests go to the environment ENVIRONMENT
+ * REGISTRY_RUNBOOK.md sets API from this in "Before you start" for the
+ * "Cloudflare Access" application, so requests go to the environment ENVIRONMENT
  * names, the one every Wrangler command of the runbook targets. An
  * environment is read as Wrangler deploys it; one not deployed to one custom
  * domain is refused, and nothing is printed for API to take.

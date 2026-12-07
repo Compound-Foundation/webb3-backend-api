@@ -1,98 +1,158 @@
 import t from 'tap';
 
-import { randomUUID } from 'node:crypto';
-
 import { createTestHarness } from 'wrangler';
 
 import type { Env } from '../../../entrypoint.js';
-import { ROLES, sha256Hex } from '../../../src/http/bearer-auth.js';
-import type { Role } from '../../../src/http/bearer-auth.js';
+import { ROLES } from '../../../src/http/access-auth.js';
+import type { Role } from '../../../src/http/access-auth.js';
 import { ROUTES } from '../../../src/registry/admin-router.js';
 
+import { LOCAL_IDENTITY, MONITOR, accessToken, asPerson, asServiceToken, serveCerts } from '../../util/access.js';
 import { applyMigrations } from '../../util/d1.js';
 import { registryWorker } from '../../util/registry-worker.js';
 
 /*
  * What protects the administrative API, exercised through the worker: the
- * tokens and their roles, the two limiters, and the size of what a caller may
- * send.
+ * Cloudflare Access identity and its role, the two limiters, and the size of
+ * what a caller may send.
  *
  * The registry's admin routes can rebuild and switch what the registry
  * serves, so the interesting cases are the ones where something is refused:
  * an answer that is refused cheaply, refused before it says anything about
- * the registry, and refused the same way whatever the caller guessed.
+ * the registry, and refused the same way whatever the caller sent.
+ *
+ * `[access.dev]` in wrangler.toml gives every request the Access context of
+ * the tests' application, as Access does a request it admitted; who sent it
+ * is the token it carries, signed by the tests' team (util/access.ts).
  */
-// the token most cases send: alice's, an admin's
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
-
-// a token of the list for each role, held by somebody of that role's name
-const ROLE_TOKENS: Record<Role, string> = {
-  monitor:  'registry-monitor-token-for-tests',
-  reader:   'registry-reader-token-for-tests',
-  operator: 'registry-operator-token-for-tests',
-  admin:    'registry-admin-role-token-for-tests',
-};
-
-// a holder rotating a token: the one rotated out has expired, the one rotated in has not
-const ROTATED_OUT = 'registry-rotated-out-token-for-tests';
-const ROTATED_IN  = 'registry-rotated-in-token-for-tests';
-
-const listed = async (name: string, token: string, role: Role, notAfter: string | null = null) =>
-  ({ name, sha256: await sha256Hex(token), role, notAfter });
+// the identity most cases send as: alice, an admin
+const ADMIN = 'alice';
 
 /*
- * The worker stores only the hashes of the tokens it lists, so the harness is
- * given the hashes and the tests present the tokens themselves.
+ * An identity of the list for each role, named by its role. The monitor is a
+ * service token, as the status monitor is, named by its client ID.
  */
-const SECRETS = {
-  COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([
-    await listed('alice', ADMIN_TOKEN, 'admin'),
-    ...await Promise.all(ROLES.map(role => listed(role, ROLE_TOKENS[role], role))),
-    await listed('rotating', ROTATED_OUT, 'operator', '2026-01-01T00:00:00Z'),
-    await listed('rotating', ROTATED_IN, 'operator'),
-  ]),
+const ROLE_IDENTITIES: Record<Role, string> = {
+  monitor:  MONITOR,
+  reader:   'reader',
+  operator: 'operator',
+  admin:    'admin',
 };
 
-const server = createTestHarness({ workers: [ registryWorker(SECRETS) ] });
+const ADMINS = [
+  { id: ADMIN, role: 'admin' as const },
+  ...ROLES.map(role => ({ id: ROLE_IDENTITIES[role], role })),
+];
+
+const server = createTestHarness({ workers: [ registryWorker(ADMINS) ] });
 
 t.before(async () => {
   await server.listen();
 });
 t.teardown(() => server.close());
 
-const auth = { 'Authorization': `Bearer ${ADMIN_TOKEN}` };
+// the team's keys, which the worker reads to verify a token
+serveCerts(t);
 
-async function freshDatabase(): Promise<D1Database> {
+const auth = await asPerson(ADMIN);
+
+// the headers of each role's identity: a person's token, or for the monitor a service token's
+async function asRole(role: Role): Promise<Record<string, string>> {
+  return role === 'monitor' ? asServiceToken(ROLE_IDENTITIES.monitor) : asPerson(ROLE_IDENTITIES[role]);
+}
+
+/*
+ * A worker with an empty, migrated database, and the role list the harness
+ * started with, or the one `worker` gives. A reset restores what the harness
+ * started with, so a test that changes the worker leaves none of it behind.
+ */
+async function freshDatabase(worker?: ReturnType<typeof registryWorker>): Promise<D1Database> {
   await server.reset();
+  if (worker !== undefined) {
+    await server.update({ workers: [ worker ] });
+  }
   const { APP_DB } = await server.getWorker<Env>().getEnv();
   await applyMigrations(APP_DB);
   return APP_DB;
 }
 
-t.test('the token is what the routes are behind, and nothing else', async t => {
+/*
+ * A request reaches the worker only once Access has admitted it, and is
+ * served only as the identity of an Access token that verifies. A token that
+ * does not is refused with one code, whatever is wrong with it; a request
+ * without one is the identity `[access.dev]` names, which this list does not.
+ */
+t.test('the Access token is what the routes are behind, and nothing else', async t => {
   await freshDatabase();
 
-  const cases: Array<[ string, Record<string, string> | undefined ]> = [
-    [ 'no header',        undefined ],
-    [ 'another scheme',   { 'Authorization': `Basic ${ADMIN_TOKEN}` } ],
-    [ 'an empty token',   { 'Authorization': 'Bearer ' } ],
-    [ 'the token hash',   { 'Authorization': `Bearer ${await sha256Hex(ADMIN_TOKEN)}` } ],
-    [ 'a prefix of it',   { 'Authorization': `Bearer ${ADMIN_TOKEN.slice(0, -1)}` } ],
-    [ 'more after it',    { 'Authorization': `Bearer ${ADMIN_TOKEN} garbage` } ],
+  const token = await accessToken({ email: ADMIN });
+  const other = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([ 1, 0, 1 ]), hash: 'SHA-256' },
+    true,
+    [ 'sign', 'verify' ],
+  ) as CryptoKeyPair;
+  const invalid: Array<[ string, Record<string, string> ]> = [
+    [ 'garbage',                  { 'Cf-Access-Jwt-Assertion': 'garbage' } ],
+    [ 'a forged signature',       { 'Cf-Access-Jwt-Assertion': await accessToken({ email: ADMIN }, { key: other.privateKey }) } ],
+    [ 'an expired token',         { 'Cf-Access-Jwt-Assertion': await accessToken({ email: ADMIN }, { claims: { exp: Math.floor(Date.now() / 1000) - 3600 } }) } ],
+    [ 'another application\'s',   { 'Cf-Access-Jwt-Assertion': await accessToken({ email: ADMIN }, { claims: { aud: [ 'another-application' ] } }) } ],
+    [ 'another team\'s',          { 'Cf-Access-Jwt-Assertion': await accessToken({ email: ADMIN }, { claims: { iss: 'https://another.cloudflareaccess.com' } }) } ],
+    [ 'a truncated token',        { 'Cf-Access-Jwt-Assertion': token.slice(0, -2) } ],
   ];
-  for (const [ name, headers ] of cases) {
-    const response = await server.fetch('/registry/v1/admin/status', headers === undefined ? {} : { headers });
-    t.equal(response.status, 401, `${name} is refused`);
-    const body = await response.json() as { error: { code: string, message: string } };
-    t.equal(body.error.code, 'UNAUTHORIZED', 'with one code for every way of getting it wrong');
-    t.notMatch(body.error.message, /registry-admin-token/, 'and nothing of what was presented');
+  for (const [ name, headers ] of invalid) {
+    const response = await server.fetch('/registry/v1/admin/status', { headers });
+    t.equal(response.status, 403, `${name} is refused`);
+    const body = await response.json() as { error: { code: string, message: string, details: unknown } };
+    t.same([ body.error.code, body.error.message, body.error.details ], [
+      'FORBIDDEN', 'the Cloudflare Access token is not valid', { code: 'ACCESS_TOKEN_INVALID' },
+    ], 'with one answer for every way of getting it wrong');
   }
 
-  t.equal((await server.fetch('/registry/v1/admin/status', { headers: auth })).status, 200,
-    'the token itself is accepted');
-  const spaced = { 'Authorization': `bearer   ${ADMIN_TOKEN}` };
-  t.equal((await server.fetch('/registry/v1/admin/status', { headers: spaced })).status, 200,
-    'and so is it after the scheme in any case and more than one space');
+  for (const [ name, headers ] of [
+    [ 'no token', {} ],
+    [ 'an empty one', { 'Cf-Access-Jwt-Assertion': '' } ],
+    [ 'the token as a bearer token', { 'Authorization': `Bearer ${token}` } ],
+  ] as const) {
+    const response = await server.fetch('/registry/v1/admin/status', { headers });
+    t.equal(response.status, 403, `${name} is refused`);
+    const body = await response.json() as { error: { message: string, details: unknown } };
+    t.same([ body.error.message, body.error.details ], [
+      `${LOCAL_IDENTITY} is not an administrator of this environment`, { code: 'NOT_AN_ADMIN' },
+    ], 'as the identity [access.dev] names, which the list does not');
+  }
+
+  const stranger = await server.fetch('/registry/v1/admin/status', { headers: await asPerson('mallory@example.com') });
+  t.equal(stranger.status, 403, 'a person Access admitted whom the list does not name is refused');
+  t.match(await stranger.json(), { error: { message: 'mallory@example.com is not an administrator of this environment' } });
+
+  t.equal((await server.fetch('/registry/v1/admin/status', { headers: auth })).status, 200, 'a listed identity is served');
+  const shouted = { 'Cf-Access-Jwt-Assertion': await accessToken({ email: ADMIN.toUpperCase() }) };
+  t.equal((await server.fetch('/registry/v1/admin/status', { headers: shouted })).status, 200,
+    'and so is it whatever the case of its email');
+});
+
+/*
+ * The status monitor is an Access service token, named by its client ID,
+ * which the list gives the monitor role.
+ */
+t.test('a service token is taken by its client ID, with the role the list gives it', async t => {
+  await freshDatabase();
+
+  const monitor = await asServiceToken(ROLE_IDENTITIES.monitor);
+  t.equal((await server.fetch('/registry/v1/admin/status', { headers: monitor })).status, 200, 'the monitor reads the status');
+  t.equal((await server.fetch('/registry/v1/admin/versions', { headers: monitor })).status, 403, 'and nothing its role does not reach');
+});
+
+/*
+ * With no token, the local environment takes the identity `[access.dev]`
+ * names, so `wrangler dev` needs no Access login; listed, it is served.
+ */
+t.test('locally, a request without a token is the identity [access.dev] names', async t => {
+  await freshDatabase(registryWorker([ { id: LOCAL_IDENTITY, role: 'reader' } ]));
+
+  t.equal((await server.fetch('/registry/v1/admin/versions')).status, 200, 'served with the role the list gives it');
+  const operator = await server.fetch('/registry/v1/admin/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  t.equal(operator.status, 403, 'and no more');
 });
 
 t.test('an administrative body is bounded', async t => {
@@ -117,8 +177,8 @@ t.test('an administrative body is bounded', async t => {
   t.equal(wrongType.status, 400, 'and so is a body that is not JSON');
 
   /*
-   * An unauthenticated oversized body is refused as an unauthenticated
-   * request, not as an oversized one: the token is checked first, so nothing
+   * An oversized body from somebody the list does not name is refused for
+   * who sent it, not for its size: the identity is checked first, so nothing
    * about the routes is learned by sending garbage at them.
    */
   const anonymous = await server.fetch('/registry/v1/admin/sync', {
@@ -126,7 +186,8 @@ t.test('an administrative body is bounded', async t => {
     headers: { 'Content-Type': 'application/json' },
     body:    oversized,
   });
-  t.equal(anonymous.status, 401);
+  t.equal(anonymous.status, 403);
+  t.match(await anonymous.json(), { error: { details: { code: 'NOT_AN_ADMIN' } } });
 });
 
 /*
@@ -172,7 +233,7 @@ t.test('administrative requests are rate limited per route family', async t => {
   }
   // every read route is one family, so the reads the status spent are another read's too
   const versions = await server.fetch('/registry/v1/admin/versions', { headers: auth });
-  const monitor  = await server.fetch('/registry/v1/admin/status', { headers: { 'Authorization': `Bearer ${ROLE_TOKENS.monitor}` } });
+  const monitor  = await server.fetch('/registry/v1/admin/status', { headers: await asRole('monitor') });
   t.equal(windowOf(Date.now()), window, 'the requests were counted in one window of the limiter');
 
   t.not(refused, null, 'the limiter refuses a caller that keeps going');
@@ -184,7 +245,7 @@ t.test('administrative requests are rate limited per route family', async t => {
   t.equal(body.error.code, 'RATE_LIMITED', 'with the code a script backs off on');
   t.equal(refused.headers.get('retry-after'), '60', 'and how long to back off for: the period the limiter counts in');
   t.equal(versions.status, 429, 'every read shares one budget: another read route is refused as well');
-  t.equal(monitor.status, 200, 'and the budget is the token\'s: a monitor polling with a token of its own reads on');
+  t.equal(monitor.status, 200, 'and the budget is the identity\'s: a monitor polling with a service token of its own reads on');
 
   /*
    * Reads and activations are counted separately, so a monitor polling the
@@ -202,46 +263,46 @@ t.test('administrative requests are rate limited per route family', async t => {
 
 /*
  * Every request under the administrative prefix spends from the budget of the
- * address it comes from (CF-Connecting-IP) before its token is checked: a
- * caller guessing tokens, or paths, pays for every guess, and once the budget
- * is spent a right guess from that address is refused like the others.
- * Another address has a budget of its own.
+ * address it comes from (CF-Connecting-IP) before its identity is checked: a
+ * caller probing paths, or sending tokens that do not verify, pays for every
+ * one, and once the budget is spent a listed identity from that address is
+ * refused like the others. Another address has a budget of its own.
  */
-t.test('administrative requests are rate limited per address, before the token is checked', async t => {
+t.test('administrative requests are rate limited per address, before the identity is checked', async t => {
   await freshDatabase();
 
   const LIMIT   = 60;
   const guesser = '198.51.100.7';
   const from    = (address: string, headers: Record<string, string> = {}) => ({ headers: { 'CF-Connecting-IP': address, ...headers } });
-  const bearer  = (token: string) => ({ 'Authorization': `Bearer ${token}` });
+  const sending = (token: string) => (token === ADMIN ? auth : { 'Cf-Access-Jwt-Assertion': token });
 
   const window   = await startOfWindow();
   const statuses = new Set<number>();
-  // half the budget enumerating paths no route takes, half guessing tokens
+  // half the budget enumerating paths no route takes, half sending tokens that do not verify
   for (let attempt = 0; attempt < LIMIT; attempt++) {
     const response = attempt % 2 === 0
       ? await server.fetch(`/registry/v1/admin/guess-${attempt}`, from(guesser))
-      : await server.fetch('/registry/v1/admin/status', from(guesser, bearer(`wrong-${attempt}`)));
+      : await server.fetch('/registry/v1/admin/status', from(guesser, sending(`wrong-${attempt}`)));
     statuses.add(response.status);
   }
-  t.same([ ...statuses ].sort(), [ 401, 404 ], 'the budget is spent on answers that refuse the guess');
+  t.same([ ...statuses ].sort(), [ 403, 404 ], 'the budget is spent on answers that refuse the guess');
 
-  const over = await server.fetch('/registry/v1/admin/status', from(guesser, bearer('wrong-again')));
+  const over = await server.fetch('/registry/v1/admin/status', from(guesser, sending('wrong-again')));
   t.equal(windowOf(Date.now()), window, 'the requests were counted in one window of the limiter');
-  t.equal(over.status, 429, 'the next wrong token is refused as too many requests, not as a wrong token');
+  t.equal(over.status, 429, 'the next token that does not verify is refused as too many requests, not as invalid');
   t.equal(over.headers.get('retry-after'), '60', 'saying how long to back off for');
   const { error } = await over.json() as { error: { code: string, message: string } };
   t.same([ error.code, error.message ], [ 'RATE_LIMITED', 'too many administrative requests from this address' ],
     'with the code a script backs off on, naming the budget that ran out');
 
-  t.equal((await server.fetch('/registry/v1/admin/status', from(guesser, bearer(ADMIN_TOKEN)))).status, 429,
-    'the token itself is refused from that address too');
+  t.equal((await server.fetch('/registry/v1/admin/status', from(guesser, sending(ADMIN)))).status, 429,
+    'a listed identity is refused from that address too');
   t.equal((await server.fetch('/registry/v1/admin/guess-again', from(guesser))).status, 429,
     'and so is a path no route takes');
 
-  t.equal((await server.fetch('/registry/v1/admin/status', from('198.51.100.8', bearer('wrong')))).status, 401,
+  t.equal((await server.fetch('/registry/v1/admin/status', from('198.51.100.8', sending('wrong')))).status, 403,
     'another address is answered as before');
-  t.equal((await server.fetch('/registry/v1/admin/status', from('198.51.100.8', bearer(ADMIN_TOKEN)))).status, 200,
+  t.equal((await server.fetch('/registry/v1/admin/status', from('198.51.100.8', sending(ADMIN)))).status, 200,
     'and its operator served');
 });
 
@@ -256,7 +317,7 @@ t.test('the addresses of one IPv6 /64 share one budget', async t => {
 
   const LIMIT  = 60;
   const from   = (address: string, token: string) => ({
-    headers: { 'CF-Connecting-IP': address, 'Authorization': `Bearer ${token}` },
+    headers: { 'CF-Connecting-IP': address, ...(token === ADMIN ? auth : { 'Cf-Access-Jwt-Assertion': token }) },
   });
 
   const window   = await startOfWindow();
@@ -266,13 +327,13 @@ t.test('the addresses of one IPv6 /64 share one budget', async t => {
     const response = await server.fetch('/registry/v1/admin/status', from(address, `wrong-${attempt}`));
     statuses.add(response.status);
   }
-  t.same([ ...statuses ], [ 401 ], 'each guess from another address of the /64 is refused as a wrong token');
+  t.same([ ...statuses ], [ 403 ], 'each token from another address of the /64 that does not verify is refused');
 
-  const over = await server.fetch('/registry/v1/admin/status', from('2001:db8:1:2:ffff:ffff:ffff:ffff', ADMIN_TOKEN));
+  const over = await server.fetch('/registry/v1/admin/status', from('2001:db8:1:2:ffff:ffff:ffff:ffff', ADMIN));
   t.equal(windowOf(Date.now()), window, 'the requests were counted in one window of the limiter');
-  t.equal(over.status, 429, 'and once the /64 has spent its budget, the token itself is refused from any address of it');
+  t.equal(over.status, 429, 'and once the /64 has spent its budget, a listed identity is refused from any address of it');
 
-  t.equal((await server.fetch('/registry/v1/admin/status', from('2001:db8:1:3::1', ADMIN_TOKEN))).status, 200,
+  t.equal((await server.fetch('/registry/v1/admin/status', from('2001:db8:1:3::1', ADMIN))).status, 200,
     'while another /64 is served');
 });
 
@@ -304,7 +365,7 @@ t.test('a request over plain http to another host spends nothing of its address\
 });
 
 /*
- * Every administrative route, with a request a token allowed on it is
+ * Every administrative route, with a request an identity allowed on it is
  * answered for on its own merits without changing anything: an unknown id, or
  * a body refused as malformed. `role` is the least role the route takes.
  */
@@ -344,7 +405,7 @@ t.test('the table of roles names every administrative route once', async t => {
   }
 });
 
-t.test('a token reaches the routes of its role and of every role before it, and no other', async t => {
+t.test('an identity reaches the routes of its role and of every role before it, and no other', async t => {
   await freshDatabase();
 
   for (const [ rank, role ] of ROLES.entries()) {
@@ -354,7 +415,7 @@ t.test('a token reaches the routes of its role and of every role before it, and 
       const response = await server.fetch(row.path, {
         method:  row.method,
         headers: {
-          'Authorization':   `Bearer ${ROLE_TOKENS[role]}`,
+          ...await asRole(role),
           'CF-Connecting-IP': address,
           ...(row.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
@@ -367,25 +428,24 @@ t.test('a token reaches the routes of its role and of every role before it, and 
         continue;
       }
       t.equal(response.status, 403, `${what} is refused`);
-      t.equal(response.headers.get('www-authenticate'), 'Bearer error="insufficient_scope"', 'as a token without the scope');
       const { error } = await response.json() as { error: { code: string, message: string, details: unknown } };
       t.same([ error.code, error.details ], [ 'FORBIDDEN', { role, requiredRole: row.role } ], 'saying which role it needs');
-      t.equal(error.message, `the token ${role} has the role ${role}, and this route needs ${row.role}`);
+      t.equal(error.message, `${ROLE_IDENTITIES[role]} has the role ${role}, and this route needs ${row.role}`);
     }
   }
 });
 
 /*
- * A refusal for the role comes before the token's budget is counted: a monitor
+ * A refusal for the role comes before the identity's budget is counted: a monitor
  * that keeps asking for what its role does not reach, a version list, still
  * polls the status within the same minute.
  */
-t.test('a refusal for the role spends nothing of the token\'s budget', async t => {
+t.test('a refusal for the role spends nothing of the identity\'s budget', async t => {
   await freshDatabase();
 
   const LIMIT = 30;
   const address = '198.51.100.40';
-  const headers = { 'Authorization': `Bearer ${ROLE_TOKENS.monitor}`, 'CF-Connecting-IP': address };
+  const headers = { ...await asRole('monitor'), 'CF-Connecting-IP': address };
   const window = await startOfWindow();
   const refused = new Set<number>();
   for (let attempt = 0; attempt < LIMIT; attempt++) {
@@ -394,122 +454,81 @@ t.test('a refusal for the role spends nothing of the token\'s budget', async t =
   const status = await server.fetch('/registry/v1/admin/status', { headers });
   t.equal(windowOf(Date.now()), window, 'the requests were counted in one window of the limiter');
   t.same([ ...refused ], [ 403 ], `${LIMIT} reads the role does not reach are refused for the role`);
-  t.equal(status.status, 200, 'and the same token still reads the status within the minute');
+  t.equal(status.status, 200, 'and the same service token still reads the status within the minute');
 });
 
 /*
- * A refusal for the token is logged under the answer's request id, with whose
- * token it was — an expired one still in use may have leaked — and never the
- * token, its digest, or the fingerprint its budget is kept under.
+ * A refusal is logged under the answer's request id with who was refused: an
+ * identity below the route's role, and one Access admitted that the list does
+ * not name, which somebody gave a login and no role. Never the token itself.
  */
-t.test('a refused token is logged by its name, and never by itself', async t => {
+t.test('a refused identity is logged by its name, and never by its token', async t => {
   await freshDatabase();
   server.clearLogs();
 
-  const from = (token: string) => ({ headers: { 'Authorization': `Bearer ${token}`, 'CF-Connecting-IP': '198.51.100.30' } });
-  const role = await server.fetch('/registry/v1/admin/versions', from(ROLE_TOKENS.monitor));
+  const monitor  = await asRole('monitor');
+  const stranger = await asPerson('mallory@example.com');
+  const from = (headers: Record<string, string>) => ({ headers: { ...headers, 'CF-Connecting-IP': '198.51.100.30' } });
+  const role = await server.fetch('/registry/v1/admin/versions', from(monitor));
   t.equal(role.status, 403, 'a monitor reading the versions is refused');
-  const expired = await server.fetch('/registry/v1/admin/status', from(ROTATED_OUT));
-  t.equal(expired.status, 401, 'and so is a token past its notAfter');
+  const unlisted = await server.fetch('/registry/v1/admin/status', from(stranger));
+  t.equal(unlisted.status, 403, 'and so is a person the list does not name');
 
   const logged = server.getLogs().map(line => line.message).join('\n');
   t.match(logged, /registry route refused/, 'both are logged as refusals');
-  t.match(logged, /name: 'monitor'/, 'with the name of the token that lacked the role');
+  t.match(logged, new RegExp(`name: '${MONITOR}'`), 'with the identity that lacked the role');
   t.match(logged, /requiredRole: 'reader'/, 'and the role the route needs');
-  t.match(logged, /name: 'rotating'/, 'and the name of the token that has expired');
-  for (const token of [ ROLE_TOKENS.monitor, ROTATED_OUT ]) {
-    const digest = await sha256Hex(token);
-    t.notOk(logged.includes(token) || logged.includes(digest.slice(0, 16)), 'never the token, nor any of its digest');
+  t.match(logged, /name: 'mallory@example.com'/, 'and the identity no role was given');
+  for (const token of [ monitor['Cf-Access-Jwt-Assertion']!, stranger['Cf-Access-Jwt-Assertion']! ]) {
+    t.notOk(logged.includes(token.split('.')[2]!), 'never a token');
   }
 });
 
 /*
- * Rotating a token: a holder is given a second token under the same name, and
- * the first is given a notAfter. Past it, the first is refused as expired,
- * while the second acts under the name both share.
+ * A role list the worker cannot read closes the administrative API: every
+ * identity is refused, those of its entries that are well formed included,
+ * until the list is fixed. The answer names the setting alone; the log line
+ * names the entry and what is wrong with it.
  */
-t.test('a rotated token is refused once it has expired, and its replacement acts under the same name', async t => {
-  const db   = await freshDatabase();
-  const from = (token: string) => ({ 'Authorization': `Bearer ${token}`, 'CF-Connecting-IP': '198.51.100.31' });
-
-  const expired = await server.fetch('/registry/v1/admin/status', { headers: from(ROTATED_OUT) });
-  t.equal(expired.status, 401, 'the token rotated out is refused');
-  t.equal(expired.headers.get('www-authenticate'), 'Bearer error="invalid_token"', 'with the challenge a wrong token gets');
-  const { error } = await expired.json() as { error: { message: string } };
-  t.equal(error.message, 'the bearer token has expired', 'saying that it has expired');
-
-  // a run whose lease has run out, for the token rotated in to cancel
-  const runId = randomUUID();
-  const past  = new Date(Date.now() - 60_000).toISOString();
-  await db.prepare(
-    `INSERT INTO sync_runs (
-       id, source_commit_sha, tracked_ref, trigger_kind, requested_by, status,
-       lease_owner, lease_expires_at, expected_count, started_at
-     ) VALUES (?1, ?2, 'main', 'scheduled', 'registry-cron', 'running', 'stopped-invocation', ?3, 1, ?3)`
-  ).bind(runId, 'a'.repeat(40), past).run();
-  const cancelled = await server.fetch(`/registry/v1/admin/sync-runs/${runId}/cancel`, {
-    method:  'POST',
-    headers: { ...from(ROTATED_IN), 'Content-Type': 'application/json' },
-    body:    JSON.stringify({ reason: 'rotated in' }),
-  });
-  t.equal(cancelled.status, 200, 'the token rotated in is taken');
-  const { syncRun } = await cancelled.json() as { syncRun: { lastError: string } };
-  t.equal(syncRun.lastError, 'cancelled by rotating: rotated in', 'and acts under the name the two share');
-});
-
-/*
- * A list the worker cannot read closes the administrative API: every token is
- * refused, those of its entries that are well formed included, until the list
- * is put again. The answer names the setting alone; the log line names the
- * entry and what is wrong with it, and nothing of its values.
- */
-t.test('a list the worker cannot read closes the administrative API to every token', async t => {
-  await freshDatabase();
-  await server.update({ workers: [ registryWorker({
-    COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([
-      await listed('alice', ADMIN_TOKEN, 'admin'),
-      await listed('monitor', ROLE_TOKENS.monitor, 'monitor'),
-      { ...await listed('somebody', ROLE_TOKENS.admin, 'admin'), name: 'Somebody' },
-    ]),
-  }) ] });
+t.test('a role list the worker cannot read closes the administrative API to everyone', async t => {
+  await freshDatabase(registryWorker([
+    { id: ADMIN, role: 'admin' },
+    { id: ROLE_IDENTITIES.monitor, role: 'monitor' },
+    { id: 'Somebody@example.com', role: 'admin' },
+  ]));
   server.clearLogs();
 
-  for (const [ token, what ] of [ [ ADMIN_TOKEN, 'an admin\'s token the list names' ], [ ROLE_TOKENS.monitor, 'a monitor\'s' ] ] as const) {
-    const response = await server.fetch('/registry/v1/admin/status', {
-      headers: { 'Authorization': `Bearer ${token}`, 'CF-Connecting-IP': '198.51.100.32' },
-    });
+  for (const [ headers, what ] of [ [ auth, 'an admin the list names' ], [ await asRole('monitor'), 'a monitor' ] ] as const) {
+    const response = await server.fetch('/registry/v1/admin/status', { headers: { ...headers, 'CF-Connecting-IP': '198.51.100.32' } });
     t.equal(response.status, 403, `${what} is refused`);
-    t.equal(response.headers.get('www-authenticate'), null, 'as the environment\'s fault, asking for no other token');
     const { error } = await response.json() as { error: { code: string, message: string } };
     t.same([ error.code, error.message ], [
       'FORBIDDEN',
-      'the administrative API is misconfigured in this environment: COMET_REGISTRY_ADMIN_TOKENS is malformed',
+      'the administrative API is misconfigured in this environment: COMET_REGISTRY_ADMINS is malformed',
     ], 'naming the setting alone');
   }
 
   const logged = server.getLogs().map(line => line.message).join('\n');
-  t.match(logged, /COMET_REGISTRY_ADMIN_TOKENS\[2\]\.name must be/, 'the log names the entry and what is wrong with it');
-  t.notMatch(logged, /Somebody/, 'and not the value');
+  t.match(logged, /COMET_REGISTRY_ADMINS\[2\]\.id must be/, 'the log names the entry and what is wrong with it');
 });
 
 /*
- * The list is the only place a token is taken from: an environment without
- * one has no administrative API, and refuses every request as its own fault,
- * asking for no token, whatever the request sends.
+ * The list and the application are the only things an identity is taken
+ * from: an environment without either has no administrative API, and refuses
+ * every request as its own fault, whatever the request sends.
  */
-t.test('an environment without a list refuses every administrative request', async t => {
-  await freshDatabase();
-  await server.update({ workers: [ registryWorker() ] });
-
-  for (const [ headers, what ] of [
-    [ { 'Authorization': `Bearer ${ADMIN_TOKEN}` }, 'a token' ],
-    [ {}, 'no token' ],
+t.test('an environment without a role list or an application refuses every administrative request', async t => {
+  for (const [ worker, which ] of [
+    [ registryWorker(), 'no role list' ],
+    [ registryWorker(ADMINS, { ACCESS_AUD: '' }), 'no application' ],
   ] as const) {
-    const response = await server.fetch('/registry/v1/admin/status', { headers: { ...headers, 'CF-Connecting-IP': '198.51.100.34' } });
-    t.equal(response.status, 403, `a request with ${what} is refused`);
-    t.equal(response.headers.get('www-authenticate'), null, 'as the environment\'s fault, asking for no token');
-    const { error } = await response.json() as { error: { code: string, message: string } };
-    t.same([ error.code, error.message ], [ 'FORBIDDEN', 'the administrative API is not configured in this environment' ],
-      'saying the API is not configured');
+    await freshDatabase(worker);
+    for (const [ headers, what ] of [ [ auth, 'a token' ], [ {}, 'no token' ] ] as const) {
+      const response = await server.fetch('/registry/v1/admin/status', { headers: { ...headers, 'CF-Connecting-IP': '198.51.100.34' } });
+      t.equal(response.status, 403, `${which}: a request with ${what} is refused`);
+      const { error } = await response.json() as { error: { code: string, message: string } };
+      t.same([ error.code, error.message ], [ 'FORBIDDEN', 'the administrative API is not configured in this environment' ],
+        'saying the API is not configured');
+    }
   }
 });
