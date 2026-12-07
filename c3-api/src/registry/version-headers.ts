@@ -17,18 +17,13 @@ type VersionRef = {
   checksum: string,
 };
 
-// for an answer whose version the legacy router names itself (summary-tokens.ts)
-function staleHeaders(staleFor: number | null): Record<string, string> {
-  return staleFor === null ? {} : { 'X-Registry-Stale': String(staleFor), 'Cache-Control': 'no-store' };
-}
-
 function registryHeaders({ id, checksum }: VersionRef, staleFor: number | null = null): Record<string, string> {
   return {
     'X-Registry-Version':  id,
     'X-Registry-Checksum': checksum,
-    ...staleHeaders(staleFor),
+    ...(staleFor === null ? {} : { 'X-Registry-Stale': String(staleFor), 'Cache-Control': 'no-store' }),
   };
 }
 
 export type { VersionRef };
-export { registryHeaders, staleHeaders };
+export { registryHeaders };

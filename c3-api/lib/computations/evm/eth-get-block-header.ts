@@ -9,7 +9,6 @@ import type { BlockRefV1 } from '../../model/comet-registry.js';
 
 import { throttle } from '../../throttle.js';
 
-import { validateResult } from './eth-get-block.js';
 import type { EvmRpc } from './rpc.js';
 
 /*
@@ -26,6 +25,11 @@ import type { EvmRpc } from './rpc.js';
  * What a reader makes of the answer, null included, is the reader's to keep:
  * the summary keeps it with the market's summary of the minute, for that
  * minute (market-minutely-summary.ts).
+ *
+ * It takes the block's number and timestamp alone, each a whole hexadecimal
+ * quantity a number holds exactly: an answer with either malformed is no
+ * header, and one with anything else malformed, such as its transactions, is
+ * a header all the same.
  */
 type EthGetBlockHeader = Compute.Spec<{
   name: 'ethGetBlockHeader',
@@ -54,6 +58,15 @@ function reportMissing(network: KnownNetwork.Name, blockNumber: Eth.BlockNumber,
   console.warn(`block header not read: block ${blockNumber} on ${network}: ${why}`);
 }
 
+// a quantity of a JSON-RPC answer: 0x and hexadecimal digits, all of them, of an integer a number holds exactly; or null
+function quantityOf(value: unknown): number | null {
+  if (typeof value !== 'string' || !/^0x[0-9a-fA-F]+$/.test(value)) {
+    return null;
+  }
+  const quantity = Number.parseInt(value, 16);
+  return Number.isSafeInteger(quantity) ? quantity : null;
+}
+
 const { implement, pipe1 } = Compute.Functor<EthGetBlockHeader>({});
 const ethGetBlockHeader = implement({
   version: 1,
@@ -66,12 +79,14 @@ const ethGetBlockHeader = implement({
           reportMissing(network, blockNumber, `call error: ${jsonRpc.formatError(error)}`);
           return null;
         }
+        const header    = typeof result === 'object' && result !== null ? result as { number?: unknown, timestamp?: unknown } : {};
+        const timestamp = quantityOf(header.timestamp);
         // a block other than the one asked for is no answer either
-        if (!validateResult(result, { showTransactionDetails: false }) || parseInt(result.number, 16) !== blockNumber) {
+        if (quantityOf(header.number) !== blockNumber || timestamp === null) {
           reportMissing(network, blockNumber, result === null ? 'no such block' : 'malformed result');
           return null;
         }
-        return { number: blockNumber, timestamp: Eth.Timestamp.decode(result.timestamp) };
+        return { number: blockNumber, timestamp };
       },
     ]);
   },

@@ -429,10 +429,11 @@ market.
 
 The decisions are read with every request. The deprecated and the hidden
 ones are read as `/registry/v1/active` reads them: when the database cannot
-be reached, they are the ones the API last recorded, and the answer says it
-could not confirm them — one kind from its record is enough — with
-`X-Registry-Stale` — `0` where the version itself was read — and
-`Cache-Control: no-store`. Decisions that cannot be read at all leave out the
+be reached, they are the ones the API last recorded, beside the version it
+last named, whose `X-Registry-Stale` and `Cache-Control: no-store` the answer
+carries. Where the database named the version but did not give the
+decisions, `/registry/v1/active` answers `503`, and the summary counts them
+as decisions it could not read. Decisions that cannot be read leave out the
 fields they decide, and the summary is answered without them: without the
 deprecated ones, `is_deprecated`, `is_network_deprecated` and
 `deprecated_in`; without the hidden ones, `is_hidden` and `hidden_in`;
@@ -628,6 +629,10 @@ Comet's `address` alone — and what the summary says of each collateral's
 token, its value and the block that value was read at
 ([Collateral tokens](#collateral-tokens)): a collateral is its `address`,
 `symbol` and `status`, with its `message` where it is `error`.
+
+Days before the market's creation block repeat its oldest day, with only
+the `date` and `timestamp` moved back a day each: their totals, in USD as
+well, and their prices are that day's, not values read on those dates.
 
 A day whose base asset could not be priced reports only what identifies the
 market, with the node's message ([Market status](#market-status)).
@@ -1707,12 +1712,12 @@ tag their own part of the version the same way.
 
 When the database cannot be reached, the flags are the decisions the API last
 recorded, in a record of each kind. Every change records its kind's once it
-has committed, and `/active` and the market reads keep both records in step:
-they check each against the decisions they read, and write those where it
-differs, whenever they find the decisions changed and at least every five
-minutes besides. A read that began before a decision can still write after it
-and put back the decisions before it; the next check puts that right, within
-about five minutes while `/active` or the market reads are read. Recorded
+has committed, and `/active`, the market reads and `/summary` keep both
+records in step: they check each against the decisions they read, and write
+those where it differs, whenever they find the decisions changed and at least
+every five minutes besides. A read that began before a decision can still
+write after it and put back the decisions before it; the next check puts that
+right, within about five minutes while any of them is read. Recorded
 flags of either kind are answered only beside the version the database last
 named, and so only within the fallback window after it named it, with that
 version's `X-Registry-Stale` and `no-store`, as every answer from the cache

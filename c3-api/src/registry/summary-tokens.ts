@@ -18,6 +18,7 @@ import type { CollateralStatus, MarketIdentity } from '../../lib/computations/ma
 
 import type { CacheDeps } from './cache.js';
 import type { Catalog, CatalogMarket, RegistryComet } from './catalog.js';
+import { RegistryUnavailable } from './cache.js';
 import { nowOf } from './clock.js';
 import type { CollateralOfComet } from './collateral-decision-repository.js';
 import { DEPRECATED_RECORD, HIDDEN_RECORD } from './collateral-decisions.js';
@@ -25,7 +26,6 @@ import { decisionSetOf, markedDecisions } from './decision-records.js';
 import type { DecisionRead } from './decision-records.js';
 import { readStrategicTokensByChain } from './token-policy-repository.js';
 import { visibilityHere } from './token-visibility.js';
-import { staleHeaders } from './version-headers.js';
 
 /*
  * What /summary says of each collateral beside what it read of the market,
@@ -73,31 +73,31 @@ const unreadDue = throttleBy<D1Database>(60_000);
  * logged under the id of the request that found it (unreadDue). The
  * deprecated and the hidden decisions are read as /registry/v1/active reads
  * them, and come from the records the worker keeps while D1 cannot be
- * reached; the strategic ones have no such record.
+ * reached; the strategic ones have no such record. A record answers only
+ * beside a version from the cache, `staleFor` old, whose age the legacy
+ * router puts on the answer (request-catalog.ts): beside the version D1 named
+ * just now, decisions D1 did not give are decisions not read, as on
+ * /registry/v1/active (handlers.ts).
  */
-async function summaryDecisions(deps: CacheDeps, requestId: string): Promise<SummaryDecisions> {
+async function summaryDecisions(deps: CacheDeps, requestId: string, staleFor: number | null): Promise<SummaryDecisions> {
   const unread = (decisions: string) => (error: unknown) => {
     if (unreadDue(deps.db, decisions, nowOf(deps.now).getTime())) {
       deps.debug.error(`the summary could not read the ${decisions}`, { requestId, error });
     }
     return null;
   };
+  const marked = (kind: typeof DEPRECATED_RECORD, decisions: string) => markedDecisions(kind, deps).then(read => {
+    if (read.recorded && staleFor === null) {
+      throw new RegistryUnavailable(`the database named the version but did not give the ${decisions}`);
+    }
+    return read;
+  }).catch(unread(decisions));
   const [ deprecated, hidden, strategic ] = await Promise.all([
-    markedDecisions(DEPRECATED_RECORD, deps).catch(unread('deprecated collateral decisions')),
-    markedDecisions(HIDDEN_RECORD, deps).catch(unread('hidden collateral decisions')),
+    marked(DEPRECATED_RECORD, 'deprecated collateral decisions'),
+    marked(HIDDEN_RECORD, 'hidden collateral decisions'),
     readStrategicTokensByChain(deps.db).catch(unread('token policies')),
   ]);
   return { deprecated, hidden, strategic };
-}
-
-/*
- * Collaterals marked by the deprecated or the hidden decisions the worker
- * last recorded, because D1 could not give them, are not confirmed, and the
- * answer says so as /registry/v1/active does; the legacy router sets the
- * version's own age over it where the version came from the cache too.
- */
-function summaryHeaders({ deprecated, hidden }: SummaryDecisions): Record<string, string> {
-  return staleHeaders(deprecated?.recorded || hidden?.recorded ? 0 : null);
 }
 
 // what /summary says of a token across its chain but its strategic mark, which collateralFields looks up beside what the collateral's own market decides
@@ -365,4 +365,4 @@ function withTokenFields<Entry extends ReadMarket>(
 }
 
 export type { SummaryDecisions };
-export { chainTokens, summaryDecisions, summaryHeaders, withTokenFields };
+export { chainTokens, summaryDecisions, withTokenFields };

@@ -507,15 +507,16 @@ const saidOf = (collateral: Collateral) => picked(collateral, ...decidedBy.shown
 /*
  * The deprecated and the hidden decisions are read as the active reads read
  * them: from D1, or, while D1 cannot be reached, from the record the worker
- * keeps of each kind, and an answer marked with those says that it could not
- * be confirmed. The strategic ones have no record, and what they decide is
- * left out. Every value here is worth less than the threshold, so a
+ * keeps of each kind, beside the version D1 last named, and the answer says
+ * how old that version is. Decisions D1 did not give beside the version it
+ * did are not read, and what they decide is left out, as is what the
+ * strategic ones decide, which have no record. Every value here is worth less than the threshold, so a
  * collateral its Comet neither hides nor deprecates is told nothing of
  * whether it is shown, as a strategic mark would show it, while one its Comet
  * hides or has deprecated is not shown there whatever they say. Either way
  * the summary is answered: a summary is every market's.
  */
-t.test('while D1 cannot be reached, the deprecated and the hidden decisions come from their records and are said to be unconfirmed', async t => {
+t.test('while D1 cannot be reached, the deprecated and the hidden decisions come from their records, beside the version it last named', async t => {
   const { registry, env, get } = await workerOf(t);
   const logs = consoleLines(t, [ 'error', 'warn' ], { prefixed: true });
   await decide(registry.db, 'usdt', 'XAUt');
@@ -536,9 +537,11 @@ t.test('while D1 cannot be reached, the deprecated and the hidden decisions come
 
   for (const [ kind, failing ] of [ [ 'deprecated', statementsOf(DEPRECATED_COLLATERALS) ], [ 'hidden', statementsOf(HIDDEN_COLLATERALS) ] ] as const) {
     const partly = await get(OF_MAINNET, { APP_DB: failingStatements(registry.db, failing) });
-    t.same([ partly.headers.get('x-registry-stale'), partly.headers.get('cache-control') ], [ '0', 'no-store' ],
-      `${kind} decisions D1 did not give, the version it did: the decisions last recorded, said to be no older than now, and not to be kept`);
-    t.equal(JSON.stringify(await summaryOf(partly)), JSON.stringify(before), 'which mark the collaterals as D1 did');
+    t.same([ partly.headers.get('x-registry-stale'), partly.headers.get('cache-control') ], [ null, null ],
+      `${kind} decisions D1 did not give, the version it did: an answer of the version that is on`);
+    t.strictSame(await summaryOf(partly), unreadSummary(before, [ kind ]),
+      `which leaves out what the ${kind} decisions decide, rather than mark the collaterals with the ones last recorded`);
+    t.ok(logs.some(line => line === `error: the summary could not read the ${kind} collateral decisions`), 'and logs them as decisions not read');
   }
 
   down = true;

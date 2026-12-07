@@ -17,7 +17,7 @@ import type { MarketIdentity } from '../lib/computations/market/market-summary.j
 
 import { ApiError } from './http/errors.js';
 import type { Catalog } from './registry/catalog.js';
-import { chainTokens, summaryHeaders, withTokenFields } from './registry/summary-tokens.js';
+import { chainTokens, withTokenFields } from './registry/summary-tokens.js';
 
 import {
   AllNetworks,
@@ -198,8 +198,7 @@ async function latestSummary(
    * would change its shape with an activation.
    */
   const flattedSummary = summary.flat();
-  const headers = summaryHeaders(await decisions);
-  return new Response(JSON.stringify(flattedSummary), { headers });
+  return new Response(JSON.stringify(flattedSummary));
 }
 
 async function latestRewardsSummary(
