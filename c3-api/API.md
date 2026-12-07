@@ -75,10 +75,10 @@ could not be reached, or answered a call with an error that is not a revert,
 such as a rate limit. It can succeed later — after the seconds `Retry-After`
 names, when the proxy said, which a browser can read. The transaction
 history reads a range of logs again in finer ranges, down to ranges of one
-block (two on Polygon), when a provider refuses it because its logs do not
-fit a single answer or, while the fallback provider serves the network, it
-spans more blocks than that provider reads at once, or when its answer is
-longer than 256 KiB, and fails the
+block (two on Polygon), when the provider that serves the network refuses it
+because its logs do not fit a single answer or, while that is the fallback
+provider, it spans more blocks than that provider reads at once, or when
+its answer is longer than 256 KiB, and fails the
 request only when one of those fails so too, which asking again does not
 change; a cursor that stopped in such a range goes on in the finer range
 that holds the item it stopped at (see the transaction history's cursor).
