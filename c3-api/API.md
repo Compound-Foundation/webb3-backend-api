@@ -1480,7 +1480,7 @@ and for each flag a digest of the collaterals it is set on; the market reads
 tag their own part of the version the same way.
 
 When the database cannot be reached, the flags are the decisions the API last
-recorded, in a record of each kind. Every decision records its kind's once it
+recorded, in a record of each kind. Every change records its kind's once it
 has committed, and `/active` and the market reads keep both records in step:
 they check each against the decisions they read, and write those where it
 differs, whenever they find the decisions changed and at least every five
@@ -2750,7 +2750,10 @@ changes, which is what the runbook applies
 leaves every other decision as it is. A row the comparison finds unchanged is
 not written, only checked, so a decision made on that token while the list is
 being written is never reverted by it. Applying the same list again changes
-nothing.
+nothing while its decisions hold. After an answer that was lost, review the
+list again rather than apply it: rows the apply wrote show as unchanged, and
+for a row still shown as a change, its decision's `GET` tells whether someone
+decided it since.
 
 ```json
 {
@@ -2835,9 +2838,9 @@ A change is committed with its audit event before it is answered, and the
 answer names the version it was checked against, in the body and in
 `X-Registry-Version`. If a version without the collateral is activated while
 the change is being written, the write is rolled back, event and all, and the
-request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed,
-the command records the decisions in force for the active reads to answer
-with while the database cannot be reached.
+request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed
+a change, the command records the decisions in force for the active reads to
+answer with while the database cannot be reached.
 
 ```sh
 $ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840/collaterals/0xd5F7838F5C461fefF7FE49ea5ebaF7728bB0ADfa/deprecated' \
@@ -3001,8 +3004,11 @@ changes, which is what the runbook applies
 leaves every other decision as it is. A row the comparison finds unchanged is
 not written, only checked, so a decision made on that collateral while the
 list is being written is never reverted by it. Applying the same list again
-changes nothing. Once it has committed, the command records the decisions in
-force, as a single change does.
+changes nothing while its decisions hold. After an answer that was lost,
+review the list again rather than apply it: rows the apply wrote show as
+unchanged, and for a row still shown as a change, its decision's `GET` tells
+whether someone decided it since. Once it has committed a change, the command
+records the decisions in force, as a single change does.
 
 ```json
 {
@@ -3105,10 +3111,10 @@ A change is committed with its audit event before it is answered, and the
 answer names the version it was checked against, in the body and in
 `X-Registry-Version`. If a version without the collateral is activated while
 the change is being written, the write is rolled back, event and all, and the
-request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed,
-the command records the hidden decisions in force, apart from the deprecated
-ones, for `/active` and the market reads to answer with while the database
-cannot be reached.
+request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed
+a change, the command records the hidden decisions in force, apart from the
+deprecated ones, for `/active` and the market reads to answer with while the
+database cannot be reached.
 
 ```sh
 $ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0xc3d688B66703497DAA19211EEdff47f25384cdc3/collaterals/0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee/hidden' \
@@ -3270,8 +3276,11 @@ changes, which is what the runbook applies
 leaves every other decision as it is. A row the comparison finds unchanged is
 not written, only checked, so a decision made on that collateral while the
 list is being written is never reverted by it. Applying the same list again
-changes nothing. Once it has committed, the command records the hidden
-decisions in force, as a single change does.
+changes nothing while its decisions hold. After an answer that was lost,
+review the list again rather than apply it: rows the apply wrote show as
+unchanged, and for a row still shown as a change, its decision's `GET` tells
+whether someone decided it since. Once it has committed a change, the command
+records the hidden decisions in force, as a single change does.
 
 ```json
 {

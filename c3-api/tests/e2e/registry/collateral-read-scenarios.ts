@@ -26,8 +26,8 @@ import '../../../shim/node-self.js';
  * they answer; ETags that change with the flags they name, and only then; and
  * while the database cannot be reached, the decisions the Worker last
  * recorded, said to be unconfirmed. Then the record those answers come from:
- * every command that decides records the kind's decisions once it has
- * committed, and before it answers, leaving the other kind's record as it
+ * every command that changes a decision records the kind's decisions once it
+ * has committed, and before it answers, leaving the other kind's record as it
  * is; a read takes them from D1, keeps the record in step, and while D1
  * cannot be reached answers with the record, saying so.
  *
@@ -461,6 +461,38 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
       t.same(await recorded(store, kind.record.key), decisions, `with the ${adjective} decisions in force once it committed`);
       t.equal(await store.get(other.record.key), kept, `and leaves the record of the ${other.decisions.adjective} ones alone`);
     }
+  });
+
+  /*
+   * A command that changes nothing writes nothing, the record included: KV
+   * takes one write a second to a key, which a request sent again would take
+   * from a change beside it. The record holds what no decision in force says,
+   * so a write would be seen; the change after them writes it.
+   */
+  t.test(`a command that changes no ${adjective} decision leaves the record as it is`, async t => {
+    const { registry, collateral, decide } = await fixture(t);
+    const mEth = collateral('usdt', 'mETH');
+    await decide(kind, 'usdt', 'mETH', true);
+    const kept  = JSON.stringify({ at: '2026-10-01T00:00:00.000Z', collaterals: [ collateral('wbtc', 'LBTC') ] });
+    const store = MemoryKv({});
+    await store.put(kind.record.key, kept);
+    const env  = await envOf(registry.db, store);
+    const path = kind.decisions.path(1, { cometAddress: mEth.cometAddress, tokenAddress: mEth.tokenAddress });
+
+    const patched = await C3Api.fetch(command('PATCH', path, { [flag]: true, reason: 'the decision in force, sent again' }), env);
+    t.equal(patched.status, 200);
+    t.equal((await patched.json() as { changed: boolean }).changed, false, 'a PATCH asking for the decision in force changes nothing');
+    t.equal(await store.get(kind.record.key), kept, 'and leaves the record as it is');
+
+    const applied = await C3Api.fetch(command('POST', kind.decisions.list.apply,
+      { reason: 'the decisions in force, listed again', [kind.decisions.list.key]: [ { ...mEth, [flag]: true } ] }), env);
+    t.equal(applied.status, 200);
+    t.same((await applied.json() as { summary: unknown }).summary, { changed: 0, unchanged: 1 }, 'an apply of the decisions in force changes nothing');
+    t.equal(await store.get(kind.record.key), kept, 'and leaves the record as it is');
+
+    const changed = await C3Api.fetch(command('PATCH', path, { [flag]: false, reason: 'decided otherwise' }), env);
+    t.equal(changed.status, 200);
+    t.same(await recorded(store, kind.record.key), [], 'a change records the decisions in force');
   });
 
   /*

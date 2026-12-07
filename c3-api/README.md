@@ -411,7 +411,7 @@ tables: without migration `0005` the token policy routes, without `0007`
 
 During an outage `/active` and the market reads mark deprecated and hidden
 collaterals by the decisions the worker last recorded in `kv_registry`, in a
-record of each kind. Every command that decides about a collateral records
+record of each kind. Every command that changes a collateral decision records
 its kind's once it has committed. An isolate checks a record against the
 decisions it reads whenever they are not the ones it last found there or
 wrote, and every five minutes besides, and writes them only where the record
@@ -773,7 +773,7 @@ curl --disable -X POST .../registry/v1/admin/hidden-collaterals/apply -H "Author
 
 The runbook has the steps
 ([Hiding a collateral](./REGISTRY_RUNBOOK.md#hiding-a-collateral)). Every
-command records the hidden decisions in force in `kv_registry` once it has
+change records the hidden decisions in force in `kv_registry` once it has
 committed, apart from the deprecated ones, and `/active` and the market reads
 answer with that record while D1 cannot be reached
 ([What a request reads](#what-a-request-reads)). Nothing is hidden when an

@@ -14,7 +14,7 @@ import { withDeadline } from './deadline.js';
  * alike for every kind.
  *
  * During an outage the version is the one D1 last named (cache.ts), and the
- * decisions are the ones the Worker last recorded: every command that makes
+ * decisions are the ones the Worker last recorded: every command that changes
  * a decision records them once it has committed, and every isolate checks
  * the record against the decisions it reads, and writes them where it
  * differs, whenever they are not the ones it last found there, and every few
