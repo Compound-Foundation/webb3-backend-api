@@ -2561,13 +2561,16 @@ with the audit event beside the actor:
 
 A token nobody has decided about is not strategic. Asking for the decision
 already in force answers `changed: false`, writes nothing and keeps the time
-the decision was made, so a repeated or retried request is safe; `updatedAt`
-is `null` for a token nobody has ever decided about. A change is committed
-with its audit event before it is answered, and the answer names the version
-it was checked against, in the body and in `X-Registry-Version`. If a version
-without the token is activated while the change is being written, the write
-is rolled back, event and all, and the request answers `409` with
-`TOKEN_LEFT_REGISTRY`.
+the decision was made, so a request sent again changes nothing while that
+decision holds. Sent after someone has decided otherwise, it takes their
+decision back: after an answer that was lost, read the decision with `GET` on
+the same path, which lists who made each change and when, before sending it
+again. `updatedAt` is `null` for a token nobody has ever decided about. A
+change is committed with its audit event before it is answered, and the
+answer names the version it was checked against, in the body and in
+`X-Registry-Version`. If a version without the token is activated while the
+change is being written, the write is rolled back, event and all, and the
+request answers `409` with `TOKEN_LEFT_REGISTRY`.
 
 ```sh
 $ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/tokens/0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2/policy' \
@@ -2823,9 +2826,12 @@ with the audit event beside the actor:
 
 A collateral nobody has decided about is not deprecated. Asking for the
 decision already in force answers `changed: false`, writes nothing and keeps
-the time the decision was made, so a repeated or retried request is safe;
-`updatedAt` is `null` for a collateral nobody has ever decided about. A
-change is committed with its audit event before it is answered, and the
+the time the decision was made, so a request sent again changes nothing while
+that decision holds. Sent after someone has decided otherwise, it takes their
+decision back: after an answer that was lost, read the decision with `GET` on
+the same path, which lists who made each change and when, before sending it
+again. `updatedAt` is `null` for a collateral nobody has ever decided about.
+A change is committed with its audit event before it is answered, and the
 answer names the version it was checked against, in the body and in
 `X-Registry-Version`. If a version without the collateral is activated while
 the change is being written, the write is rolled back, event and all, and the
@@ -3090,16 +3096,19 @@ with the audit event beside the actor:
 
 A collateral nobody has decided about is not hidden. Asking for the decision
 already in force answers `changed: false`, writes nothing and keeps the time
-the decision was made, so a repeated or retried request is safe; `updatedAt`
-is `null` for a collateral nobody has ever decided about. A change is
-committed with its audit event before it is answered, and the answer names
-the version it was checked against, in the body and in `X-Registry-Version`.
-If a version without the collateral is activated while the change is being
-written, the write is rolled back, event and all, and the request answers
-`409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed, the command
-records the hidden decisions in force, apart from the deprecated ones, for
-`/active` and the market reads to answer with while the database cannot be
-reached.
+the decision was made, so a request sent again changes nothing while that
+decision holds. Sent after someone has decided otherwise, it takes their
+decision back: after an answer that was lost, read the decision with `GET` on
+the same path, which lists who made each change and when, before sending it
+again. `updatedAt` is `null` for a collateral nobody has ever decided about.
+A change is committed with its audit event before it is answered, and the
+answer names the version it was checked against, in the body and in
+`X-Registry-Version`. If a version without the collateral is activated while
+the change is being written, the write is rolled back, event and all, and the
+request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed,
+the command records the hidden decisions in force, apart from the deprecated
+ones, for `/active` and the market reads to answer with while the database
+cannot be reached.
 
 ```sh
 $ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0xc3d688B66703497DAA19211EEdff47f25384cdc3/collaterals/0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee/hidden' \

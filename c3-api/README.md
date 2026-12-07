@@ -639,11 +639,12 @@ curl --disable -X POST .../registry/v1/admin/token-policies/apply -H "Authorizat
 Apply compares the list with the decisions in force when it runs, so review it
 right before applying it, and apply the rows the review shows as changes
 rather than the edited file: a decision someone makes on another token after
-the review then stays as it is. Applying a list again changes nothing. A list
-applies only where the active version holds every token it names, so the file
-kept for other environments is best reduced to the rows the list decides —
-the routes leave every token a list does not name as it is — and reviewed in
-each environment before it is applied there.
+the review then stays as it is. Applying a list again changes nothing while its
+decisions hold; after an answer that was lost, review it again before applying
+anything. A list applies only where the active version holds every token it
+names, so the file kept for other environments is best reduced to the rows the
+list decides — the routes leave every token a list does not name as it is — and
+reviewed in each environment before it is applied there.
 
 # Deprecated Collaterals
 

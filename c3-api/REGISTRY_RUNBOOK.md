@@ -2124,9 +2124,11 @@ Content-Type: application/json
 ```
 
 **You should see** `"changed": true` and the time in `updatedAt`. Sending the
-same request again answers `"changed": false` and records nothing, so it is
-safe to repeat. To take the mark away, send `"isStrategic": false` with a
-reason.
+same request again answers `"changed": false` and records nothing while the
+decision holds. If the answer was lost, read the decision with `GET` on the
+same path before sending it again: someone may have decided otherwise
+meanwhile, and the request would take that back. To take the mark away, send
+`"isStrategic": false` with a reason.
 
 To see every token of a chain with its mark, and one token's history (newest
 change first):
@@ -2226,8 +2228,10 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
     else [.policies[] | select(.action == "change")] as $changes
-      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength)) | .[0].reason) as $shared
-      | {reason: $shared, policies: [$changes[] | {chainId, tokenAddress, symbol, isStrategic: .requested, reason: (if .reason == $shared then null else .reason end)}]}
+      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength) + 10 * length) | .[0].reason) as $shared
+      | {reason: $shared, policies: [$changes[] | {chainId, tokenAddress, symbol, isStrategic: .requested} + (if .reason == $shared then {} else {reason} end)]}
+      | (tojson | utf8bytelength) as $bytes
+      | if $bytes > 1048576 then error("the changes make a body of \($bytes) bytes, past the 1048576 the route takes: take the file through steps 2 and 3 in smaller parts") else . end
     end' review.json > reviewed.json \
   && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/token-policies/apply" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' --data @reviewed.json \
@@ -2238,10 +2242,10 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
 each with the `symbol` the version names and the `reason` the review showed,
 which is the one the change is recorded with. The reason that saves the most
 bytes by being written once, at the top, is written there, and a row carries
-its own only where it differs. A `413` is a body larger than the route takes:
-take the file through steps 2 and 3 in smaller parts. If the review answered
-an error, found problems, shows no change or got no answer, `jq` says so, and
-nothing is sent.
+its own only where it differs. If the review answered an error, found
+problems, shows no change or got no answer, or the body would be larger than
+the 1 MiB the route takes, `jq` says so, and nothing is sent; take a file
+whose body is too large through steps 2 and 3 in smaller parts.
 
 Postman, for a worker on your own machine: the same request as step 2, to
 `…/token-policies/apply`, with `reviewed.json` as the body. Without `jq`,
@@ -2260,7 +2264,10 @@ review; only a token of the list that someone changed and changed back since
 is written as the review showed. The list is written in one go: if any row
 cannot be applied (`422`, naming the rows), or a version is switched on or
 one of its tokens decided while it is being written (`409`), nothing is
-written. Applying `reviewed.json` again changes nothing.
+written. Applying `reviewed.json` again changes nothing while its decisions
+hold. If the answer was lost, review the file again rather than apply it:
+rows the apply wrote show as unchanged, and for a row still shown as a
+change, its decision's `GET` tells whether someone decided it since.
 
 To use the list in another environment, take the edited file, not
 `reviewed.json`, which holds only what changes here, and keep only the rows
@@ -2302,9 +2309,11 @@ Content-Type: application/json
 ```
 
 **You should see** `"changed": true` and the time in `updatedAt`. Sending the
-same request again answers `"changed": false` and records nothing, so it is
-safe to repeat. To make the collateral current again, send
-`"isDeprecated": false` with a reason.
+same request again answers `"changed": false` and records nothing while the
+decision holds. If the answer was lost, read the decision with `GET` on the
+same path before sending it again: someone may have decided otherwise
+meanwhile, and the request would take that back. To make the collateral
+current again, send `"isDeprecated": false` with a reason.
 
 The reads say it in their next answer, which a browser may keep for up to 5
 minutes (`REGISTRY_SNAPSHOT_CACHE_TTL_S`):
@@ -2401,8 +2410,10 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
     else [.collaterals[] | select(.action == "change")] as $changes
-      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength)) | .[0].reason) as $shared
-      | {reason: $shared, collaterals: [$changes[] | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isDeprecated: .requested, reason: (if .reason == $shared then null else .reason end)}]}
+      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength) + 10 * length) | .[0].reason) as $shared
+      | {reason: $shared, collaterals: [$changes[] | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isDeprecated: .requested} + (if .reason == $shared then {} else {reason} end)]}
+      | (tojson | utf8bytelength) as $bytes
+      | if $bytes > 1048576 then error("the changes make a body of \($bytes) bytes, past the 1048576 the route takes: take the file through steps 2 and 3 in smaller parts") else . end
     end' review.json > reviewed.json \
   && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/deprecated-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' --data @reviewed.json \
@@ -2413,10 +2424,11 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
 each with the `deploymentKey` and `symbol` the version names and the `reason`
 the review showed, which is the one the change is recorded with. The reason
 that saves the most bytes by being written once, at the top, is written
-there, and a row carries its own only where it differs. A `413` is a body
-larger than the route takes: take the file through steps 2 and 3 in smaller
-parts. If the review answered an error, found problems, shows no change or
-got no answer, `jq` says so, and nothing is sent.
+there, and a row carries its own only where it differs. If the review
+answered an error, found problems, shows no change or got no answer, or the
+body would be larger than the 1 MiB the route takes, `jq` says so, and
+nothing is sent; take a file whose body is too large through steps 2 and 3 in
+smaller parts.
 
 Postman, for a worker on your own machine: the same request as step 2, to
 `…/deprecated-collaterals/apply`, with `reviewed.json` as the body. Without
@@ -2436,7 +2448,10 @@ changed back since is written as the review showed. The list is written in
 one go, as a list of strategic tokens is: if any row cannot be applied
 (`422`, naming the rows), or a version is switched on or one of its
 collaterals decided while it is being written (`409`), nothing is written.
-Applying `reviewed.json` again changes nothing.
+Applying `reviewed.json` again changes nothing while its decisions hold. If
+the answer was lost, review the file again rather than apply it: rows the
+apply wrote show as unchanged, and for a row still shown as a change, its
+decision's `GET` tells whether someone decided it since.
 
 ### The initial list of deprecated collaterals
 
@@ -2551,9 +2566,11 @@ Content-Type: application/json
 ```
 
 **You should see** `"changed": true` and the time in `updatedAt`. Sending the
-same request again answers `"changed": false` and records nothing, so it is
-safe to repeat. To take the decision back, send `"isHidden": false` with a
-reason.
+same request again answers `"changed": false` and records nothing while the
+decision holds. If the answer was lost, read the decision with `GET` on the
+same path before sending it again: someone may have decided otherwise
+meanwhile, and the request would take that back. To take the decision back,
+send `"isHidden": false` with a reason.
 
 The reads say it in their next answer, which a browser may keep for up to 5
 minutes (`REGISTRY_SNAPSHOT_CACHE_TTL_S`):
@@ -2657,8 +2674,10 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
     elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
     elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
     else [.hiddenCollaterals[] | select(.action == "change")] as $changes
-      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength)) | .[0].reason) as $shared
-      | {reason: $shared, hiddenCollaterals: [$changes[] | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isHidden: .requested, reason: (if .reason == $shared then null else .reason end)}]}
+      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength) + 10 * length) | .[0].reason) as $shared
+      | {reason: $shared, hiddenCollaterals: [$changes[] | {chainId, cometAddress, deploymentKey, tokenAddress, symbol, isHidden: .requested} + (if .reason == $shared then {} else {reason} end)]}
+      | (tojson | utf8bytelength) as $bytes
+      | if $bytes > 1048576 then error("the changes make a body of \($bytes) bytes, past the 1048576 the route takes: take the file through steps 2 and 3 in smaller parts") else . end
     end' review.json > reviewed.json \
   && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/hidden-collaterals/apply" -H "Authorization: Bearer $TOKEN" \
     -H 'Content-Type: application/json' --data @reviewed.json \
@@ -2669,10 +2688,11 @@ jq -cn '(try input catch error("no review to apply: review the file again"))
 each with the `deploymentKey` and `symbol` the version names and the `reason`
 the review showed, which is the one the change is recorded with. The reason
 that saves the most bytes by being written once, at the top, is written
-there, and a row carries its own only where it differs. A `413` is a body
-larger than the route takes: take the file through steps 2 and 3 in smaller
-parts. If the review answered an error, found problems, shows no change or
-got no answer, `jq` says so, and nothing is sent.
+there, and a row carries its own only where it differs. If the review
+answered an error, found problems, shows no change or got no answer, or the
+body would be larger than the 1 MiB the route takes, `jq` says so, and
+nothing is sent; take a file whose body is too large through steps 2 and 3 in
+smaller parts.
 
 Postman, for a worker on your own machine: the same request as step 2, to
 `…/hidden-collaterals/apply`, with `reviewed.json` as the body. Without
@@ -2690,7 +2710,10 @@ answer's rows show which. Apply does not touch a collateral `reviewed.json`
 does not name. The list is written in one go: if any row cannot be applied
 (`422`, naming the rows), or a version is switched on or one of its
 collaterals decided while it is being written (`409`), nothing is written.
-Applying `reviewed.json` again changes nothing.
+Applying `reviewed.json` again changes nothing while its decisions hold. If
+the answer was lost, review the file again rather than apply it: rows the
+apply wrote show as unchanged, and for a row still shown as a change, its
+decision's `GET` tells whether someone decided it since.
 
 To use the list in another environment, take the edited file, not
 `reviewed.json`, which holds only what changes here, and keep only the rows
