@@ -440,6 +440,33 @@ t.test('a collateral names the exception that priced it by its kind and its feed
 });
 
 /*
+ * A price the registry states is taken at its own scale, up to 255 decimals
+ * (overlay.ts), and converting it to USD adds to it: two cbETH of eighteen
+ * decimals at a price of 231, on a market quoted in ETH, whose USD price has
+ * eight, are worth a value of 257, more than ethers writes (bigfixnum.ts).
+ */
+t.test('a value converted to USD past the decimals ethers writes is written all the same', async t => {
+  const FIXED: PriceExceptionV1 = {
+    kind:             'fixed_price',
+    priceFeedAddress: '0x351a133fd850ea81ed8a782016e308acbaddec91',
+    price:            { value: `102447384${'0'.repeat(223)}`, decimals: 231 },
+    provenance:       'stated for the test',
+    expiresAt:        null,
+  };
+  const [ cbETH ] = weth.registry.market.collateralAssets.map(asset => checksumAddress(asset.token.address));
+  const priced = await summaryOf({
+    contract:     weth,
+    basePrice:    read(at8(100_000_000)),
+    baseUsdPrice: read(at8(250_000_000_000)),
+    collaterals:  [ collateral(cbETH!, 'cbETH', 2, read(BigFixnum.from(FIXED.price)), FIXED) ],
+  });
+  t.strictSame(valuesOf(priced), {
+    cbETH: [ '5122.3692', { kind: 'fixed_price', priceFeedAddress: FIXED.priceFeedAddress } ],
+  }, 'two cbETH at the price stated, as at eight decimals');
+  t.equal(priced.totalCollateralValueUsd, '5122.3692', 'and the market\'s total');
+});
+
+/*
  * What a price, a collateral as it was read and a value can be is in the
  * type of each, so a reader of one never has to rule out what the
  * computations do not make: each one below is a type error the build
