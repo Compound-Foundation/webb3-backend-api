@@ -37,14 +37,15 @@ const { implement, pipe1 } = Compute.Functor<EthGetLogs>({});
 /*
  * A range of logs the node refused for its size: the node provider proxy
  * answers a provider's refusal of a range whose logs do not fit one answer,
- * about 10,000 of them, or, asked of it first, that spans more blocks than
- * the provider reads at once, as QuickNode refuses one of more than 10,000
- * while it stands in for Alchemy, with its own error, RESPONSE_TOO_LARGE
- * (node-provider-proxy/src/handler.ts), and masks every other error. The
- * same blocks read in shorter ranges are answered, and that is the reader's
- * to do: the transaction history reads such a range again in finer ones,
- * each a range of its own. As any NotServed, a refusal nobody reads again
- * fails the request with 503. Any other error says nothing of the range.
+ * about 10,000 of them, or that spans more blocks than the provider reads at
+ * once, as QuickNode refuses one of more than 10,000 while it stands in for
+ * Alchemy, with its own error, RESPONSE_TOO_LARGE, when the range was asked
+ * of that provider first (node-provider-proxy/src/handler.ts), and masks
+ * every other error. The same blocks read in shorter ranges are answered,
+ * and that is the reader's to do: the transaction history reads such a range
+ * again in finer ones, each a range of its own. As any NotServed, a refusal
+ * nobody reads again fails the request with 503. Any other error says
+ * nothing of the range.
  */
 class LogsTooLarge extends jsonRpc.NotServed {
   constructor(where: string, error: jsonRpc.Error) {
