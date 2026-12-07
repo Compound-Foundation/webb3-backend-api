@@ -13,8 +13,8 @@ interface Settings {
    * reads at once, with the proxy's own error, -32005 "response too large"
    * (json-rpc's RESPONSE_TOO_LARGE), neither retried nor masked, so that the
    * client can read the range in parts. A call another provider failed,
-   * which the next provider, asked it again, refuses for its span, is masked
-   * as before. Off, such a refusal is retried and masked as any other error.
+   * which the next provider, asked it again, refuses so, is masked as
+   * before. Off, such a refusal is retried and masked as any other error.
    */
   reportResponseTooLarge: boolean;
   // default application active fallback expiration time-to-live
