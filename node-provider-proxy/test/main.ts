@@ -826,18 +826,6 @@ test('with retries off, as the local default runs, a refusal is answered as such
   assert.equal(await response.text(), JSON.stringify([ { ...refused, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
 });
 
-test('the fallback provider refusing logs too many for one answer is answered as such', async () => {
-  const env = makeTestEnv({});
-  env.settings = v3ApiSettings(env);
-  const { request, body, response: failed } = refusedLogs('ethereum-mainnet', { code: -32000, message: 'header not found' });
-  const endpoints = providers.instantiate(env);
-  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
-  fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify({ ...failed, error: INFURA_TOO_LARGE }));
-  const response = await Api.fetch(request, env);
-  assert.equal(response.status, 200);
-  assert.equal(await response.text(), JSON.stringify([ { ...failed, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
-});
-
 // a rate limit, as Alchemy words it, and as Infura does with the code the proxy's own error has
 for (const rateLimited of [
   { code: 429,    message: 'Your app has exceeded its compute units per second capacity.' },
@@ -997,27 +985,34 @@ for (const message of [
 
 /*
  * When Alchemy fails a call for another reason, a missing header or a rate
- * limit, and QuickNode, asked it again, refuses it for its span, the call is
- * masked as before: read in parts, every part would go to Alchemy first
- * again, for a failure the span says nothing of. c3-api fails the page with
- * 503, and the client asks again.
+ * limit, and QuickNode, asked it again, refuses it for its size, for the
+ * blocks its range spans or for its logs, the call is masked as before: read
+ * in parts, every part would go to Alchemy first again, and a rate limit
+ * would turn into more calls. c3-api fails the page with 503, and the client
+ * asks again.
  */
 for (const failure of [
   { code: -32000, message: 'header not found' },
   { code: 429,    message: 'Your app has exceeded its compute units per second capacity.' },
 ]) {
-  test(`the fallback provider refusing a failed call for the blocks its range spans is masked as before (${failure.code})`, async () => {
-    const env = makeTestEnv({});
-    env.settings = v3ApiSettings(env);
-    const { request, body, response: failed } = refusedLogs('ethereum-mainnet', failure);
-    const endpoints = providers.instantiate(env);
-    // Alchemy fails the call, and QuickNode, asked it again, refuses the range
-    fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
-    fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify({ ...failed, error: QUICKNODE_TOO_WIDE }));
-    const response = await Api.fetch(request, env);
-    assert.equal(response.status, 200);
-    assert.equal(await response.text(), JSON.stringify([ { ...failed, error: MASKED } ]));
-  });
+  for (const [ reason, refusal ] of [
+    [ 'the blocks its range spans',     QUICKNODE_TOO_WIDE ],
+    [ 'its logs, as Alchemy words it,', ALCHEMY_TOO_LARGE ],
+    [ 'its logs, as Infura words it,',  INFURA_TOO_LARGE  ],
+  ] as const) {
+    test(`the fallback provider refusing a failed call for ${reason} is masked as before (${failure.code})`, async () => {
+      const env = makeTestEnv({});
+      env.settings = v3ApiSettings(env);
+      const { request, body, response: failed } = refusedLogs('ethereum-mainnet', failure);
+      const endpoints = providers.instantiate(env);
+      // Alchemy fails the call, and QuickNode, asked it again, refuses the range
+      fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+      fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify({ ...failed, error: refusal }));
+      const response = await Api.fetch(request, env);
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), JSON.stringify([ { ...failed, error: MASKED } ]));
+    });
+  }
 }
 
 /*
