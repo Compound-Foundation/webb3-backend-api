@@ -241,13 +241,16 @@ async function recordedWithin(check: Promise<boolean>, milliseconds: number): Pr
  * record lacks them until the first check once D1 answers, as after a read's
  * late write. It waits for its own write rather than hand it to waitUntil, as
  * a read hands its check: an outage right after the command answers with its
- * decision.
+ * decision. A command that changed nothing writes the decisions only where
+ * the record does not hold them, as a read's check does: KV takes one write a
+ * second to a key, which a request sent again must not take from a change
+ * beside it, and a record KV refused a change before is still put right.
  *
  * It never fails the command, which has committed already; a record it could
  * not write is written by a later read (remember): of any isolate that last
  * found other decisions there, or of this one a minute later.
  */
-async function recordDecisions<Subject>(kind: RecordedKind<Subject>, deps: CacheDeps): Promise<void> {
+async function recordDecisions<Subject>(kind: RecordedKind<Subject>, deps: CacheDeps, changed: boolean): Promise<void> {
   if (deps.staleSeconds <= 0) {
     return;
   }
@@ -269,7 +272,7 @@ async function recordDecisions<Subject>(kind: RecordedKind<Subject>, deps: Cache
       deps.debug.warn(`${kind.noun} decisions not read again: recording the ones read before`, { error });
     }
   }
-  await record(kind, deps, decisions, false);
+  await record(kind, deps, decisions, !changed);
 }
 
 /*

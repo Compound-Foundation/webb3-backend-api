@@ -2560,8 +2560,8 @@ with the audit event beside the actor:
 ```
 
 A token nobody has decided about is not strategic. Asking for the decision
-already in force answers `changed: false`, writes nothing and keeps the time
-the decision was made, so a request sent again changes nothing while that
+already in force answers `changed: false`, writes no decision or event and
+keeps `updatedAt`, so a request sent again changes nothing while that
 decision holds. Sent after someone has decided otherwise, it takes their
 decision back: after an answer that was lost, read the decision with `GET` on
 the same path, which lists who made each change and when, before sending it
@@ -2828,8 +2828,8 @@ with the audit event beside the actor:
 ```
 
 A collateral nobody has decided about is not deprecated. Asking for the
-decision already in force answers `changed: false`, writes nothing and keeps
-the time the decision was made, so a request sent again changes nothing while
+decision already in force answers `changed: false`, writes no decision or
+event and keeps `updatedAt`, so a request sent again changes nothing while
 that decision holds. Sent after someone has decided otherwise, it takes their
 decision back: after an answer that was lost, read the decision with `GET` on
 the same path, which lists who made each change and when, before sending it
@@ -3101,8 +3101,8 @@ with the audit event beside the actor:
 ```
 
 A collateral nobody has decided about is not hidden. Asking for the decision
-already in force answers `changed: false`, writes nothing and keeps the time
-the decision was made, so a request sent again changes nothing while that
+already in force answers `changed: false`, writes no decision or event and
+keeps `updatedAt`, so a request sent again changes nothing while that
 decision holds. Sent after someone has decided otherwise, it takes their
 decision back: after an answer that was lost, read the decision with `GET` on
 the same path, which lists who made each change and when, before sending it

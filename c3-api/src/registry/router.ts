@@ -264,7 +264,7 @@ async function routeRegistry(
       }
     },
     marks:   () => readMarks(deps),
-    record:  kind => recordDecisions(kind, deps),
+    record:  (kind, changed) => recordDecisions(kind, deps, changed),
     // a task the runtime sees through after the answer: the command never waits on the webhook
     notify:  event => waitUntil(notifyRegistryEvent(env, event, { debug, requestId })),
   };

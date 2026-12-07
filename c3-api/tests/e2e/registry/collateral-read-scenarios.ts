@@ -464,35 +464,43 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
   });
 
   /*
-   * A command that changes nothing writes nothing, the record included: KV
-   * takes one write a second to a key, which a request sent again would take
-   * from a change beside it. The record holds what no decision in force says,
-   * so a write would be seen; the change after them writes it.
+   * A command that changes nothing writes the record only where it does not
+   * hold the decisions in force, as a read's check does: KV takes one write a
+   * second to a key, which a request sent again must not take from a change
+   * beside it, and a record KV refused a change before is still put right.
+   * The writes to the record are counted through the binding the commands
+   * use; the stale record is put straight into the store.
    */
-  t.test(`a command that changes no ${adjective} decision leaves the record as it is`, async t => {
-    const { registry, collateral, decide } = await fixture(t);
-    const mEth = collateral('usdt', 'mETH');
-    await decide(kind, 'usdt', 'mETH', true);
-    const kept  = JSON.stringify({ at: '2026-10-01T00:00:00.000Z', collaterals: [ collateral('wbtc', 'LBTC') ] });
-    const store = MemoryKv({});
-    await store.put(kind.record.key, kept);
-    const env  = await envOf(registry.db, store);
-    const path = kind.decisions.path(1, { cometAddress: mEth.cometAddress, tokenAddress: mEth.tokenAddress });
+  t.test(`a command that changes no ${adjective} decision writes the record only where it does not hold them`, async t => {
+    const { registry, collateral } = await fixture(t);
+    const mEth   = collateral('usdt', 'mETH');
+    const store  = MemoryKv({});
+    const writes: unknown[] = [];
+    const env    = await envOf(registry.db, bindingOf(store, { put: async (parameters, write) => { writes.push(parameters[0]); await write(); } }));
+    const path   = kind.decisions.path(1, { cometAddress: mEth.cometAddress, tokenAddress: mEth.tokenAddress });
+    const stale  = JSON.stringify({ at: '2026-10-01T00:00:00.000Z', collaterals: [ collateral('wbtc', 'LBTC') ] });
+    const decided = await C3Api.fetch(command('PATCH', path, { [flag]: true, reason: 'decided by a command' }), env);
+    t.equal(decided.status, 200);
+    t.same(await recorded(store, kind.record.key), [ mEth ], 'a change records the decisions in force');
 
-    const patched = await C3Api.fetch(command('PATCH', path, { [flag]: true, reason: 'the decision in force, sent again' }), env);
-    t.equal(patched.status, 200);
-    t.equal((await patched.json() as { changed: boolean }).changed, false, 'a PATCH asking for the decision in force changes nothing');
-    t.equal(await store.get(kind.record.key), kept, 'and leaves the record as it is');
-
-    const applied = await C3Api.fetch(command('POST', kind.decisions.list.apply,
-      { reason: 'the decisions in force, listed again', [kind.decisions.list.key]: [ { ...mEth, [flag]: true } ] }), env);
-    t.equal(applied.status, 200);
-    t.same((await applied.json() as { summary: unknown }).summary, { changed: 0, unchanged: 1 }, 'an apply of the decisions in force changes nothing');
-    t.equal(await store.get(kind.record.key), kept, 'and leaves the record as it is');
-
-    const changed = await C3Api.fetch(command('PATCH', path, { [flag]: false, reason: 'decided otherwise' }), env);
-    t.equal(changed.status, 200);
-    t.same(await recorded(store, kind.record.key), [], 'a change records the decisions in force');
+    const unchanged = [
+      [ 'PATCH', path, { [flag]: true, reason: 'the decision in force, sent again' },
+        (answer: unknown) => (answer as { changed: boolean }).changed ],
+      [ 'POST', kind.decisions.list.apply, { reason: 'the decisions in force, listed again', [kind.decisions.list.key]: [ { ...mEth, [flag]: true } ] },
+        (answer: unknown) => (answer as { summary: { changed: number } }).summary.changed > 0 ],
+    ] as const;
+    for (const [ method, route, body, changed ] of unchanged) {
+      writes.length = 0;
+      const again = await C3Api.fetch(command(method, route, body), env);
+      t.equal(again.status, 200);
+      t.equal(changed(await again.json()), false, `${method} ${route} with the decisions in force changes nothing`);
+      t.notOk(writes.includes(kind.record.key), 'and writes nothing to a record that holds them');
+      await store.put(kind.record.key, stale);
+      const repaired = await C3Api.fetch(command(method, route, body), env);
+      t.equal(repaired.status, 200);
+      t.ok(writes.includes(kind.record.key), 'sent again to a record that does not hold them, as after a write KV refused,');
+      t.same(await recorded(store, kind.record.key), [ mEth ], 'it writes the decisions in force');
+    }
   });
 
   /*
@@ -529,7 +537,7 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     await decide(kind, 'usdc', 'weETH', true);
     const reading = markedDecisions(kind.record, deps);
     await started;
-    const commanding = recordDecisions(kind.record, deps);
+    const commanding = recordDecisions(kind.record, deps, true);
     t.notOk(await settledWithin(commanding, 300), 'the command waits for the check of the read under way');
     release();
     await Promise.all([ reading, commanding ]);
@@ -570,10 +578,10 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     await decide(kind, 'usdc', 'weETH', true);
     const reading = markedDecisions(kind.record, deps);
     await started;
-    const first = recordDecisions(kind.record, deps);
+    const first = recordDecisions(kind.record, deps, true);
     t.notOk(await settledWithin(first, 300), 'the first command waits for the check of the read under way');
     await decide(kind, 'usdt', 'mETH', true);
-    await recordDecisions(kind.record, deps);
+    await recordDecisions(kind.record, deps, true);
     t.same(await recorded(store, kind.record.key), [ mEth, weEth ], 'a second command records both decisions meanwhile');
     release();
     await Promise.all([ reading, first ]);
@@ -615,7 +623,7 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     await decide(kind, 'usdc', 'weETH', true);
     const reading = markedDecisions(kind.record, deps);
     await started;
-    const commanding = recordDecisions(kind.record, deps);
+    const commanding = recordDecisions(kind.record, deps, true);
     t.notOk(await settledWithin(commanding, 300), 'the command waits for the check of the read under way');
     down = true;
     release();
@@ -641,7 +649,7 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
     const deps = depsOf(failingStatements(registry.db, NO_STATEMENT, { down: () => true }), store, warnings);
 
     await decide(kind, 'usdc', 'weETH', true);
-    await recordDecisions(kind.record, deps);
+    await recordDecisions(kind.record, deps, true);
     t.same(warnings, [ `${label} record not written: the decisions could not be read` ], 'the database does not answer its read');
     t.same(await recorded(store, kind.record.key), [ mEth ], 'and the record keeps the decisions it held');
   });

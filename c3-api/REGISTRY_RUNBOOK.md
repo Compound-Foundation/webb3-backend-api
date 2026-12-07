@@ -2124,7 +2124,7 @@ Content-Type: application/json
 ```
 
 **You should see** `"changed": true` and the time in `updatedAt`. Sending the
-same request again answers `"changed": false` and records nothing while the
+same request again answers `"changed": false` and changes nothing while the
 decision holds. If the answer was lost, read the decision with `GET` on the
 same path before sending it again: someone may have decided otherwise
 meanwhile, and the request would take that back. To take the mark away, send
@@ -2309,7 +2309,7 @@ Content-Type: application/json
 ```
 
 **You should see** `"changed": true` and the time in `updatedAt`. Sending the
-same request again answers `"changed": false` and records nothing while the
+same request again answers `"changed": false` and changes nothing while the
 decision holds. If the answer was lost, read the decision with `GET` on the
 same path before sending it again: someone may have decided otherwise
 meanwhile, and the request would take that back. To make the collateral
@@ -2566,7 +2566,7 @@ Content-Type: application/json
 ```
 
 **You should see** `"changed": true` and the time in `updatedAt`. Sending the
-same request again answers `"changed": false` and records nothing while the
+same request again answers `"changed": false` and changes nothing while the
 decision holds. If the answer was lost, read the decision with `GET` on the
 same path before sending it again: someone may have decided otherwise
 meanwhile, and the request would take that back. To take the decision back,

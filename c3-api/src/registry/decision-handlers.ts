@@ -21,10 +21,9 @@ import { registryHeaders } from './version-headers.js';
  * activation, a decision needs nobody's approval, and nothing announces it
  * (notifications.ts). Its actor is the name of the token it was sent with
  * (AdminContext). A command of a kind an outage answers with records the
- * kind's decisions in force once it has committed a change
- * (decision-records.ts); one that changed nothing leaves the record to the
- * reads, rather than take KV's second for the key from a change beside it. A
- * kind no outage answers with keeps no record (`record` null).
+ * kind's decisions in force once it has committed (decision-records.ts); one
+ * that changed nothing writes them only where the record does not hold them.
+ * A kind no outage answers with keeps no record (`record` null).
  */
 
 type Answer = { registryVersion: VersionRefV1 };
@@ -53,9 +52,9 @@ async function getDecision<Subject extends object, Flag extends string, Listed>(
 
 /*
  * Asking for the decision already in force answers `changed: false` and
- * writes nothing; sent after someone decided otherwise, the same request is a
- * change of its own and takes that back. A change is committed with its audit
- * event before it is answered.
+ * writes no decision or event; sent after someone decided otherwise, the same
+ * request is a change of its own and takes that back. A change is committed
+ * with its audit event before it is answered.
  */
 async function patchDecision<Subject extends object, Flag extends string, Listed>(
   context: AdminContext,
@@ -69,8 +68,8 @@ async function patchDecision<Subject extends object, Flag extends string, Listed
     actor:  context.actor,
     reason: decision.reason,
   });
-  if (kind.record !== null && result.changed) {
-    await context.record(kind.record);
+  if (kind.record !== null) {
+    await context.record(kind.record, result.changed);
   }
   return answered(result);
 }
@@ -102,8 +101,8 @@ async function postDecisionApply<Subject extends object, Flag extends string, Li
   list: DecisionList<Listed>,
 ): Promise<Response> {
   const applied = await kind.apply(context.db, list, context.actor);
-  if (kind.record !== null && applied.summary.changed > 0) {
-    await context.record(kind.record);
+  if (kind.record !== null) {
+    await context.record(kind.record, applied.summary.changed > 0);
   }
   return answered(applied);
 }

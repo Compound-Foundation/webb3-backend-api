@@ -144,7 +144,7 @@ t.test('the reads of an isolate check the record once between them, and write it
   const burst = Array.from({ length: 8 }, () => markedDecisions(DEPRECATED_RECORD, deps).then(read => { settled += 1; return read; }));
   await until(() => settled >= 7);
   t.equal(gets, 1, 'eight reads arriving together check the record once, the other seven leaving it to that check');
-  const command = recordDecisions(DEPRECATED_RECORD, deps);
+  const command = recordDecisions(DEPRECATED_RECORD, deps, true);
   await until(() => answered() === 9);
   t.equal(answered(), 9, 'the command reads the decisions, as each of the eight reads did, while the check is held');
   release();
@@ -200,7 +200,7 @@ t.test('a record a read put back after a decision is put right by the next check
 
   // isolate B makes a decision meanwhile, and its command records it
   await decide(DEPRECATED_READS, 'usdt', 'mETH', true);
-  await recordDecisions(DEPRECATED_RECORD, b);
+  await recordDecisions(DEPRECATED_RECORD, b, true);
   t.equal(await recorded(), 1, 'the command records its decision');
   release();
   t.equal((await reading).decisions.subjects.length, 0, 'A read the decisions before it');
@@ -373,7 +373,7 @@ t.test('a command waits for a check of the same decisions under way, and leaves 
 
   t.ok(await settledWithin(markedDecisions(DEPRECATED_RECORD, deps), 5000), 'a read is answered while its check is under way');
   await until(() => puts === 1);
-  const command = recordDecisions(DEPRECATED_RECORD, deps);
+  const command = recordDecisions(DEPRECATED_RECORD, deps, true);
   t.notOk(await settledWithin(command, 300), 'a command that read the same decisions waits for that check');
   t.equal(puts, 1, 'and writes nothing of its own meanwhile');
   release();
@@ -395,7 +395,7 @@ t.test('a command waits for a check of the same decisions no longer than the che
   t.ok(await settledWithin(markedDecisions(DEPRECATED_RECORD, deps), 5000), 'a read is answered while its check is under way');
   await until(() => puts() === 1);
   clock.now += 60_000 - 50;
-  t.ok(await settledWithin(recordDecisions(DEPRECATED_RECORD, deps), 5000), 'a command near the end of that minute waits out the rest of it');
+  t.ok(await settledWithin(recordDecisions(DEPRECATED_RECORD, deps, true), 5000), 'a command near the end of that minute waits out the rest of it');
   t.equal(puts(), 2, 'then writes the record itself');
   t.equal((await store.get(DEPRECATED_KEY, 'json') as { collaterals: unknown[] } | null)?.collaterals.length, 1, 'with the decisions');
 });
@@ -413,7 +413,7 @@ t.test('a command does not wait for a check of other decisions', async t => {
   t.ok(await settledWithin(markedDecisions(DEPRECATED_RECORD, deps), 5000), 'a read is answered while its check is under way');
   await until(() => puts() === 1);
   await decide(DEPRECATED_READS, 'usdt', 'mETH', true);
-  t.ok(await settledWithin(recordDecisions(DEPRECATED_RECORD, deps), 5000), 'a command that decided meanwhile does not wait for it');
+  t.ok(await settledWithin(recordDecisions(DEPRECATED_RECORD, deps, true), 5000), 'a command that decided meanwhile does not wait for it');
   t.equal(puts(), 2, 'and writes the record itself');
   t.equal((await store.get(DEPRECATED_KEY, 'json') as { collaterals: unknown[] } | null)?.collaterals.length, 1, 'with its decision');
 });
@@ -455,7 +455,7 @@ t.test('reads and a command through a kind made anew each time leave the record 
   await Promise.all(Array.from({ length: 8 }, () => markedDecisions(anew(), deps)));
   await until(() => puts === 1);
   t.same([ deferred.length, puts ], [ 1, 1 ], 'eight reads arriving together, each through a kind made anew, check the record once');
-  const command = recordDecisions(anew(), deps);
+  const command = recordDecisions(anew(), deps, true);
   t.notOk(await settledWithin(command, 300), 'a command through another waits for that check of the same decisions');
   t.equal(puts, 1, 'and writes nothing of its own meanwhile');
   release();
