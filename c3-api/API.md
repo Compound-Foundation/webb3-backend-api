@@ -3793,14 +3793,6 @@ a deployment key that names another market
 change without a reason (`0x… (usdc) changes, and needs a reason: its own or
 the list's`).
 
-The body to apply is the rows the review shows as changes, each with the
-members an export row has and the reason it will be recorded with:
-
-```sh
-$ jq '{reason: null, inactiveMarkets: [.inactiveMarkets[] | select(.action == "change") | {chainId, cometAddress, deploymentKey, isInactive: .requested, reason}]}' \
-    review.json > inactive-markets.json
-```
-
 ## `POST /registry/v1/admin/inactive-markets/apply`
 ### description:
 
