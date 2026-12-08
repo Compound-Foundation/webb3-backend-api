@@ -19,7 +19,7 @@ const INGEST_HOST = 'o1.ingest.sentry.io';
 const envelopes: string[] = [];
 
 // Installed before the SDK patches fetch, and never replaced.
-globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+globalThis.fetch = (async (input: string | Request, init?: RequestInit) => {
   const request = new Request(input, init);
   if (request.url.includes(INGEST_HOST)) {
     envelopes.push(await request.text());
@@ -29,7 +29,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     throw new TypeError(`${TALLY_FAILURE}: ${request.url}`);
   }
   return new Response('{}');
-};
+}) as unknown as typeof globalThis.fetch;
 
 const testEnv: Env = {
   'SENTRY_DSN': `https://public@${INGEST_HOST}/1`,

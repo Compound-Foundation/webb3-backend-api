@@ -114,9 +114,14 @@ The worker reports errors and traces to the Sentry project
 `production`; local development reports nothing. To try Sentry locally, put
 `SENTRY_DSN` in `.dev.vars`, and every trace is sampled.
 [`lib/sentry.ts`](./lib/sentry.ts) holds the SDK options. Deployed, it samples
-10% of traces, leaves out client IP addresses, HTTP bodies and console output, and replaces the node-proxy, Tally and Blocknative keys with
+10% of traces. It leaves out client IP addresses, cookies, HTTP bodies, console
+output and every request header except `user-agent`, `content-type` and
+`origin`. It replaces the node-proxy, Tally and Blocknative keys with
 `[Filtered]` in everything it sends. Only requests to the node-provider proxy
-carry Sentry trace headers, so traces continue into the proxy.
+carry Sentry trace headers, so traces continue into the proxy. In `stage` and
+`production` those requests go through a service binding, and
+[`lib/request-counting-fetch.ts`](./lib/request-counting-fetch.ts) adds the
+headers there.
 
 `npm run deploy:stage` and `npm run deploy:production` deploy through
 [`../scripts/deploy-with-sentry.sh`](../scripts/deploy-with-sentry.sh), which
@@ -126,6 +131,11 @@ show the TypeScript source. The script reads the Sentry auth token from
 [1Password CLI](https://developer.1password.com/docs/cli/get-started/), so sign
 in with `op signin` first. Set `SENTRY_AUTH_TOKEN` instead to skip 1Password,
 or `SENTRY_AUTH_TOKEN_OP_REF` to read another item. Never commit the token.
+
+The Sentry token only uploads releases and source maps; it cannot deploy.
+`wrangler deploy` still needs your own Cloudflare access to the worker, through
+`wrangler login` or `CLOUDFLARE_API_TOKEN`. Access to the 1Password vault alone
+is not enough to deploy.
 
 # Network Compatibility
 

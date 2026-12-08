@@ -2,11 +2,17 @@ import t from 'tap';
 import * as Sentry from '@sentry/cloudflare';
 
 import { makeRedactor, rewriteBundleFrame, sentryOptions } from '../../lib/sentry.js';
+import RequestCountingFetch from '../../lib/request-counting-fetch.js';
 
 const PROXY_HOST = 'node-proxy.example';
 const PROXY_KEY = 'proxy-key-1234567890';
 const TALLY_KEY = 'tally-key-1234567890';
 const BODY_MARKER = 'upstream-body-marker';
+// Client details on the incoming request that must not reach Sentry.
+const CLIENT_IP = '203.0.113.77';
+const REFERER_MARKER = 'referer-marker';
+const COOKIE_MARKER = 'cookie-marker';
+const USER_AGENT = 'user-agent-marker';
 
 const testEnv = {
   SENTRY_DSN: 'https://public@o1.ingest.sentry.io/1',
@@ -86,11 +92,11 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
   const outgoing: Array<{ url: string, headers: Record<string, string> }> = [];
   const originalFetch = globalThis.fetch;
   t.teardown(() => { globalThis.fetch = originalFetch; });
-  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: string | Request, init?: RequestInit) => {
     const request = new Request(input, init);
     outgoing.push({ url: request.url, headers: Object.fromEntries(request.headers) });
     return new Response('{}');
-  };
+  }) as unknown as typeof globalThis.fetch;
   const transport = (options: any) => Sentry.createTransport(options, async request => {
     envelopes.push(typeof request.body === 'string'
       ? request.body
@@ -98,10 +104,29 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
     return { statusCode: 200 };
   });
 
+  // Deployed c3-api reaches the proxy through a service binding, not fetch.
+  const toBinding: Array<Record<string, string>> = [];
+  const originalOverrides = RequestCountingFetch.overrides;
+  const originalServices = RequestCountingFetch.services;
+  t.teardown(() => {
+    RequestCountingFetch.overrides = originalOverrides;
+    RequestCountingFetch.services = originalServices;
+  });
+  RequestCountingFetch.overrides = [{ host: 'bound-proxy.example', binding: 'node_provider_proxy' }];
+  RequestCountingFetch.services = {
+    node_provider_proxy: {
+      fetch: async (input: string | Request, init?: RequestInit) => {
+        toBinding.push(Object.fromEntries(new Request(input, init).headers));
+        return new Response('{}');
+      },
+    },
+  };
+
   const logged = { url: `https://${PROXY_HOST}/mainnet/${PROXY_KEY}` };
   const handler = {
     async fetch(_request: Request, _env: typeof testEnv, _ctx: unknown): Promise<Response> {
       await fetch(logged.url, { method: 'POST', body: '{}' });
+      await RequestCountingFetch(`https://bound-proxy.example/mainnet/${PROXY_KEY}`, { method: 'POST', body: '{}' });
       await fetch('https://api.tally.xyz/query', { headers: { 'Api-Key': TALLY_KEY } });
       console.warn('calling', logged);
       // As json-rpc.ts does for a non-JSON upstream response.
@@ -116,7 +141,16 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); }, passThroughOnException() {} };
   await t.rejects(worker.fetch!(
-    new Request('https://v3-api.example/market/mainnet/usdc/summary') as any,
+    new Request('https://v3-api.example/market/mainnet/usdc/summary', {
+      headers: {
+        'cf-connecting-ip': CLIENT_IP,
+        'x-forwarded-for': CLIENT_IP,
+        'x-real-ip': CLIENT_IP,
+        'referer': `https://app.example/markets?${REFERER_MARKER}=1`,
+        'cookie': `a=${COOKIE_MARKER}; session=${COOKIE_MARKER}`,
+        'user-agent': USER_AGENT,
+      },
+    }) as any,
     testEnv,
     ctx as any,
   ));
@@ -126,11 +160,18 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
   t.ok(envelopes.some(body => body.includes('"type":"event"')), 'error event sent');
   t.ok(envelopes.some(body => body.includes('upstream failed')), 'error message sent');
   t.ok(envelopes.some(body => body.includes('[Filtered]')), 'proxy key replaced, not dropped');
+  t.ok(envelopes.some(body => body.includes(USER_AGENT)), 'allowed request headers still sent');
   for (const body of envelopes) {
     t.notOk(body.includes(PROXY_KEY), 'no proxy key in envelope');
     t.notOk(body.includes(TALLY_KEY), 'no Tally key in envelope');
     t.notOk(body.includes(BODY_MARKER), 'no logged upstream body in envelope');
+    t.notOk(body.includes(CLIENT_IP), 'no client IP in envelope');
+    t.notOk(body.includes(REFERER_MARKER), 'no referer in envelope');
+    t.notOk(body.includes(COOKIE_MARKER), 'no cookie in envelope');
   }
+  t.equal(toBinding.length, 1, 'service binding called');
+  t.ok(toBinding[0]?.['sentry-trace'], 'trace header sent over the service binding');
+  t.ok(toBinding[0]?.['baggage'], 'baggage header sent over the service binding');
   const toProxy = outgoing.find(request => request.url.includes(PROXY_HOST));
   const toTally = outgoing.find(request => request.url.includes('tally'));
   t.ok(toProxy?.headers['sentry-trace'], 'trace header sent to the proxy');

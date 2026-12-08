@@ -5,10 +5,10 @@ import type { CloudflareOptions } from '@sentry/cloudflare';
  * Secret redaction. The app key and node-provider API keys travel inside URL
  * paths, such as https://<proxy host>/<network>/<app key> and
  * https://<subdomain>.g.alchemy.com/v2/<key>, which the SDK's key-name
- * denylist does not cover. The beforeSend, beforeSendSpan, beforeSendLog and
- * beforeBreadcrumb hooks replace each occurrence of a secret value with
- * "[Filtered]". They build redacted copies, so objects the worker still holds
- * (such as arguments passed to console.*) are left unchanged.
+ * denylist does not cover. The beforeSend, beforeSendSpan and beforeBreadcrumb
+ * hooks replace each occurrence of a secret value with "[Filtered]". They
+ * build redacted copies, so objects the worker still holds (such as arguments
+ * passed to console.*) are left unchanged.
  */
 const FILTERED = '[Filtered]';
 
@@ -162,6 +162,17 @@ function sentryOptions(env: SentryEnv): CloudflareOptions {
       userInfo: false,
       // RPC request and response bodies are large and add little to errors.
       httpBodies: [],
+      cookies: false,
+      // Clears query_string only; the query stays in the URL, where the
+      // redaction hooks below filter secrets.
+      urlQueryParams: false,
+      // userInfo does not cover request headers, which the http.server span
+      // records as attributes: cf-connecting-ip, x-forwarded-for, referer and
+      // cookie among them. Keep only these.
+      httpHeaders: {
+        request: { allow: ['user-agent', 'content-type', 'origin'] },
+        response: false,
+      },
     },
     // The workers log whole RPC requests and upstream responses with console.*,
     // and the Console integration would attach them to every error as
@@ -173,7 +184,6 @@ function sentryOptions(env: SentryEnv): CloudflareOptions {
     ],
     beforeSend: (event) => redactEvent(event),
     beforeSendSpan: (span) => redact(span),
-    beforeSendLog: (log) => redact(log),
     beforeBreadcrumb: (breadcrumb) => redact(breadcrumb),
   };
 }
