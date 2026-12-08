@@ -2478,8 +2478,7 @@ Content-Type: application/json
 same request again answers `"changed": false` and changes nothing while the
 decision holds. If the answer was lost, read the decision with `GET` on the
 same path before sending it again: someone may have decided otherwise
-meanwhile, and the request would take that back. To make the collateral
-current again, send `"isDeprecated": false` with a reason.
+meanwhile, and the request would take that back.
 
 The reads say it in their next answer, which a browser may keep for up to 5
 minutes (`REGISTRY_SNAPSHOT_CACHE_TTL_S`):
@@ -2495,6 +2494,12 @@ minutes (`REGISTRY_SNAPSHOT_CACHE_TTL_S`):
   `"is_network_deprecated": true` once an enabled market takes the token and
   every one that does has it deprecated. Every other market shows the token
   or not by its own decisions and its own value, as before.
+
+To make the collateral current again, send `"isDeprecated": false` with a
+reason; the reads then answer `"isDeprecated": false` and
+`"is_deprecated": false` on it. That does not show the collateral by itself:
+its market's hidden decision, and its strategic mark and its value in that
+market, decide it again.
 
 One collateral's decision, with its history, newest change first:
 
@@ -2751,12 +2756,7 @@ Content-Type: application/json
 same request again answers `"changed": false` and changes nothing while the
 decision holds. If the answer was lost, read the decision with `GET` on the
 same path before sending it again: someone may have decided otherwise
-meanwhile, and the request would take that back. To take the decision back,
-send `"isHidden": false` with a reason. That does not show the collateral by
-itself: its market's deprecated decision, and its strategic mark and its
-value in that market, decide it again. A collateral its market has
-deprecated, or one worth less than the threshold there and not strategic,
-say, stays out of discovery in that market.
+meanwhile, and the request would take that back.
 
 The reads say it in their next answer, which a browser may keep for up to 5
 minutes (`REGISTRY_SNAPSHOT_CACHE_TTL_S`):
@@ -2770,6 +2770,13 @@ minutes (`REGISTRY_SNAPSHOT_CACHE_TTL_S`):
   market that has it deprecated answers `"visibility_reason": "deprecated"`,
   and one with neither decision answers it by its strategic mark and its
   value there.
+
+To take the decision back, send `"isHidden": false` with a reason; the reads
+then answer `"isHidden": false` and `"is_hidden": false` on it. That does not
+show the collateral by itself: its market's deprecated decision, and its
+strategic mark and its value in that market, decide it again. A collateral its
+market has deprecated, or one worth less than the threshold there and not
+strategic, say, stays out of discovery in that market.
 
 One collateral's decision, with its history, newest change first:
 
@@ -2968,8 +2975,7 @@ Content-Type: application/json
 same request again answers `"changed": false` and changes nothing while the
 decision holds. If the answer was lost, read the decision with `GET` on the
 same path before sending it again: someone may have decided otherwise
-meanwhile, and the request would take that back. To make the market active
-again, send `"isInactive": false` with a reason.
+meanwhile, and the request would take that back.
 
 `/summary` says it in its next answer, in every form: `"is_inactive": true`
 on that market, right after `is_institutional`, and every other market as it
@@ -2979,6 +2985,9 @@ before, under the same `ETag`.
 ```sh
 curl -s "$API/market/scroll-mainnet/all-contracts/summary" | jq '.[] | {market: .deployment_key, is_inactive}'
 ```
+
+To make the market active again, send `"isInactive": false` with a reason;
+`/summary` then answers `"is_inactive": false` on it.
 
 One market's decision, with its history, newest change first:
 
@@ -2995,11 +3004,13 @@ a version that holds the market, and serves it, is switched on.
 
 While the database cannot be reached, `/summary` answers with the inactive
 markets the API last recorded, beside the version it last named, and says how
-old that version is (`X-Registry-Stale`, `Cache-Control: no-store`); every
-command that changes a decision records them once it has committed. Where it
-cannot read them — the database named the version but did not give them, or
-nothing is recorded to answer with — it answers every market
-`"is_inactive": false`, and the log says why
+old that version is (`X-Registry-Stale`, `Cache-Control: no-store`). A command
+that changes a decision records them once it has committed, as best it can: a
+write KV refuses is logged as `inactive market record unwritable` and made
+again by the reads, and until then an outage answers the markets as they were
+before the change. Where it cannot read them — the database named the version
+but did not give them, or nothing is recorded to answer with — it answers
+every market `"is_inactive": false`, and the log says why
 ([When something goes wrong](#when-something-goes-wrong)).
 
 ### A reviewed list of inactive markets
@@ -3318,7 +3329,7 @@ whose reasons are in the draft it names.
 | A market reports `"status": "partially"` or `"status": "error"` | A price feed it reads reverts, usually one Chainlink retired | [A market that stopped answering](#a-market-that-stopped-answering) |
 | `503 UPSTREAM_UNAVAILABLE` from `/active` and the market reads while other routes answer without `X-Registry-Stale`, `/summary` among them without the fields the deprecated or the hidden decisions decide, and the log has `registry route failed` with `the database named the version but did not give the collateral decisions`, or with nothing recorded `the deprecated collateral decisions could not be read` or `the hidden collateral decisions could not be read`, and `the summary could not read the deprecated collateral decisions` or `the summary could not read the hidden collateral decisions`; where a record is there, the warning `deprecated collateral decisions unreadable` or `hidden collateral decisions unreadable`, once a minute, has the database's error | The database answered for the version that is on, but not for the deprecated or the hidden collateral decisions. The decisions the API last recorded stand in only while the database cannot be reached at all, beside the version it last named | Check the database's health; the answers recover by themselves once it answers |
 | `/summary` answers every market `"is_inactive": false`, though markets were marked inactive, and the log has the error `the summary could not read the inactive market decisions` | The decisions could not be read: the database answered with a fault — `no such table: inactive_markets` where migration `0009` is not applied — or answered for the version that is on but not for the inactive markets (`the database named the version but did not give the inactive market decisions`), or it could not be reached with nothing recorded in `kv_registry` to answer with. The inactive markets the API last recorded stand in only while the database cannot be reached at all, beside the version it last named. A market is active unless a decision says otherwise, so every market is answered so; it is logged once a minute per isolate, and no header says it | Apply the migrations if the log names a missing table (`npm run d1:migrate:<env>`); otherwise check the database's health, and the answers recover by themselves once it answers. Nothing is lost: the decisions stay in D1, and the next answer that reads them carries them |
-| `/summary` has no `is_inactive` on any market | The Worker at that address was deployed before inactive markets, or rolled back to such a release; a client reads every market as active | Deploy the release with inactive markets; the decisions made before the rollback are kept, and apply again |
+| `/summary` has no `is_inactive` on any market | The Worker at that address runs a release from before `/summary` said which markets are inactive — deployed so, or rolled back to one; a client reads every market as active. Such a release may still take and keep the decisions, through the admin routes | Deploy the release that adds `is_inactive` to `/summary`, or a later one: it answers the decisions D1 holds, those made meanwhile included |
 | `503 UPSTREAM_UNAVAILABLE` from `/active` and the market reads while the database cannot be reached, though other routes answer from the cache | No deprecated, or no hidden, collateral decisions are recorded in the environment's `kv_registry` to answer with: no read of `/active`, the market reads or `/summary`, and no decision of that kind, has recorded them since this release, or the record was removed | Nothing to change: once the database answers, the reads record them again, within five minutes at most |
 | Answers carry `X-Registry-Stale: <seconds>`, and the log has the error `registry database unreachable; answering from the version it last named` | The database could not be reached, so the API is answering from the version it last saw, and saying how old it is. Each isolate logs the error once a minute while this lasts | Check the database's health; the API recovers by itself once D1 answers, and starts returning `503` if the outage outlasts the configured window |
 | `503 UPSTREAM_UNAVAILABLE` from the market and registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from. Or, from a route that reads the chain — the market and account routes, transaction history, governance — the node provider proxy did not serve the request: no provider answered it, the worker could not reach the proxy or lost its answer, or the proxy answered a call with an error that is not a revert. Such an answer says `a node provider did not answer`, with the proxy's `Retry-After` when it sent one; the worker's log line `route failed` with the answer's `requestId` has the error — `HTTP 401` in it is the proxy refusing `NODE_PROXY_KEY` — and the proxy's own log has `upstream error` or `json-rpc error` | Check the database's health; nothing in the registry needs changing. For a node provider, fix the proxy, its binding or its key: the routes answer again as soon as it serves them. A move or an approval answered so may have been made, and is then not announced: look for it before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
