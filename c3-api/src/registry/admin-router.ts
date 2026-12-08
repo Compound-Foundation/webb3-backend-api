@@ -48,6 +48,7 @@ import {
   getSyncRun,
   getVersionDetail,
   getVersions,
+  marketOfChain,
   postActivation,
   postApproval,
   postValidate,
@@ -55,6 +56,15 @@ import {
 } from './handlers.js';
 import { isExplicit } from './importer.js';
 import type { InvocationResult } from './importer.js';
+import type { ListedMarketDecision } from './inactive-market-repository.js';
+import {
+  INACTIVE_MARKET_KIND,
+  applyInactiveMarkets,
+  exportInactiveMarkets,
+  readInactiveMarket,
+  reviewInactiveMarkets,
+  setInactiveMarket,
+} from './inactive-market-repository.js';
 import type { SyncOutcome } from './rows.js';
 import { runRegistrySync, transportFor } from './scheduled.js';
 import { getTokenPolicies } from './token-handlers.js';
@@ -190,6 +200,33 @@ function collateralRoutes<Flag extends string, Column extends string, Rows exten
   });
 }
 
+const INACTIVE_MARKET_ROUTES = decisionRoutes({
+  one:       new RegExp(`^/registry/v1/admin/networks/([^/]+)/markets/([^/]+)/${INACTIVE_MARKET_KIND.segment}$`),
+  subjectOf: marketOfChain,
+  flag:      INACTIVE_MARKET_KIND.flag,
+  listPath:  INACTIVE_MARKET_KIND.listPath,
+  list:      listSpecOf<ListedMarketDecision>(INACTIVE_MARKET_KIND, {
+    retained:    true,
+    // a row names no token: one that names a token is refused
+    names:       [ [ 'cometAddress', 'address' ], [ 'deploymentKey', 'name' ] ],
+    decisionOf:  (value, reason) => ({
+      chainId:       value.chainId as number,
+      cometAddress:  normalizeAddress(value.cometAddress as string),
+      deploymentKey: (value.deploymentKey as string | null | undefined) ?? null,
+      isInactive:    value.isInactive as boolean,
+      reason,
+    }),
+    addressesOf: decision => [ decision.cometAddress ],
+  }),
+  read:      readInactiveMarket,
+  set:       setInactiveMarket,
+  export:    exportInactiveMarkets,
+  review:    reviewInactiveMarkets,
+  apply:     applyInactiveMarkets,
+  // no read answers with the inactive markets, so they keep no record
+  record:    null,
+});
+
 /*
  * The authenticated administrative routes, behind two rate limiters. A
  * request reaches them over https alone: one over plain http is refused
@@ -215,9 +252,9 @@ function collateralRoutes<Flag extends string, Column extends string, Rows exten
  * review of a draft a sync held open. That role gates this route alone: a
  * sync not held for review validates its own draft once the import
  * completes, and what goes live is decided by an activation all the same. A
- * decision about a token or a collateral, set or applied, changes what is
- * served as soon as it is made, and is an admin's too; reading one, and
- * reviewing a list of them, are a reader's (decisionRoutes).
+ * decision about a token, a collateral or a market, set or applied, changes
+ * what is served as soon as it is made, and is an admin's too; reading one,
+ * and reviewing a list of them, are a reader's (decisionRoutes).
  */
 const ROUTES = [
   { pattern: /^\/registry\/v1\/admin\/sync$/,                                                  method: 'POST', handler: 'sync',               family: 'sync',     role: 'operator' },
@@ -240,6 +277,7 @@ const ROUTES = [
   ...TOKEN_POLICY_ROUTES,
   ...collateralRoutes(DEPRECATED_COLLATERAL_KIND, DEPRECATED_RECORD),
   ...collateralRoutes(HIDDEN_COLLATERAL_KIND, HIDDEN_RECORD),
+  ...INACTIVE_MARKET_ROUTES,
 ] as const;
 
 const MAX_REASON = 1000;

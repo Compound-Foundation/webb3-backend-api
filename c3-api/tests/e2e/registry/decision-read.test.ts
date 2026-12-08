@@ -6,7 +6,7 @@ import { activeRegistryDatabase } from '../../util/registry-database.js';
 import { ADMIN_TOKEN, adminTestEnv } from '../../util/test-env.js';
 
 import type { DecisionKindUnderTest } from './decision-scenarios.js';
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
+import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 import '../../../shim/node-self.js';
 
@@ -77,10 +77,14 @@ const MEMBERS: Record<string, string> = { cometAddress: 'm', tokenAddress: 't' }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+// a kind's label with its article, as a title names one decision of it: a token policy, an inactive market
+const withArticle = (label: string) => `${/^[aeiou]/.test(label) ? 'an' : 'a'} ${label}`;
+
 type Refusal = [ number, Record<string, string>, string ];
 
 const [ [ , NOT_A_TOKEN ] ] = TOKEN_POLICIES.unheld;
 const [ [ , NOT_A_MARKET ], [ , NOT_TAKEN ], [ , A_BASE ] ] = DEPRECATED_COLLATERALS.unheld;
+const [ [ , NO_SUCH_COMET ], , [ , ELSEWHERE ] ] = INACTIVE_MARKETS.unheld;
 
 const COLLATERAL_REFUSALS: Refusal[] = [
   [ 10, DEPRECATED_COLLATERALS.subject, 'chain 10 is not part of the active registry' ],
@@ -97,6 +101,12 @@ const KINDS: Array<[ DecisionKindUnderTest, Refusal[] ]> = [
   ] ],
   [ DEPRECATED_COLLATERALS, COLLATERAL_REFUSALS ],
   [ HIDDEN_COLLATERALS, COLLATERAL_REFUSALS ],
+  [ INACTIVE_MARKETS, [
+    [ 10, INACTIVE_MARKETS.subject, 'chain 10 is not part of the active registry' ],
+    [ 1, NO_SUCH_COMET, `${NO_SUCH_COMET.cometAddress} is not a market of the active registry on chain 1` ],
+    // the Comet of a market the version holds on another chain alone
+    [ 1, ELSEWHERE, `${ELSEWHERE.cometAddress} is not a market of the active registry on chain 1` ],
+  ] ],
 ];
 
 for (const [ kind, refusals ] of KINDS) {
@@ -116,7 +126,7 @@ for (const [ kind, refusals ] of KINDS) {
       'and whose one decision is the subject, as the decision not taken, without a reason');
   });
 
-  t.test(`a read of a ${kind.label} decision about a ${kind.noun} nobody decided about, which the active version does not hold, is refused with why`, async t => {
+  t.test(`a read of ${withArticle(kind.label)} decision about a ${kind.noun} nobody decided about, which the active version does not hold, is refused with why`, async t => {
     const registry = await activeRegistryDatabase();
     t.teardown(() => registry.dispose());
     const env = await envOf(registry.db);

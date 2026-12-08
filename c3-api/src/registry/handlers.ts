@@ -22,6 +22,7 @@ import type { CollateralMarks } from './collateral-decisions.js';
 import { markedMarket, markedNetwork, markedRepresentation } from './collateral-decisions.js';
 import type { RecordedKind } from './decision-records.js';
 import { conflict } from './errors.js';
+import type { MarketOfChain } from './inactive-market-repository.js';
 import type { TokenOfChain } from './token-policy-repository.js';
 import { registryHeaders } from './version-headers.js';
 import type { VersionRef } from './version-headers.js';
@@ -308,6 +309,10 @@ function tokenOfChain(chainId: string, tokenAddress: string): TokenOfChain {
 
 function collateralOf(chainId: string, cometAddress: string, tokenAddress: string): CollateralOfComet {
   return { chainId: chainIdOf(chainId), cometAddress: addressOf(cometAddress), tokenAddress: addressOf(tokenAddress) };
+}
+
+function marketOfChain(chainId: string, cometAddress: string): MarketOfChain {
+  return { chainId: chainIdOf(chainId), cometAddress: addressOf(cometAddress) };
 }
 
 /*
@@ -766,6 +771,7 @@ export {
   getVersion,
   getVersions,
   getVersionDetail,
+  marketOfChain,
   postActivation,
   postApproval,
   postValidate,
