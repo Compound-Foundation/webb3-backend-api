@@ -2382,13 +2382,16 @@ review, and the answer's rows show which. It can only be lower: a token
 someone gave the list's decision meanwhile is left as it is. Apply does not
 touch a token `reviewed.json` does not name, whoever decided it after your
 review; only a token of the list that someone changed and changed back since
-is written as the review showed. The list is written in one go: if any row
-cannot be applied (`422`, naming the rows), or a version is switched on or
-one of its tokens decided while it is being written (`409`), nothing is
-written. Applying `reviewed.json` again changes nothing while its decisions
-hold. If the answer was lost, review the file again rather than apply it:
-rows the apply wrote show as unchanged, and for a row still shown as a
-change, its decision's `GET` tells whether someone decided it since.
+is written as the review showed. The list is written in one go: nothing is
+written if any row cannot be applied (`422`, naming the rows), or if, while it
+is being written, a version without one of its tokens is switched on (`409`,
+`TOKEN_LEFT_REGISTRY`) or someone changes a decision apply found already as
+the list says, and so only checks (`409`, `DECISION_CHANGED`). A version that
+holds every token of the list does not stop it. Applying `reviewed.json` again
+changes nothing while its decisions hold. If the answer was lost, review the
+file again rather than apply it: rows the apply wrote show as unchanged, and
+for a row still shown as a change, its decision's `GET` tells whether someone
+decided it since.
 
 To use the list in another environment, take the edited file, not
 `reviewed.json`, which holds only what changes here, and keep only the rows
@@ -2615,14 +2618,17 @@ your review, and the answer's rows show which. It can only be lower: a
 collateral someone gave the list's decision meanwhile is left as it is. Apply
 does not touch a collateral `reviewed.json` does not name, whoever decided it
 after your review; only a collateral of the list that someone changed and
-changed back since is written as the review showed. The list is written in
-one go, as a list of strategic tokens is: if any row cannot be applied
-(`422`, naming the rows), or a version is switched on or one of its
-collaterals decided while it is being written (`409`), nothing is written.
-Applying `reviewed.json` again changes nothing while its decisions hold. If
-the answer was lost, review the file again rather than apply it: rows the
-apply wrote show as unchanged, and for a row still shown as a change, its
-decision's `GET` tells whether someone decided it since.
+changed back since is written as the review showed. The list is written in one
+go, as a list of strategic tokens is: nothing is written if any row cannot be
+applied (`422`, naming the rows), or if, while it is being written, a version
+whose market does not take one of its collaterals is switched on (`409`,
+`COLLATERAL_LEFT_REGISTRY`) or someone changes a decision apply found already
+as the list says, and so only checks (`409`, `DECISION_CHANGED`). A version
+whose markets take every collateral of the list does not stop it. Applying
+`reviewed.json` again changes nothing while its decisions hold. If the answer
+was lost, review the file again rather than apply it: rows the apply wrote
+show as unchanged, and for a row still shown as a change, its decision's `GET`
+tells whether someone decided it since.
 
 ### The initial list of deprecated collaterals
 
@@ -2893,9 +2899,12 @@ showed. Apply compares `reviewed.json` with the decisions in force when it
 runs, as it does for a list of deprecated collaterals: if the number is
 lower, someone decided one of its collaterals after your review, and the
 answer's rows show which. Apply does not touch a collateral `reviewed.json`
-does not name. The list is written in one go: if any row cannot be applied
-(`422`, naming the rows), or a version is switched on or one of its
-collaterals decided while it is being written (`409`), nothing is written.
+does not name. The list is written in one go: nothing is written if any row
+cannot be applied (`422`, naming the rows), or if, while it is being written,
+a version whose market does not take one of its collaterals is switched on
+(`409`, `COLLATERAL_LEFT_REGISTRY`) or someone changes a decision apply found
+already as the list says, and so only checks (`409`, `DECISION_CHANGED`). A
+version whose markets take every collateral of the list does not stop it.
 Applying `reviewed.json` again changes nothing while its decisions hold. If
 the answer was lost, review the file again rather than apply it: rows the
 apply wrote show as unchanged, and for a row still shown as a change, its
@@ -3104,13 +3113,15 @@ showed. Apply compares `reviewed.json` with the decisions in force when it
 runs, as it does for a list of hidden collaterals: if the number is lower,
 someone decided one of its markets after your review, and the answer's rows
 show which. Apply does not touch a market `reviewed.json` does not name. The
-list is written in one go: if any row cannot be applied (`422`, naming the
-rows), or a version is switched on or one of its markets decided while it is
-being written (`409`), nothing is written. Applying `reviewed.json` again
-changes nothing while its decisions hold. If the answer was lost, review the
-file again rather than apply it: rows the apply wrote show as unchanged, and
-for a row still shown as a change, its decision's `GET` tells whether someone
-decided it since.
+list is written in one go: nothing is written if any row cannot be applied
+(`422`, naming the rows), or if, while it is being written, a version without
+one of its markets is switched on (`409`, `MARKET_LEFT_REGISTRY`) or someone
+changes a decision apply found already as the list says, and so only checks
+(`409`, `DECISION_CHANGED`). A version that holds every market of the list
+does not stop it. Applying `reviewed.json` again changes nothing while its
+decisions hold. If the answer was lost, review the file again rather than
+apply it: rows the apply wrote show as unchanged, and for a row still shown as
+a change, its decision's `GET` tells whether someone decided it since.
 
 To use the list in another environment, take the edited file, not
 `reviewed.json`, which holds only what changes here, and keep only the rows
