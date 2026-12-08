@@ -48,7 +48,8 @@ import type { RegistryHarness } from '../../util/registry-harness.js';
  * token-policy-routes.test.ts, deprecated-collateral-routes.test.ts,
  * hidden-collateral-routes.test.ts and inactive-market-routes.test.ts.
  * The descriptions also drive the tests in Node that need a kind's tables or
- * routes: decision-read.test.ts, ../market/summary-tokens.test.ts and
+ * routes: decision-read.test.ts, ../market/summary-tokens.test.ts,
+ * ../market/creation-block.test.ts, inactive-market-reads.test.ts and
  * collateral-read-scenarios.ts, which deprecated-collateral-reads.test.ts and
  * hidden-collateral-reads.test.ts run. This module is not a test file, and
  * tap does not run it on its own.
@@ -941,9 +942,10 @@ const MARKET_ROW = { chainId: 1, cometAddress: USDT_COMET, isInactive: true };
 
 /*
  * Inactive markets, as the scenarios drive them: a decision about a market of
- * the fixture's mainnet, by its Comet. No public read carries them, so the
- * market reads flag nothing by them, and no public read needs their tables.
- * Through 0008 every table is there but these.
+ * the fixture's mainnet, by its Comet. No public read of /registry/v1 carries
+ * them, so the market reads flag nothing by them, and no public read needs
+ * their tables: /summary answers every market active without them
+ * (summary-tokens.test.ts). Through 0008 every table is there but these.
  */
 const INACTIVE_MARKETS: DecisionKindUnderTest = {
   noun:      'market',

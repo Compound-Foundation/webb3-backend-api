@@ -122,9 +122,9 @@ own — tables, their indexes and triggers, and a view — and no trigger on a
 table an earlier one created.
 
 The Comet registry also binds `kv_registry` for its snapshot cache, its last
-check of the chain and the deprecated and the hidden collateral decisions it
-last recorded, two rate limiters for its administrative routes, and an
-hourly Cron trigger for its resumable sync.
+check of the chain, and the deprecated and the hidden collateral decisions
+and the inactive markets it last recorded, two rate limiters for its
+administrative routes, and an hourly Cron trigger for its resumable sync.
 `REGISTRY_ADMIN_AUTH_RATE_LIMITER` counts every request under
 `/registry/v1/admin/` that comes over `https`, or over `http` to a worker
 run on your own machine, before its token is checked, 60 a minute for each
@@ -221,8 +221,9 @@ statements or batches — and about thirty for the run.
 
 `wrangler.toml` sets no `[limits]`, so stage and production have the plan's
 defaults: an import of the whole source, or the summary of every market — four
-calls to the node provider proxy per network, and three D1 statements for the
-decisions it marks collaterals with ([Token Visibility](#token-visibility)) —
+calls to the node provider proxy per network, and four D1 statements for the
+decisions, three it marks collaterals with ([Token Visibility](#token-visibility))
+and one of the inactive markets ([Inactive Markets](#inactive-markets)) —
 stays far inside its subrequests. The history of every market, with none of
 its days cached, stays inside them as well: three calls to the proxy per
 market and one per network, beside four KV operations for each day of each
@@ -397,8 +398,9 @@ pointer, in one more statement for each kind, and mark the version's
 collaterals with them in the answer; the answer's `ETag` names the flags it
 carries, so a decision that changes them is never confirmed with a `304` to a
 client holding a copy made before it. The inactive markets
-([Inactive Markets](#inactive-markets)) are no part of a version either. No
-public read carries them, so no `ETag` names them; under
+([Inactive Markets](#inactive-markets)) are no part of a version either. Of
+the public reads, only `/summary` reads them, in one more statement, and no
+public `/registry/v1` read carries them, so no `ETag` names them; under
 `/registry/v1/admin/`, only the inactive market routes answer them.
 
 When D1 cannot be reached at all, a request is answered from the version D1
@@ -418,7 +420,8 @@ exception, for those tables: without migration `0005` the token policy
 routes, without `0007` `/active`, the market reads and the deprecated
 collateral routes, without `0008` the same reads and the hidden collateral
 routes, and without `0009` the inactive market routes, answer
-`503 UPSTREAM_UNAVAILABLE`, naming the migrations to apply.
+`503 UPSTREAM_UNAVAILABLE`, naming the migrations to apply. `/summary`
+answers without `0009` with every market active, and logs why.
 
 During an outage `/active` and the market reads mark deprecated and hidden
 collaterals by the decisions the worker last recorded in `kv_registry`, in a
@@ -435,8 +438,11 @@ beside the version the database last named, and so only within the fallback
 window after it named it, with the decisions as last recorded: a read that
 could read the version but not the decisions, of one kind or both, is
 `503 UPSTREAM_UNAVAILABLE`, as is one with either kind not recorded to answer
-with. With the window at `0` nothing is recorded, and nothing is answered
-from the records.
+with. `/summary` answers whether each market is inactive from the record of
+the inactive markets in the same way, which every command that changes a
+market's decision keeps; where that record cannot answer, it answers every
+market active rather than `503`. With the window at `0` nothing is recorded,
+and nothing is answered from the records.
 
 An operator changes what the API serves by importing, reviewing, validating,
 approving and activating a version; see the admin routes in
@@ -810,11 +816,15 @@ environment is brought up: there is no list to seed.
 
 An administrator can mark a market inactive: one the app takes no new
 deposits or loans in and lists apart, while those who hold positions in it
-still withdraw and repay. The frontend lists such markets apart by a list of
-chains it keeps itself, every market of six chains. No public read carries
-the decision — only the inactive market routes under `/registry/v1/admin/`
-answer it, as `isInactive` — and nothing else changes: the market's
-collaterals are decided and valued as any market's
+still withdraw and repay. This replaces the list of chains the frontend kept
+itself, which listed apart every market of six chains. `/summary` says of
+every market, in all three forms and whatever it reads of it, whether it is
+inactive (`is_inactive`, right after `is_institutional`): `true` only for a
+market with an inactive decision in force, and `false` for every other one,
+as for every market while the decisions cannot be read. Nothing else changes:
+no public `/registry/v1` read carries the decision — only the inactive market
+routes under `/registry/v1/admin/` answer it, as `isInactive` — and the
+market's collaterals are decided and valued as any market's
 ([Token Visibility](#token-visibility)).
 
 It is not the market's lifecycle status. A status is part of a registry
@@ -839,8 +849,9 @@ nobody has decided about is not inactive, without a row. Every change is
 written in one D1 transaction with its audit event, and migration `0009`
 enforces that in the database as `0008` does for hidden collaterals, in
 tables of its own. It only adds them, so the release before it runs on
-beside them, and a Worker rolled back to that release leaves the decisions
-for the release that reads them.
+beside them; a Worker rolled back to that release answers `/summary` without
+`is_inactive`, which a client reads as every market active, while the
+decisions and their record stay for the release that reads them.
 
 The routes are those of the decisions about collaterals, for a market in
 place of a collateral, under the same limiter budgets: marking a market and
@@ -870,6 +881,10 @@ curl --disable -X POST .../registry/v1/admin/inactive-markets/apply -H "Authoriz
 
 The runbook has the steps
 ([Marking a market inactive](./REGISTRY_RUNBOOK.md#marking-a-market-inactive)).
+Every change records the inactive markets in force in `kv_registry` once it
+has committed, and `/summary` answers with that record while D1 cannot be
+reached, beside the version it last named
+([What a request reads](#what-a-request-reads)).
 
 The frontend's list of chains is not seeded by a migration, for the reason
 the deprecated collaterals are not. It is checked in beside the registry
@@ -895,7 +910,8 @@ when it is strategic ([Token Policies](#token-policies)), when what that
 market holds of it is worth at least USD 250,000, or when that value cannot
 be read, and is not shown otherwise. What the other markets of the chain hold
 of the token, or decide about it, takes no part, and every market the active
-version serves is decided so, whatever its status. The value is computed with
+version serves is decided so, whatever its status, and whether or not it is
+inactive ([Inactive Markets](#inactive-markets)). The value is computed with
 the market, never stored in D1, and compared exactly, in fixed point.
 
 The words of the rule, as these sections, API.md and the code use them:
@@ -920,7 +936,12 @@ The words of the rule, as these sections, API.md and the code use them:
   `/registry/v1/active`, as `is_deprecated` is in `/summary`;
   `is_network_deprecated` says that an enabled market takes the token, and
   that every one that does has it deprecated. `isHidden` is only ever a
-  Comet's decision.
+  Comet's decision;
+- an _inactive_ market is one an administrator marked so, which the app
+  takes no new deposits or loans in: in the words above it is still served,
+  and still takes, offers and leaves to discovery what it did. It is neither
+  a market whose status is `deprecated` nor one the active version does not
+  hold (`inActiveVersion: false` on the administrative reads).
 
 A market's collateral is valued with the rest of its summary, from the same
 reads: what the Comet holds of each collateral and its price, at the market's

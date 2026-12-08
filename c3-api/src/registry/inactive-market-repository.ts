@@ -48,9 +48,10 @@ import { rowsOf } from './sql-condition.js';
  * the active version resolves it in the same statement or batch as the
  * decisions, so an answer never names one version while describing another.
  *
- * No public read carries the decisions, those of /registry/v1 among them;
- * only the kind's own routes under /registry/v1/admin/ answer them
- * (decision-handlers.ts).
+ * Of the public reads, only /summary reads the decisions, on every request
+ * (inactive-markets.ts, summary-tokens.ts); no public read of /registry/v1
+ * carries them, and only the kind's own routes under /registry/v1/admin/
+ * answer them (decision-handlers.ts).
  */
 
 // how many changes one decision read lists, newest first; a market's decision changes rarely
@@ -157,19 +158,20 @@ const INACTIVE_MARKET_TABLES: KindTables<MarketOfChain> = {
 };
 
 /*
- * Inactive markets, as the store takes them and as their routes name them
- * (admin-router.ts). A decision is about a market the registry serves, or may
- * serve; one about a Comet the active version does not hold would be a
- * decision nobody could check.
+ * Inactive markets, as the store takes them and as their routes and their
+ * record name them (admin-router.ts, inactive-markets.ts). A decision is about
+ * a market the registry serves, or may serve; one about a Comet the active
+ * version does not hold would be a decision nobody could check.
  */
 const INACTIVE_MARKET_KIND: DecisionKind<MarketOfChain, MarketDecision, ListedMarketDecision, MarketState>
-  & KindNames<'isInactive', 'inactiveMarkets'> = {
+  & KindNames<'isInactive', 'inactiveMarkets'> & { recordKey: string } = {
   label:       'inactive market',
   listOf:      'inactive markets',
   flag:        'isInactive',
   listKey:     'inactiveMarkets',
   segment:     'inactive',
   listPath:    'inactive-markets',
+  recordKey:   'inactive-markets:v1',
   subject:     'market',
   identity:    identityOf(INACTIVE_MARKET_TABLES),
   keyOf:       chainCometKey,
@@ -380,7 +382,9 @@ async function applyInactiveMarkets(db: D1Database, list: DecisionList<ListedMar
 export type { ListedMarketDecision, MarketOfChain };
 export {
   INACTIVE_MARKET_KIND,
+  INACTIVE_MARKET_TABLES,
   applyInactiveMarkets,
+  chainCometKey,
   exportInactiveMarkets,
   readInactiveMarket,
   reviewInactiveMarkets,

@@ -65,6 +65,7 @@ import {
   reviewInactiveMarkets,
   setInactiveMarket,
 } from './inactive-market-repository.js';
+import { INACTIVE_RECORD } from './inactive-markets.js';
 import type { SyncOutcome } from './rows.js';
 import { runRegistrySync, transportFor } from './scheduled.js';
 import { getTokenPolicies } from './token-handlers.js';
@@ -223,8 +224,7 @@ const INACTIVE_MARKET_ROUTES = decisionRoutes({
   export:    exportInactiveMarkets,
   review:    reviewInactiveMarkets,
   apply:     applyInactiveMarkets,
-  // no read answers with the inactive markets, so they keep no record
-  record:    null,
+  record:    INACTIVE_RECORD,
 });
 
 /*

@@ -97,7 +97,8 @@ type RegistryContext = {
    * the collaterals of the active version with (collateral-decisions.ts):
    * read from D1, or during an outage from the record the Worker keeps of
    * each kind (decision-records.ts). `record` keeps a kind's record after a
-   * command, by whether it `changed` a decision, and never fails the command.
+   * command, by whether it `changed` a decision, a kind about a collateral or
+   * the inactive markets alike, and never fails the command.
    */
   marks:  () => Promise<{ marks: CollateralMarks, recorded: boolean }>,
   record: <Subject>(kind: RecordedKind<Subject>, changed: boolean) => Promise<void>,

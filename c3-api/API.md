@@ -171,10 +171,12 @@ as usual. The message names the block:
 `/summary` answers it with what the registry version says of the market as
 well, as it answers every market, since none of that is read: the rewards
 contract and the bulker in `comet`, and the market's keys and labels after
-it ([Market registry fields](#market-registry-fields)):
+it ([Market registry fields](#market-registry-fields)); and whether an
+administrator has marked it inactive, which is read with every request from
+the decisions, not from the chain ([Inactive markets](#inactive-markets)):
 
 ```json
-{ "chain_id": 1, "comet": { "address": "0x3Afd…0840", "rewards": "0x1B0e…5a40", "bulker": "0xa397…00c7" }, "deployment_key": "usdt", "display_name": "USDT", "base_asset_name": "Tether", "is_wrapped_native": false, "is_default": false, "is_institutional": false, "status": "error", "message": "creationBlock 33400000 is past the latest block, 23400000" }
+{ "chain_id": 1, "comet": { "address": "0x3Afd…0840", "rewards": "0x1B0e…5a40", "bulker": "0xa397…00c7" }, "deployment_key": "usdt", "display_name": "USDT", "base_asset_name": "Tether", "is_wrapped_native": false, "is_default": false, "is_institutional": false, "is_inactive": false, "status": "error", "message": "creationBlock 33400000 is past the latest block, 23400000" }
 ```
 
 Writing an overlay refuses such a block, but a version can hold one that
@@ -222,7 +224,8 @@ therefore appear under two names across the API, so match a market by
 registry version says of it, as `/registry/v1/active` serves the market.
 `comet` names the market's Comet (`address`), then its rewards contract
 (`rewards`) and its bulker (`bulker`): the market's `contracts.rewards` and
-`contracts.bulker`. The rest comes right after `comet`, before `status`:
+`contracts.bulker`. The rest comes right after `comet`, before `is_inactive`
+([Inactive markets](#inactive-markets)) and `status`:
 
 - `deployment_key` (`deploymentKey`): the market's key in the version, unique
   within its chain; with `chain_id` it names the market, such as `usdc`
@@ -242,7 +245,7 @@ registry version says of it, as `/registry/v1/active` serves the market.
   its institutional section
 
 ```json
-{ "chain_id": 1, "comet": { "address": "0xc3d6…cdc3", "rewards": "0x1B0e…5a40", "bulker": "0xa397…00c7" }, "deployment_key": "usdc", "display_name": "USDC", "base_asset_name": "USD Coin", "is_wrapped_native": false, "is_default": true, "is_institutional": false, "status": "success", … }
+{ "chain_id": 1, "comet": { "address": "0xc3d6…cdc3", "rewards": "0x1B0e…5a40", "bulker": "0xa397…00c7" }, "deployment_key": "usdc", "display_name": "USDC", "base_asset_name": "USD Coin", "is_wrapped_native": false, "is_default": true, "is_institutional": false, "is_inactive": false, "status": "success", … }
 ```
 
 Each address is checksummed, as `address` is, where `/registry/v1/active`
@@ -256,7 +259,62 @@ Everywhere else `comet` is the Comet's `address` alone. The rewards routes
 answer the rewards contract as `comet_rewards.address`, and the two labels
 as `base_asset.symbol` and `base_asset.description`
 ([Market labels](#market-labels)). A day of a history answers none of it,
-and `/market/{network}/{address}/rewards/summary` names no market.
+and `/market/{network}/{address}/rewards/summary` names no market. None of
+them answers `is_inactive` either.
+
+## Inactive markets
+
+`/summary` answers on every market whether an administrator has marked it
+inactive: `is_inactive`, a boolean, right after `is_institutional`, on every
+entry of all three forms — a `success`, a `partially` and an `error`, and a
+market the chain has not reached ([Market status](#market-status)). An
+inactive market is one the app takes no new deposits or loans in and lists
+apart, while those who hold positions in it still withdraw and repay. It is
+an administrator's decision about the market, by its chain and its Comet
+(`PATCH /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/inactive`),
+and it outlives every registry version.
+
+A market is active unless a decision in force marks it inactive:
+`is_inactive` is `true` only for such a market, and `false` for every other
+one — a market nobody has decided about, one whose decision was taken back,
+and every market while the decisions cannot be read at all: on a database
+without migration `0009`, on one that names the version but does not give
+them, and on one that cannot be reached with nothing recorded beside the
+version it last named. The log then says `the summary could not read the
+inactive market decisions`, once a minute, and no header changes. An answer
+without the key comes from a release without the decision, and a client reads
+its markets as active.
+
+```json
+{ "chain_id": 137, "comet": { "address": "0xaeB318360f27748Acb200CE616E389A6C9409a07", … }, "deployment_key": "usdt", "display_name": "USDT0", …, "is_default": false, "is_institutional": false, "is_inactive": true, "status": "success", … }
+```
+
+It is none of the other things that sound alike:
+
+- not `status`, which on `/summary` is the status of the price read:
+  `success`, `partially` or `error`;
+- not the market's lifecycle status in the registry — `enabled`,
+  `deprecated` or `disabled` — which `/summary` does not carry: a market whose
+  status is `deprecated` is `is_inactive: false` unless it is marked inactive,
+  and a `disabled` one is not answered at all;
+- not `collaterals[].is_deprecated`, which is about one collateral of the
+  market: a market can be inactive with no collateral deprecated, and a
+  collateral deprecated in a market that is not;
+- not whether a registry version is active — `inActiveVersion` on the
+  administrative reads, `REGISTRY_NOT_ACTIVE` — which is about the versions
+  and what they hold.
+
+No public `/registry/v1` read carries it, and neither do the history and the
+rewards routes; only the inactive market routes under `/registry/v1/admin/`
+answer it, as `isInactive`. Marking a market inactive changes nothing else
+`/summary` answers: its collaterals are decided and valued as any market's
+([Collateral tokens](#collateral-tokens)). The decisions are read with every
+request, so a decision is in the next answer, and it needs no new registry
+version. When the database cannot be reached, they are the ones the API last
+recorded, beside the version it last named, whose `X-Registry-Stale` and
+`Cache-Control: no-store` the answer carries, as for the deprecated and the
+hidden collaterals ([Collateral tokens](#collateral-tokens)). A client that
+camel-cases the answer reads `isInactive`.
 
 ## Pagination
 
@@ -300,6 +358,8 @@ Point-in-time summary at the current block of various market statistics:
 - What the active registry version says of the market: its rewards contract
   and its bulker beside its Comet, in `comet`, and its keys and labels — see
   [Market registry fields](#market-registry-fields)
+- Whether an administrator has marked the market inactive (`is_inactive`) —
+  see [Inactive markets](#inactive-markets)
 - What could be priced: `status`, and `collaterals` with each collateral's
   own status — see [Market status](#market-status)
 - What each collateral's token is: its name and decimals, whether this
@@ -417,9 +477,9 @@ of it is worth at least USD 250,000, compared exactly (`collateral_threshold`),
 or when that value cannot be read (`data_unavailable`), and is not shown
 otherwise (`below_threshold`). What the other markets of the chain hold of
 the token, or decide about it, takes no part, and every market the active
-version serves is decided so, whatever its status: a token nobody marked
-strategic, which the chain's markets together hold USD 250,000 of and each
-less, is shown in none of them.
+version serves is decided so, whatever its status, and whether or not it is
+inactive: a token nobody marked strategic, which the chain's markets together
+hold USD 250,000 of and each less, is shown in none of them.
 
 A collateral its Comet hides, or has deprecated, stays in `collaterals` and in
 `collateral_asset_symbols`, and counts in `total_collateral_value` as any
@@ -431,17 +491,20 @@ The decisions are read with every request. The deprecated and the hidden
 ones are read as `/registry/v1/active` reads them: when the database cannot
 be reached, they are the ones the API last recorded, beside the version it
 last named, whose `X-Registry-Stale` and `Cache-Control: no-store` the answer
-carries. Where the database named the version but did not give the
-decisions, `/registry/v1/active` answers `503`, and the summary counts them
-as decisions it could not read. Decisions that cannot be read leave out the
+carries, as are the inactive markets ([Inactive markets](#inactive-markets)).
+Where the database named the version but did not give the decisions,
+`/registry/v1/active` answers `503`, and the summary counts them as decisions
+it could not read. Decisions that cannot be read leave out the
 fields they decide, and the summary is answered without them: without the
 deprecated ones, `is_deprecated`, `is_network_deprecated` and
 `deprecated_in`; without the hidden ones, `is_hidden` and `hidden_in`;
 without the strategic ones, which nothing records for an outage,
-`is_strategic`. `is_visible` and `visibility_reason` take all three kinds,
-and each is written wherever the decisions read settle it, whichever way the
-others went — a client told nothing shows a token, and one that is not to be
-shown must not be shown for want of another decision:
+`is_strategic`. The inactive markets decide nothing of a collateral, and
+without them every market is answered active. `is_visible` and
+`visibility_reason` take all three kinds, and each is written wherever the
+decisions read settle it, whichever way the others went — a client told
+nothing shows a token, and one that is not to be shown must not be shown for
+want of another decision:
 
 - `visibility_reason`, with `is_visible`, once every kind the rule asks up to
   the one that decides is read: `hidden` as soon as the hidden decisions are
@@ -525,6 +588,7 @@ bulker:
   "slug": "usdc-example",
   "is_default": false,
   "is_institutional": false,
+  "is_inactive": false,
   "status": "error",
   "message": "execution reverted",
   "borrow_apr": "0.014999999976144",
@@ -561,6 +625,7 @@ $ curl 'localhost:8787/market/mainnet/0xc3d688B66703497DAA19211EEdff47f25384cdc3
   "is_wrapped_native": false,
   "is_default": true,
   "is_institutional": false,
+  "is_inactive": false,
   "status": "success",
   "borrow_apr": "0.024456245200128",
   "supply_apr": "0.008780799134304",
@@ -622,8 +687,9 @@ same numbers. A WETH market is quoted in ETH, and reports, for instance:
 oldest first: each past UTC day at the first block of that day, and the
 current day at the latest block. Each day carries its `date`, the
 `timestamp` of the block it was read at, its totals in USD converted at
-that day's price, and the fields of the summary but `base_price`, what the
-registry version says of the market
+that day's price, and the fields of the summary but `base_price`, whether the
+market is inactive ([Inactive markets](#inactive-markets)), what the
+registry version says of it
 ([Market registry fields](#market-registry-fields)) — its `comet` is the
 Comet's `address` alone — and what the summary says of each collateral's
 token, its value and the block that value was read at
@@ -1658,7 +1724,10 @@ keeps showing it to a user who still holds some of it, so that it can be
 withdrawn. The decision is about one collateral of one market, so a token can
 be deprecated in one market and current in another. It is not the market's
 `status`: a market whose status is `deprecated` is itself no longer offered,
-while `isDeprecated` says so of one collateral of a market:
+while `isDeprecated` says so of one collateral of a market. Nor is the
+market's `status` how a market the app no longer takes new deposits or loans
+in is told apart: such a market stays `enabled` and is marked inactive, which
+only `/summary` answers ([`is_inactive`](#inactive-markets)):
 
 ```json
 {
@@ -3289,7 +3358,9 @@ without the fields they decide, `is_deprecated`, `is_network_deprecated` and
 after `0007`; and without `visibility_reason`, which both take part in. It
 says `is_visible: false` where the strategic decisions settle it, on a
 collateral that is not strategic and is worth less than the threshold in its
-market ([Collateral tokens](#collateral-tokens)).
+market ([Collateral tokens](#collateral-tokens)). It answers every market
+`is_inactive: false`, the table of inactive markets coming later still, in
+`0009` ([Inactive markets](#inactive-markets)).
 
 ## `PATCH /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/collaterals/{token_address}/hidden`
 ### description:
@@ -3578,7 +3649,9 @@ fields they decide, `is_hidden` and `hidden_in`, and without
 `visibility_reason`, which they take part in; it says `is_visible: false`
 where the other decisions settle it, on a collateral its Comet has deprecated
 and on one that is not strategic and is worth less than the threshold in its
-market ([Collateral tokens](#collateral-tokens)).
+market ([Collateral tokens](#collateral-tokens)). It answers every market
+`is_inactive: false`, the table of inactive markets coming after, in `0009`
+([Inactive markets](#inactive-markets)).
 
 ## `PATCH /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/inactive`
 ### description:
@@ -3586,11 +3659,14 @@ market ([Collateral tokens](#collateral-tokens)).
 Marks a market inactive, or takes that decision back. An inactive market is
 one the app takes no new deposits or loans in and lists apart, while those who
 hold positions in it still withdraw and repay; the decision is how the app
-tells it apart, in place of a list of chains of its own. No public read
-carries it, and nothing the registry serves changes: no `ETag` moves, and the
-market's collaterals are decided and valued as any market's. Under
-`/registry/v1/admin/`, only the inactive market routes answer it, as
-`isInactive`.
+tells it apart, in place of a list of chains of its own. Of the public reads,
+only `/summary` carries it, as `is_inactive: true` on that market in all three
+forms ([Inactive markets](#inactive-markets)), and reads the decisions on
+every request, so a change is in its next answer. Nothing else the registry
+serves changes: no public `/registry/v1` read carries the decision, so no
+`ETag` moves, and the market's collaterals are decided and valued as any
+market's. Under `/registry/v1/admin/`, only the inactive market routes answer
+it, as `isInactive`.
 
 It is not the market's `status`, which a registry version sets: a market
 marked inactive keeps its status, `enabled` as a rule, and one whose status is
@@ -3645,7 +3721,9 @@ change is committed with its audit event before it is answered, and the
 answer names the version it was checked against, in the body and in
 `X-Registry-Version`. If a version without the market is activated while the
 change is being written, the write is rolled back, event and all, and the
-request answers `409` with `MARKET_LEFT_REGISTRY`.
+request answers `409` with `MARKET_LEFT_REGISTRY`. Once it has committed a
+change, the command records the inactive markets in force, every chain's, for
+`/summary` to answer with while the database cannot be reached.
 
 It answers, besides:
 
@@ -3830,8 +3908,9 @@ being written is never reverted by it. Applying the same list again changes
 nothing while its decisions hold. After an answer that was lost, review the
 list again rather than apply it: rows the apply wrote show as unchanged, and
 for a row still shown as a change, its decision's `GET` tells whether someone
-decided it since. It spends the `policy` budget, as every decision command
-does.
+decided it since. Once it has committed a change, the command records the
+inactive markets in force, as a single change does. It spends the `policy`
+budget, as every decision command does.
 
 ```json
 {
@@ -3865,4 +3944,6 @@ the markets of the chains the app listed apart by its own list.
 Every inactive market route answers `503 UPSTREAM_UNAVAILABLE` naming the D1
 migrations when the environment's database does not have migration `0009`
 yet — a release deployed before its migration. Nothing else reads the
-decisions, so every other route answers as before.
+decisions, so `/active` and the market reads answer as before, and `/summary`
+answers every market `is_inactive: false`, logging that it could not read
+them ([Inactive markets](#inactive-markets)).

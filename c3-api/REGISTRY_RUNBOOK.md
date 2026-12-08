@@ -1403,9 +1403,10 @@ positions in them still withdraw and repay. The file is those ten markets, in
 the form the review and apply routes take
 ([The initial list of inactive markets](#the-initial-list-of-inactive-markets)).
 A market can be marked only while a version that holds it is on, so the list
-goes in once step 6 has switched one on, right after step 8. The review
-writes nothing: it holds every row against the version that is on, and says
-what applying the list would change. Applying it is yours alone, as step 8's is:
+goes in once step 6 has switched one on, right after step 8, and until it is
+applied `/summary` answers all ten `"is_inactive": false`. The review writes
+nothing: it holds every row against the version that is on, and says what
+applying the list would change. Applying it is yours alone, as step 8's is:
 a decision about a market takes effect as soon as it is made, needs nobody's
 approval, and is not announced.
 
@@ -1416,7 +1417,13 @@ with the command of step 3 of
 it reads this `review.json`, and answers `"changed": 10`. In Postman, for a
 worker on your own machine, when the review shows `"change": 10`, every row
 of the file changes, so send the file to `…/inactive-markets/apply` as it
-went to the review; otherwise write the body as that step says.
+went to the review; otherwise write the body as that step says. `/summary`
+then counts the ten as inactive, and every other market as not:
+
+```sh
+curl -s "$API/market/all-networks/all-contracts/summary" \
+  | jq '[group_by(.is_inactive)[] | {is_inactive: .[0].is_inactive, markets: length}]'
+```
 
 In an environment where the list was applied before, the review shows
 `"change": 0` and `"unchanged": 10`: there is nothing to apply, and the
@@ -1560,8 +1567,9 @@ lose, and every field that differs on the others.
   `candidate-drops-markets`.
 - A market under `added` on a chain whose markets are inactive
   (`GET $API/registry/v1/admin/inactive-markets` lists the decisions), or a
-  key's new Comet there, is not inactive: a decision belongs to one Comet. If
-  the app should list it apart with the others, mark it
+  key's new Comet there, is not inactive: a decision belongs to one Comet, so
+  once it is on, `/summary` answers it `"is_inactive": false`. If the app
+  should list it apart with the others, mark it
   ([Marking a market inactive](#marking-a-market-inactive)) right after
   switching the version on — or before, where the version that is on already
   holds it, switched off.
@@ -2421,6 +2429,13 @@ because its value there could not be read — see
 `hidden_in` name the markets of the chain that have its token deprecated or
 hidden, by their Comets.
 
+Whether each market is inactive is said beside its collaterals, which
+discovery decides as in any market:
+
+```sh
+curl -s "$API/market/all-networks/all-contracts/summary" | jq '.[] | {chain: .chain_id, market: .deployment_key, is_inactive}'
+```
+
 ## Marking a collateral deprecated
 
 A deprecated collateral is a collateral of a market that the app no longer
@@ -2897,9 +2912,11 @@ and 3 do here.
 An inactive market is one the app takes no new deposits or loans in and lists
 apart, under its network, while those who hold positions in it still
 withdraw and repay. The decision is about one market — its chain and its
-Comet — and no public read says it: only the routes below answer it, as
-`"isInactive"`, and the market's collaterals are shown or not by discovery as
-in any market. It is not the market's status: an
+Comet — and of the public reads only `/summary` carries it, as
+`"is_inactive": true` on that market in all three forms. Nothing else the
+API serves changes: no public `/registry/v1` read says it — only the routes
+below answer it, as `"isInactive"` — and the market's collaterals are shown
+or not by discovery as in any market. It is not the market's status: an
 inactive market stays `enabled`, and is neither `deprecated` nor `disabled`
 ([See what switching it on would change](#2-see-what-switching-it-on-would-change)).
 
@@ -2943,8 +2960,16 @@ same request again answers `"changed": false` and changes nothing while the
 decision holds. If the answer was lost, read the decision with `GET` on the
 same path before sending it again: someone may have decided otherwise
 meanwhile, and the request would take that back. To make the market active
-again, send `"isInactive": false` with a reason. The public reads answer as
+again, send `"isInactive": false` with a reason.
+
+`/summary` says it in its next answer, in every form: `"is_inactive": true`
+on that market, right after `is_institutional`, and every other market as it
+was, those of its chain included. The public `/registry/v1` reads answer as
 before, under the same `ETag`.
+
+```sh
+curl -s "$API/market/scroll-mainnet/all-contracts/summary" | jq '.[] | {market: .deployment_key, is_inactive}'
+```
 
 One market's decision, with its history, newest change first:
 
@@ -2958,6 +2983,15 @@ export below lists it under `retained`, and its history still answers, with
 `"inActiveVersion": false` — which says whether the version that is on holds
 the market, not whether the market is inactive. It applies again the moment
 a version that holds the market, and serves it, is switched on.
+
+While the database cannot be reached, `/summary` answers with the inactive
+markets the API last recorded, beside the version it last named, and says how
+old that version is (`X-Registry-Stale`, `Cache-Control: no-store`); every
+command that changes a decision records them once it has committed. Where it
+cannot read them — the database named the version but did not give them, or
+nothing is recorded to answer with — it answers every market
+`"is_inactive": false`, and the log says why
+([When something goes wrong](#when-something-goes-wrong)).
 
 ### A reviewed list of inactive markets
 
@@ -3093,7 +3127,8 @@ in the form `GET /registry/v1/admin/inactive-markets` exports and the review
 and apply routes take: every market the seed holds on the six chains, each
 with the address of its Comet and its key, and one reason for every row.
 Step 9 of [the first bring-up](#9-mark-the-initial-inactive-markets) sends it
-once the environment's first version is on.
+once the environment's first version is on. Once it is applied, `/summary`
+answers each of the ten `"is_inactive": true`.
 
 Where the addresses come from: each Comet is the one the seed names for that
 market (`registry/seed/production.comets.json`), and the seed holds no other
@@ -3241,7 +3276,7 @@ whose reasons are in the draft it names.
 | `404` "no registry route matches …/inactive-markets", or "…/inactive" marking a market | The Worker at that address was deployed before inactive markets | Deploy the release with inactive markets first |
 | `422` applying a list | Some rows cannot be applied; `details.problems` names each with why; nothing was written | Fix those rows — review shows them in context — and apply again |
 | `409` applying a list, `details.code` `TOKEN_LEFT_REGISTRY`, `COLLATERAL_LEFT_REGISTRY`, `MARKET_LEFT_REGISTRY` or `DECISION_CHANGED` ("while it was being applied") | A version without one of the list's tokens, collaterals or markets was switched on — or, for `DECISION_CHANGED`, someone else decided one of its rows — while the list was being written; nothing was written | Review the file again, then apply it |
-| `503` "the database is missing tables this release needs", from a token policy, deprecated or hidden collateral or inactive market route, `/active` or the market reads | The worker was deployed before its D1 migrations: the token policy tables, `0005`, the deprecated collateral tables, `0007`, the hidden collateral tables, `0008`, or the inactive market tables, `0009`, are missing. Only the inactive market routes need `0009`: every other route answers without it | Apply the migrations to this environment (`npm run d1:migrate:<env>`, or `npx wrangler d1 migrations apply APP_DB --remote -c <config>`) |
+| `503` "the database is missing tables this release needs", from a token policy, deprecated or hidden collateral or inactive market route, `/active` or the market reads | The worker was deployed before its D1 migrations: the token policy tables, `0005`, the deprecated collateral tables, `0007`, the hidden collateral tables, `0008`, or the inactive market tables, `0009`, are missing. Only the inactive market routes need `0009`: `/active` and the market reads answer without it, and `/summary` answers every market `"is_inactive": false` | Apply the migrations to this environment (`npm run d1:migrate:<env>`, or `npx wrangler d1 migrations apply APP_DB --remote -c <config>`) |
 | A collateral of `/summary` is `"collateral_value_status": "unavailable"`, and shown as `data_unavailable` | Its value in its market could not be read: its price reverted, and the collateral is `error`; the Comet holds another asset at its index, which its `message` names; on a market quoted in its base asset, the base USD price reverted, and the market is `error`; or the replacement of a remap stopped answering, and `collateral_value_exception` names the remap while the collateral is `success` | A feed that reverts — the worker logs `price feed reverted: <feed> read by <Comet>` — see [A market that stopped answering](#a-market-that-stopped-answering); for a remap, that line names its replacement, and an exception written for the feed in place of the remap ends it. Another asset at the index: the chain no longer describes the market as the version does — import again and switch the new version on. The base USD feed: change it in the market's overlay |
 | A market of `/summary` answers the values of its collaterals, but no `collateral_value_block` | The node did not give the header of the block the market was read at: a provider that does not have the block yet answers null, or the read failed. The worker logs `block header not read: block <n> on <network>` once a minute per network | Nothing, if it passes: the next minute reads another block. If it persists, the node provider proxy's providers lag behind the chain — check them |
 | A collateral of `/summary` is `below_threshold` while the chain's markets together hold more than USD 250,000 of its token | Discovery decides each market by what that market holds of the collateral, whatever the other markets hold | Nothing, if that is what discovery should show; to show the token in every market that takes it, whatever each holds, mark it strategic ([Marking a token strategic](#marking-a-token-strategic)) |
@@ -3271,6 +3306,8 @@ whose reasons are in the draft it names.
 | `409` cancelling a run, `details.code` `SYNC_RUN_HELD` ("an invocation holds the sync run until …") or `SYNC_RUN_ENDED` ("has already ended") | An invocation holds the run until the time the message names, and may be importing into it; or the run has ended already | Cancel it again once that time has passed. A run that has ended needs no cancel: `GET /registry/v1/admin/sync-runs/<id>` says how it ended |
 | A market reports `"status": "partially"` or `"status": "error"` | A price feed it reads reverts, usually one Chainlink retired | [A market that stopped answering](#a-market-that-stopped-answering) |
 | `503 UPSTREAM_UNAVAILABLE` from `/active` and the market reads while other routes answer without `X-Registry-Stale`, `/summary` among them without the fields the deprecated or the hidden decisions decide, and the log has `registry route failed` with `the database named the version but did not give the collateral decisions`, or with nothing recorded `the deprecated collateral decisions could not be read` or `the hidden collateral decisions could not be read`, and `the summary could not read the deprecated collateral decisions` or `the summary could not read the hidden collateral decisions`; where a record is there, the warning `deprecated collateral decisions unreadable` or `hidden collateral decisions unreadable`, once a minute, has the database's error | The database answered for the version that is on, but not for the deprecated or the hidden collateral decisions. The decisions the API last recorded stand in only while the database cannot be reached at all, beside the version it last named | Check the database's health; the answers recover by themselves once it answers |
+| `/summary` answers every market `"is_inactive": false`, though markets were marked inactive, and the log has the error `the summary could not read the inactive market decisions` | The decisions could not be read: the database answered with a fault — `no such table: inactive_markets` where migration `0009` is not applied — or answered for the version that is on but not for the inactive markets (`the database named the version but did not give the inactive market decisions`), or it could not be reached with nothing recorded in `kv_registry` to answer with. The inactive markets the API last recorded stand in only while the database cannot be reached at all, beside the version it last named. A market is active unless a decision says otherwise, so every market is answered so; it is logged once a minute per isolate, and no header says it | Apply the migrations if the log names a missing table (`npm run d1:migrate:<env>`); otherwise check the database's health, and the answers recover by themselves once it answers. Nothing is lost: the decisions stay in D1, and the next answer that reads them carries them |
+| `/summary` has no `is_inactive` on any market | The Worker at that address was deployed before inactive markets, or rolled back to such a release; a client reads every market as active | Deploy the release with inactive markets; the decisions made before the rollback are kept, and apply again |
 | `503 UPSTREAM_UNAVAILABLE` from `/active` and the market reads while the database cannot be reached, though other routes answer from the cache | No deprecated, or no hidden, collateral decisions are recorded in the environment's `kv_registry` to answer with: no read of `/active`, the market reads or `/summary`, and no decision of that kind, has recorded them since this release, or the record was removed | Nothing to change: once the database answers, the reads record them again, within five minutes at most |
 | Answers carry `X-Registry-Stale: <seconds>`, and the log has the error `registry database unreachable; answering from the version it last named` | The database could not be reached, so the API is answering from the version it last saw, and saying how old it is. Each isolate logs the error once a minute while this lasts | Check the database's health; the API recovers by itself once D1 answers, and starts returning `503` if the outage outlasts the configured window |
 | `503 UPSTREAM_UNAVAILABLE` from the market and registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from. Or, from a route that reads the chain — the market and account routes, transaction history, governance — the node provider proxy did not serve the request: no provider answered it, the worker could not reach the proxy or lost its answer, or the proxy answered a call with an error that is not a revert. Such an answer says `a node provider did not answer`, with the proxy's `Retry-After` when it sent one; the worker's log line `route failed` with the answer's `requestId` has the error — `HTTP 401` in it is the proxy refusing `NODE_PROXY_KEY` — and the proxy's own log has `upstream error` or `json-rpc error` | Check the database's health; nothing in the registry needs changing. For a node provider, fix the proxy, its binding or its key: the routes answer again as soon as it serves them. A move or an approval answered so may have been made, and is then not announced: look for it before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
