@@ -2,9 +2,10 @@ import t from 'tap';
 
 import C3Api from '../../../entrypoint.js';
 
-import * as mock        from '../../util/mock/mock.js';
-import { consoleLines } from '../../util/console.js';
-import { makeTestEnv }  from '../../util/test-env.js';
+import * as mock                from '../../util/mock/mock.js';
+import { consoleLines }         from '../../util/console.js';
+import { MemoryKv, refusingKv } from '../../util/kv.js';
+import { makeTestEnv }          from '../../util/test-env.js';
 
 import '../../../shim/node-self.js';
 
@@ -13,8 +14,9 @@ import '../../../shim/node-self.js';
  * route answers a failure with, says since when in its Deprecation header,
  * and carries the CORS and security headers of every legacy route. It reads
  * nothing to say so: every request leaves through a fetch mock that refuses
- * all of them, and the database fails any read in Node. A 410 is the
- * client's to read, so nothing is logged about it.
+ * all of them, every KV namespace refuses and records each call, and the
+ * database fails any read in Node. A 410 is the client's to read, so nothing
+ * is logged about it.
  */
 const PATH = '/legacy/mainnet/gas-price';
 
@@ -45,7 +47,17 @@ t.teardown(() => {
 
 t.test(`GET ${PATH} answers 410 Gone, and reads nothing`, async t => {
   const logged   = consoleLines(t, [ 'error', 'warn' ]);
-  const env      = makeTestEnv({ MEMORY_CACHE_SEED: 'legacy-gas-price' });
+  const kvCalls: string[] = [];
+  const refusing = (binding: string) => refusingKv(MemoryKv({}), (method, [ key ]) => {
+    kvCalls.push(`${binding}.${method} ${JSON.stringify(key)}`);
+    return true;
+  });
+  const env      = makeTestEnv({
+    MEMORY_CACHE_SEED: 'legacy-gas-price',
+    kv_mainnet:        refusing('kv_mainnet'),
+    kv_testnet:        refusing('kv_testnet'),
+    kv_registry:       refusing('kv_registry'),
+  });
   const response = await C3Api.fetch(new Request(`https://api.test.local${PATH}`), env);
 
   t.equal(response.status, 410, 'the route is gone');
@@ -58,5 +70,6 @@ t.test(`GET ${PATH} answers 410 Gone, and reads nothing`, async t => {
   t.same(Object.keys(body.error), [ 'code', 'message', 'requestId' ], 'and no details');
 
   t.same(fetch.unexpected.map(request => request.url), [], 'no request left the worker');
+  t.same(kvCalls, [], 'no KV namespace was asked');
   t.same(logged, [], 'and nothing was logged');
 });
