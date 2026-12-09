@@ -1,7 +1,10 @@
+import * as Sentry from '@sentry/cloudflare';
+
 import fetch      from './lib/request-counting-fetch.js';
 import Quota      from './lib/quota.js';
 import * as Flags from './lib/flags.js';
 import * as Debug from './lib/debug-log.js';
+import { sentryOptions } from './lib/sentry.js';
 
 import { route }      from './src/router.js';
 import { isStageAccessAllowed } from './src/stage-access.js';
@@ -46,6 +49,8 @@ interface Env extends Flags.Env, ServiceBindings {
    * request gets a 403
    */
   STAGE_ACCESS_KEY?: string,
+  // error and trace reporting; Sentry stays disabled when unset
+  SENTRY_DSN?: string,
 
   /*
    * for worker-to-worker requests we need to override fetch() requests to
@@ -85,7 +90,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Cross-Origin-Resource-Policy': 'cross-origin',
 };
 
-export default {
+const handler = {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, {
@@ -142,3 +147,5 @@ export default {
     return response;
   },
 };
+
+export default Sentry.withSentry(sentryOptions, handler);
