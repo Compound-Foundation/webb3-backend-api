@@ -378,6 +378,9 @@ t.test('a cursor is resumed with its filters in either spelling', async t => {
  * filter is compared as the values it holds, each way, so the same query
  * goes on from it, and `actions[]=Supply,Supply&actions[]=Withdraw` is
  * refused, though it names as many values, and the cursor's are all in it.
+ * The page it goes on with is the one the first page's own cursor answers,
+ * which is checked first to be answered with the item after the first
+ * page's, so that two refusals, or two empty pages, do not pass as the same.
  */
 t.test('a cursor that holds a value twice goes on for the same values, and is refused for others', async t => {
   const registry = await activeRegistryDatabase({ snapshot: withBase() });
@@ -390,7 +393,7 @@ t.test('a cursor that holds a value twice goes on for the same values, and is re
   });
   const history = (query: string) => C3Api.fetch(new Request(`https://api.test.local/account/${ACCOUNT}/transaction_history?limit=1&${query}`), env);
   // a page's status, and its items or the text it is refused with
-  const page = async (query: string) => {
+  const page = async (query: string): Promise<[ number, unknown[] | string ]> => {
     const response = await history(query);
     const text     = await response.text();
     return [ response.status, response.status === 200 ? (JSON.parse(text) as { items: unknown[] }).items : text ];
@@ -401,14 +404,17 @@ t.test('a cursor that holds a value twice goes on for the same values, and is re
     [ 'markets',     `markets[]=${usdc}`, [ usdc, usdc ],         `markets[]=${usdc},${usdc}`, `markets[]=${usdc},${usdc}&markets[]=${aero}`, 'Cursor is having different markets filter' ],
     [ 'initiatedBy', 'initiated_by[]=me', [ 'me', 'me' ],         'initiated_by[]=me,me',      'initiated_by[]=me,me&initiated_by[]=other',   'Cursor is having different initiated by filter' ],
   ] as const).entries()) {
-    const { cursor } = await (await history(first)).json() as { cursor: string };
+    const { cursor, items: firstItems } = await (await history(first)).json() as { cursor: string, items: unknown[] };
     const payload = JSON.parse(await env.kv_mainnet.get(cursor) as string);
+    t.same(payload.filter[filter], [ kept[0] ], `the cursor of ${first} keeps it in filter.${filter}`);
     payload.filter[filter] = kept;
     // the cursor such a request kept, under an id of the form cursors are handed out in
     const id = String(index).repeat(64);
     await env.kv_mainnet.put(id, JSON.stringify(payload));
-    t.same(await page(`${same}&cursor=${id}`), await page(`${first}&cursor=${cursor}`),
-      `${same} with a cursor that holds ${kept.join(' and ')}: the page its own cursor answers`);
+    const next = await page(`${first}&cursor=${cursor}`);
+    t.same([ next[0], next[1].length ], [ 200, 1 ], `${first} with its own cursor: 200, one item`);
+    t.notSame(next[1], firstItems, 'the item after the first page\'s');
+    t.same(await page(`${same}&cursor=${id}`), next, `${same} with a cursor that holds ${kept.join(' and ')}: that page`);
     t.same(await page(`${other}&cursor=${id}`), [ 400, text ], `${other} with that cursor: 400`);
   }
   // what the pages read ahead of what they answered reaches the node too
