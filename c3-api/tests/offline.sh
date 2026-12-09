@@ -22,14 +22,7 @@
 # Arguments are passed on to tap.
 set -eu
 
-find dist/tests -name '*.test.js' -type f | while IFS= read -r compiled; do
-  source_file=${compiled#dist/}
-  source_file=${source_file%.js}.ts
-  if [ ! -f "$source_file" ]; then
-    echo "Deleting $compiled: $source_file is gone" >&2
-    rm -f -- "$compiled"
-  fi
-done
+sh tests/delete-stale-tests.sh
 
 exec npx tap --disable-coverage --timeout=600 \
   --include='dist/tests/**/*.test.js' \
