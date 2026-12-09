@@ -46,8 +46,8 @@
   "scripts": {
     "preinstall": "cd .. && npm install-clean --workspaces && npm run build --workspaces && npm test --workspaces",
     "start": "wrangler dev --local",
-    "pretest": "tsc",
-    "test": "find dist/test -name '*.js' 2>/dev/null | grep -q . || { echo 'No compiled test file under dist/test. tsc rebuilds only what changed, so after deleting part of dist, run npm run clean and then npm test.' >&2; exit 1; }; node --enable-source-maps --test 'dist/test/**/*.js'",
+    "pretest": "npm run clean && tsc",
+    "test": "find dist/test -name '*.js' 2>/dev/null | grep -q . || { echo 'No compiled test file under dist/test. npm test builds the tests under test/ first; with --ignore-scripts, run npm run clean and npm run build before it.' >&2; exit 1; }; node --enable-source-maps --test 'dist/test/**/*.js'",
     "clean": "rm -rf dist",
     "build": "tsc",
     "deploy:production-v2": "wrangler deploy src/index.ts --env production-v2",
