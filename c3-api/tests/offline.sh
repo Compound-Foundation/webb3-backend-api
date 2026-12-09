@@ -3,7 +3,8 @@
 # Runs every compiled test that needs neither a node provider nor the R2 test
 # dumps: the registry suites, which run the worker in workerd with local D1,
 # KV and rate-limit bindings, and the unit tests of everything else. This is
-# what CI runs.
+# what CI runs. First it deletes each compiled test whose source under tests/
+# is gone, which tsc leaves in dist when a change deletes or renames a test.
 #
 # A test runs here unless it is excluded below by its own file name, so a new
 # test is covered by default, in whichever directory it lives. One that reads
@@ -20,6 +21,15 @@
 #
 # Arguments are passed on to tap.
 set -eu
+
+find dist/tests -name '*.test.js' -type f | while IFS= read -r compiled; do
+  source_file=${compiled#dist/}
+  source_file=${source_file%.js}.ts
+  if [ ! -f "$source_file" ]; then
+    echo "Deleting $compiled: $source_file is gone" >&2
+    rm -f -- "$compiled"
+  fi
+done
 
 exec npx tap --disable-coverage --timeout=600 \
   --include='dist/tests/**/*.test.js' \
