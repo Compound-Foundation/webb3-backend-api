@@ -272,6 +272,10 @@ t.test('spaces around a value, empty values and repeated values are dropped', as
     [ 'spaced-markets', `markets[]=${usdc},+${aero},&markets[]=`, [ usdcSupply, usdcOther, aeroSupply, aeroOther ] ],
     [ 'spaced-actions', 'actions[]=Withdraw,,Withdraw&actions[]=%20Withdraw%20', [ wethWithdraw ] ],
     [ 'spaced-initiators', 'initiated_by[]=other,&initiated_by[]=+other', [ usdcOther, aeroOther ] ],
+    // a filter left with no value is as if it were left out
+    [ 'empty-markets', 'markets[]=', ITEMS ],
+    [ 'empty-actions', 'actions[]=,', ITEMS ],
+    [ 'empty-initiators', 'initiated_by[]=&initiated_by[]=+', ITEMS ],
   ] as const) {
     const { pages } = await walk(registry, name, `limit=15&${query}`);
     t.same(pages.map(page => [ page.status, page.done ]), [ [ 200, true ] ], `${query}: one page, done`);
@@ -366,6 +370,49 @@ t.test('a cursor is resumed with its filters in either spelling', async t => {
   t.ok(pages.every(page => page.status === 200), 'every page is answered', { pages });
   t.same(pages.map(page => page.done), pages.map((_, index) => index === pages.length - 1), 'and only the last is done');
   t.same(itemsOf(pages), hashesOf([ usdcSupply, usdcOther, aeroSupply, aeroOther ]), 'the pages answer the supplies on both markets, each once');
+});
+
+/*
+ * A cursor kept before every value of a filter was read, and named once, can
+ * hold a value twice: `actions[]=Supply,Supply` kept [Supply, Supply]. Its
+ * filter is compared as the values it holds, each way, so the same query
+ * goes on from it, and `actions[]=Supply,Supply&actions[]=Withdraw` is
+ * refused, though it names as many values, and the cursor's are all in it.
+ */
+t.test('a cursor that holds a value twice goes on for the same values, and is refused for others', async t => {
+  const registry = await activeRegistryDatabase({ snapshot: withBase() });
+  t.teardown(() => registry.dispose());
+  const env = makeTestEnv({
+    MEMORY_CACHE_SEED:                'list-filters-kept-twice',
+    APP_DB:                           registry.db,
+    FLAGS_ETH_COMPUTATION_INDEX_BIAS: 'default',
+    NODE_PROXY_KEY:                   'kept-twice',
+  });
+  const history = (query: string) => C3Api.fetch(new Request(`https://api.test.local/account/${ACCOUNT}/transaction_history?limit=1&${query}`), env);
+  // a page's status, and its items or the text it is refused with
+  const page = async (query: string) => {
+    const response = await history(query);
+    const text     = await response.text();
+    return [ response.status, response.status === 200 ? (JSON.parse(text) as { items: unknown[] }).items : text ];
+  };
+
+  for (const [ index, [ filter, first, kept, same, other, text ] ] of ([
+    [ 'actions',     'actions[]=Supply',  [ 'Supply', 'Supply' ], 'actions[]=Supply,Supply',   'actions[]=Supply,Supply&actions[]=Withdraw',   'Cursor is having different actions filter' ],
+    [ 'markets',     `markets[]=${usdc}`, [ usdc, usdc ],         `markets[]=${usdc},${usdc}`, `markets[]=${usdc},${usdc}&markets[]=${aero}`, 'Cursor is having different markets filter' ],
+    [ 'initiatedBy', 'initiated_by[]=me', [ 'me', 'me' ],         'initiated_by[]=me,me',      'initiated_by[]=me,me&initiated_by[]=other',   'Cursor is having different initiated by filter' ],
+  ] as const).entries()) {
+    const { cursor } = await (await history(first)).json() as { cursor: string };
+    const payload = JSON.parse(await env.kv_mainnet.get(cursor) as string);
+    payload.filter[filter] = kept;
+    // the cursor such a request kept, under an id of the form cursors are handed out in
+    const id = String(index).repeat(64);
+    await env.kv_mainnet.put(id, JSON.stringify(payload));
+    t.same(await page(`${same}&cursor=${id}`), await page(`${first}&cursor=${cursor}`),
+      `${same} with a cursor that holds ${kept.join(' and ')}: the page its own cursor answers`);
+    t.same(await page(`${other}&cursor=${id}`), [ 400, text ], `${other} with that cursor: 400`);
+  }
+  // what the pages read ahead of what they answered reaches the node too
+  await new Promise(resolve => setTimeout(resolve, 100));
 });
 
 /*

@@ -416,6 +416,19 @@ function filterValuesOf(queryParams: URL['searchParams'], name: string, takes?: 
   return { values };
 }
 
+/*
+ * Whether a page names the values of the filter its cursor holds: each value
+ * of either list is in the other. A cursor kept before every value of a
+ * filter was read, and named once, can hold a value twice, so its length is
+ * no measure: [Supply, Supply] holds Supply alone, which is not [Supply,
+ * Withdraw], though each has two values and every value of the one is in
+ * the other.
+ */
+function sameFilterValues(kept: readonly string[], sent: readonly string[]): boolean {
+  return kept.every(value => sent.includes(value))
+    && sent.every(value => kept.includes(value));
+}
+
 // Filter to apply history item
 // Return true if the item pass the filter, otherwise false to discard
 function filterTransactionHistoryItem(
@@ -1357,34 +1370,14 @@ async function getTransactionHistory(
     ), { status: 200 });
   } else {
     // Validate cursor and match if the provided filters are the same
-    if (resumed.filter.markets.length !== markets.length) {
+    if (!sameFilterValues(resumed.filter.markets, markets)) {
       return new Response('Cursor is having different markets filter', { status: 400 });
-    } else {
-      for (const m of resumed.filter.markets) {
-        if (!markets.includes(m)) {
-          return new Response('Cursor is having different markets filter', { status: 400 });
-        }
-      }
     }
-
-    if (resumed.filter.actions.length !== (actions?.length ?? 0)) {
+    if (!sameFilterValues(resumed.filter.actions, actions)) {
       return new Response('Cursor is having different actions filter', { status: 400 });
-    } else {
-      for (const a of resumed.filter.actions) {
-        if (!actions?.includes(a)) {
-          return new Response('Cursor is having different actions filter', { status: 400 });
-        }
-      }
     }
-
-    if (resumed.filter.initiatedBy.length !== (initiatedBy?.length ?? 0)) {
+    if (!sameFilterValues(resumed.filter.initiatedBy, initiatedBy)) {
       return new Response('Cursor is having different initiated by filter', { status: 400 });
-    } else {
-      for (const i of resumed.filter.initiatedBy) {
-        if (!initiatedBy?.includes(i)) {
-          return new Response('Cursor is having different initiated by filter', { status: 400 });
-        }
-      }
     }
 
     // every stream of a cursor resumes from its own position
