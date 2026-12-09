@@ -310,8 +310,8 @@ function namesItemBlocks(payload: StoredCursor): boolean {
 const CURSOR_ID = /^[0-9a-f]{64}$/;
 
 /*
- * How long KV keeps a cursor after the page that wrote it, in seconds: 30
- * days. A cursor is read again only by the next page of its pagination, so
+ * How long KV keeps a cursor after the last page that wrote it, in seconds:
+ * 30 days. A cursor is read again only by the next page of its pagination, so
  * without an expiry every cursor a client has moved on from would stay in KV
  * for good, and nearly every page writes a new one. The lifetime is
  * Compound's choice: the app opens a new first page on every load and every

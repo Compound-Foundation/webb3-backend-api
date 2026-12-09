@@ -930,11 +930,12 @@ asked without a cursor, it names the version that answered, as
 }
 ```
 
-A cursor lasts 30 days from the page that handed it out. A value of the form
-this API hands cursors out in, 64 lowercase hexadecimal digits, that it no
-longer holds — a cursor that has expired, or one never handed out, which it
-cannot tell apart — is a `409` with the code `CURSOR_EXPIRED`, and the client
-restarts pagination without a cursor, as above:
+A cursor lasts 30 days from the last page that handed it out; one handed out
+before cursors had a lifetime has no expiry. A value of the form this API
+hands cursors out in, 64 lowercase hexadecimal digits, that it no longer holds
+— a cursor that has expired, or one never handed out, which it cannot tell
+apart — is a `409` with the code `CURSOR_EXPIRED`, and the client restarts
+pagination without a cursor, as above:
 
 ```json
 {

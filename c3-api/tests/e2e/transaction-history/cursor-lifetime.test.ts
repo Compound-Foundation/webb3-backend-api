@@ -17,9 +17,9 @@ import '../../../shim/node-self.js';
 
 /*
  * How long a transaction history cursor lasts: KV keeps one for 30 days from
- * the page that wrote it, and a cursor of the form the history hands out that
- * KV does not hold is answered with 409 CURSOR_EXPIRED, which tells the client
- * to start over without one. A value of any other form is still a 400.
+ * the last page that wrote it, and a cursor of the form the history hands out
+ * that KV does not hold is answered with 409 CURSOR_EXPIRED, which tells the
+ * client to start over without one. A value of any other form is still a 400.
  *
  * The node holds one account's history, as in the suite of cursors across
  * registry versions: mainnet's markets are read as one stream, in ranges of a
