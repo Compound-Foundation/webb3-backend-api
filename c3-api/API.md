@@ -952,12 +952,15 @@ answered before it.
 leaving it out, keeps both. An item's initiator, its `initiated_by`, is the
 address that sent its transaction, unless every action in it went through the
 account's DeFi Saver proxy, or through a Compound migrator, which is then the
-initiator. `me` is the account itself, so `other` keeps the items of its DeFi
-Saver proxy and of a migrator too. The account and the initiator are compared
-whatever their casing, so a checksummed, a lowercase and an uppercase path
-keep the same items. Both `initiated_by[]` and `actions[]` drop items a page
-has already enriched, so a filter that keeps few items makes short and empty
-pages, while `done` is `false`, more common.
+initiator. The actions that decide it, as they decide the `item_type`, are
+the item's actions in the markets `markets[]` keeps, before `actions[]` leaves
+any out: an item answered with only the proxy's actions can still be the
+account's, and `me` keeps it. `me` is the account itself, so `other` keeps the
+items of its DeFi Saver proxy and of a migrator too. The account and the
+initiator are compared whatever their casing, so a checksummed, a lowercase
+and an uppercase path keep the same items. Both `initiated_by[]` and
+`actions[]` drop items a page has already enriched, so a filter that keeps few
+items makes short and empty pages, while `done` is `false`, more common.
 
 ```sh
 $ curl 'localhost:8787/account/0xcfc50541c3dEaf725ce738EF87Ace2Ad778Ba0C5/transaction_history?limit=30&actions[]=Borrow&markets[]=1_0xc3d688B66703497DAA19211EEdff47f25384cdc3'
