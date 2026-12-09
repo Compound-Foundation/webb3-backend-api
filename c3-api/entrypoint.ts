@@ -7,6 +7,7 @@ import * as Debug from './lib/debug-log.js';
 import { sentryOptions } from './lib/sentry.js';
 
 import { route }      from './src/router.js';
+import { isStageAccessAllowed } from './src/stage-access.js';
 import * as Evaluator from './src/evaluator.js';
 
 import * as v2           from './lib/computations/v2.js';
@@ -42,6 +43,12 @@ interface Env extends Flags.Env, ServiceBindings {
   V3_API_HOST: string,
   NODE_PROXY_HOST: string,
   NODE_PROXY_KEY: string,
+  /*
+   * value callers must send in the X-Stage-Access-Key header on every
+   * deployment except production, local and test; where it is unset, every
+   * request gets a 403
+   */
+  STAGE_ACCESS_KEY?: string,
   // error and trace reporting; Sentry stays disabled when unset
   SENTRY_DSN?: string,
 
@@ -94,6 +101,12 @@ const handler = {
           'Access-Control-Allow-Methods': 'GET',
           ...SECURITY_HEADERS,
         },
+      });
+    }
+    if (!await isStageAccessAllowed(request, env)) {
+      return new Response('forbidden', {
+        status: 403,
+        headers: { ...CORS_HEADERS, ...SECURITY_HEADERS },
       });
     }
     const quota = Quota.initialize({

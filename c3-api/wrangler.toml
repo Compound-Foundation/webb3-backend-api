@@ -48,6 +48,9 @@ SENTRY_DSN = "https://bd18d24a035a933dd276b6b667ee5d1d@o4512414468669440.ingest.
 host    = "node-provider-v3-api.compound.xyz"
 binding = "node_provider_proxy"
 
+# callers of stage must send the STAGE_ACCESS_KEY secret in the
+# X-Stage-Access-Key header; while the secret is unset, every request gets a 403:
+#   npx wrangler secret put STAGE_ACCESS_KEY --env stage
 [env.stage]
 name = "v3-api-stage"
 routes = [
