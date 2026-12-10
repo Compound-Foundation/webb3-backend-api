@@ -7,6 +7,9 @@ import RequestCountingFetch from '../../lib/request-counting-fetch.js';
 const PROXY_HOST = 'node-proxy.example';
 const PROXY_KEY = 'proxy-key-1234567890';
 const TALLY_KEY = 'tally-key-1234567890';
+// the comet registry's: its GitHub token, and its webhook, whose URL is its credential
+const GITHUB_TOKEN = 'github-token-1234567890';
+const WEBHOOK_URL = 'https://hooks.slack.test/services/T0SENTRY/B0SENTRY/webhook-secret-1234567890';
 const BODY_MARKER = 'upstream-body-marker';
 // Client details on the incoming request that must not reach Sentry.
 const CLIENT_IP = '203.0.113.77';
@@ -20,6 +23,8 @@ const testEnv = {
   TALLY_API_KEY: TALLY_KEY,
   NODE_PROXY_HOST: PROXY_HOST,
   NODE_PROXY_KEY: PROXY_KEY,
+  COMET_GITHUB_TOKEN: GITHUB_TOKEN,
+  COMET_REGISTRY_WEBHOOK_URL: WEBHOOK_URL,
 };
 
 t.test('redact copies nested values and replaces secrets', async t => {
@@ -128,6 +133,9 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
       await fetch(logged.url, { method: 'POST', body: '{}' });
       await RequestCountingFetch(`https://bound-proxy.example/mainnet/${PROXY_KEY}`, { method: 'POST', body: '{}' });
       await fetch('https://api.tally.xyz/query', { headers: { 'Api-Key': TALLY_KEY } });
+      await fetch(`https://api.github.com/repos/o/r/commits/main?token=${GITHUB_TOKEN}`, { headers: { 'Authorization': `Bearer ${GITHUB_TOKEN}` } });
+      await fetch(WEBHOOK_URL, { method: 'POST', body: '{}' });
+      console.warn('calling', WEBHOOK_URL);
       console.warn('calling', logged);
       // As json-rpc.ts does for a non-JSON upstream response.
       console.warn('Invalid JSON-RPC response: not JSON', { text: `<html>${BODY_MARKER}</html>` });
@@ -164,6 +172,8 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
   for (const body of envelopes) {
     t.notOk(body.includes(PROXY_KEY), 'no proxy key in envelope');
     t.notOk(body.includes(TALLY_KEY), 'no Tally key in envelope');
+    t.notOk(body.includes(GITHUB_TOKEN), 'no GitHub token in envelope');
+    t.notOk(body.includes('webhook-secret'), 'no registry webhook URL in envelope');
     t.notOk(body.includes(BODY_MARKER), 'no logged upstream body in envelope');
     t.notOk(body.includes(CLIENT_IP), 'no client IP in envelope');
     t.notOk(body.includes(REFERER_MARKER), 'no referer in envelope');
