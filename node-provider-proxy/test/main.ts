@@ -848,6 +848,13 @@ test('if provider fails, fallback with TTL', async () => {
 });
 
 /*
+ * The entry point is wrapped by Sentry (src/sentry.ts), which hands every
+ * invocation one task of its own, the flush of what it recorded, whether a
+ * DSN is set or not. What the proxy defers is counted beyond it.
+ */
+const SENTRY_FLUSH_TASKS = 1;
+
+/*
  * An execution context as the Workers runtime gives one: its methods refuse
  * a call made off the context ('Illegal invocation'), and it holds what is
  * passed to waitUntil until the invocation ends.
@@ -901,7 +908,7 @@ test('the switch to a fallback is written after the response, through the contex
   const response = await Api.fetch(request, env, context);
   assert.equal(response.status, 503);
   assert.equal(response.headers.get('retry-after'), `${env.settings.defaultRetryAfterUpstreamErrorSeconds}`);
-  assert.equal(deferred.length, 1, 'the write is deferred');
+  assert.equal(deferred.length - SENTRY_FLUSH_TASKS, 1, 'the write is deferred');
   assert.ok(await settles(deferred), 'and settles, so the invocation is not held open');
   const active = await env.kv.get(`provider:default:ethereum-mainnet:active-fallback`);
   assert.deepEqual(JSON.parse(active!), endpoints['ethereum-mainnet'][1]);
@@ -941,7 +948,7 @@ test('an active fallback that matches no endpoint is deleted after the response'
   });
   const response = await Api.fetch(request, env, context);
   assert.equal(response.status, 200);
-  assert.equal(deferred.length, 1, 'the delete is deferred');
+  assert.equal(deferred.length - SENTRY_FLUSH_TASKS, 1, 'the delete is deferred');
   assert.ok(await settles(deferred), 'and settles');
   assert.equal(await env.kv.get(`provider:default:ethereum-mainnet:active-fallback`), null);
 });
