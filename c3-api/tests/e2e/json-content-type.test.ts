@@ -24,13 +24,16 @@ import '../../shim/node-self.js';
  * type, which the runtime labels as text, so a client or a gateway that goes
  * by the type read it as text. Only the label changes: each answer keeps its
  * status and its body, which is compared here with what the route answered
- * before. A 400 in a line of plain text stays text.
+ * before. The three lists of the market routes are the exception: of those,
+ * each entry is checked to have been read. A 400 in a line of plain text
+ * stays text.
  *
- * One request of each kind of route, through the worker's own entry point
- * and without a network: a market route, an account route, a governance
- * route, the legacy cTokens route and the transaction history. A market and
- * an account are read from a fake node over the fixture cut down to
- * mainnet's USDC market, so an answer that lists every market lists one.
+ * Every answer in JSON of these routes, through the worker's own entry
+ * point and without a network: the market routes, the account route, the
+ * governance routes, the legacy cTokens route and the transaction history.
+ * A market and an account are read from a fake node over the fixture cut
+ * down to mainnet's USDC market, so an answer that lists every market lists
+ * one.
  */
 const JSON_TYPE = 'application/json; charset=utf-8';
 
@@ -101,10 +104,31 @@ t.test('a market route labels its answers in JSON as JSON, a 400 among them', as
     supply_rewards_rate_per_second: '1.0',
     borrow_rewards_rate_per_second: '1.0',
   });
-  // a malformed parameter this route answers in JSON rather than in a line of plain text
+  // the two malformed parameters this route answers in JSON rather than in a line of plain text
   await answeredAsJson(t, await get('/market/all-networks/all-contracts/rewards/summary'), 400, {
     error: 'Invalid network name for route',
   });
+  await answeredAsJson(t, await get('/market/ethereum-mainnet/all-contracts/rewards/summary'), 400, {
+    error: 'Invalid contract specifier for route',
+  });
+
+  /*
+   * The summary, the history and the rewards of every market, whose values
+   * the tests of the market computations check over a recorded or a live
+   * chain: here, each is labelled, with an entry for the market, or for each
+   * of the history's 30 days, as it was read.
+   */
+  for (const [ path, entries ] of [
+    [ `/market/ethereum-mainnet/${USDC}/summary`,            1 ],
+    [ `/market/ethereum-mainnet/${USDC}/historical/summary`, 30 ],
+    [ '/market/all-networks/all-contracts/rewards/dapp-data', 1 ],
+  ] as const) {
+    const response = await get(path);
+    t.equal(response.status, 200, `${path} is answered`);
+    t.equal(response.headers.get('content-type'), JSON_TYPE, 'labelled as JSON');
+    const body = await response.json() as { status: string }[];
+    t.same(body.map(entry => entry.status), Array(entries).fill('success'), 'with what it read');
+  }
 });
 
 t.test('an account route labels its answer as JSON', async t => {
@@ -169,6 +193,59 @@ t.test('a governance route labels its answer as JSON', async t => {
   } ] });
 });
 
+// a chain without a log, whose every call answers zero
+function emptyChainAnswer({ method, params }: Call): object {
+  switch (method) {
+    case 'eth_getBlockByNumber': return { result: blockAt(params[0]) };
+    case 'eth_getLogs':          return { result: [] };
+    default:                     return { result: defaultAbiCoder.encode([ 'uint256' ], [ 0 ]) };
+  }
+}
+
+/*
+ * The governance routes that read the chain, and the accounts without
+ * `addresses`, over that chain and a Tally without an account.
+ */
+t.test('every other governance route labels its answer as JSON', async t => {
+  const get  = await workerOf(t, usdcOnly());
+  const node = nodeAnswering(emptyChainAnswer);
+  t.capture(globalThis, 'fetch', async (input: string | Request, init?: RequestInit) => (
+    (typeof(input) === 'string' ? input : input.url).startsWith(Eth.governanceTallyQueryEndpoint)
+      ? new Response(JSON.stringify({ data: { governors: [], delegates: { nodes: [] } } }))
+      : node(input, init)
+  ));
+
+  const page = { page_size: 1, page_number: 1, total_pages: 0, total_entries: 0 };
+  await answeredAsJson(t, await get('/governance/ethereum-mainnet/comp/accounts'), 200, { accounts: [] });
+  await answeredAsJson(t, await get('/governance/ethereum-mainnet/comp/history'), 200, {
+    votes_delegated:   '0',
+    voting_addresses:  0,
+    proposals_created: 0,
+    comp_remaining:    '0.0',
+  });
+  await answeredAsJson(t, await get('/governance/ethereum-mainnet/comp/distribution'), 200, {
+    comp_rate:  '0.0',
+    daily_comp: '0.00',
+    markets:    ctokenv2s.map(ctoken => ({
+      address:             ctoken.address,
+      symbol:              ctoken.canonicalName,
+      underlying_address:  ctoken.underlying.address,
+      underlying_name:     ctoken.underlying.description,
+      underlying_symbol:   ctoken.underlying.canonicalName,
+      supplier_daily_comp: '0.00',
+      borrower_daily_comp: '0.00',
+    })),
+  });
+  await answeredAsJson(t, await get('/governance/ethereum-mainnet/all/proposals?page_size=1'), 200, {
+    proposals:          [],
+    pagination_summary: page,
+  });
+  await answeredAsJson(t, await get(`/governance/ethereum-mainnet/all/proposal_vote_receipts?account=${ACCOUNT}&page_size=1`), 200, {
+    proposal_vote_receipts: [],
+    pagination_summary:     page,
+  });
+});
+
 /*
  * The lens answers every cToken alike in units of its own decimals — one
  * unit borrowed, one in cash, one cToken, at a price of one, and no rates —
@@ -183,33 +260,33 @@ function lensAnswer({ method, params }: Call): object {
   if (method === 'eth_getBlockByNumber') {
     return { result: blockAt(params[0]) };
   }
-  const [ { data } ] = params;
-  const fragment     = LENS.getFunction(data.slice(0, 10));
-  const [ address ]  = LENS.decodeFunctionData(fragment, data);
-  const ctoken       = ctokenv2s.find(candidate => candidate.address.toLowerCase() === String(address).toLowerCase())!;
-  const units        = (decimals: number) => BigNumber.from(10).pow(decimals);
-  const underlying   = ctoken.underlying.decimals;
+  const [ { data } ]       = params;
+  const fragment           = LENS.getFunction(data.slice(0, 10));
+  const [ address ]        = LENS.decodeFunctionData(fragment, data);
+  const ctoken             = ctokenv2s.find(candidate => candidate.address.toLowerCase() === String(address).toLowerCase())!;
+  const units              = (decimals: number) => BigNumber.from(10).pow(decimals);
+  const underlyingDecimals = ctoken.underlying.decimals;
   if (fragment.name === 'cTokenUnderlyingPrice') {
-    return { result: LENS.encodeFunctionResult(fragment, [ [ ctoken.address, units(36 - underlying) ] ]) };
+    return { result: LENS.encodeFunctionResult(fragment, [ [ ctoken.address, units(36 - underlyingDecimals) ] ]) };
   }
   return { result: LENS.encodeFunctionResult(fragment, [ [
     ctoken.address,
-    units(18 + underlying - ctoken.decimals), // exchangeRateCurrent
-    0,                                        // supplyRatePerBlock
-    0,                                        // borrowRatePerBlock
-    units(17),                                // reserveFactorMantissa
-    units(underlying),                        // totalBorrows
-    0,                                        // totalReserves
-    units(ctoken.decimals),                   // totalSupply
-    units(underlying),                        // totalCash
-    true,                                     // isListed
-    units(17).mul(5),                         // collateralFactorMantissa
+    units(18 + underlyingDecimals - ctoken.decimals), // exchangeRateCurrent
+    0,                                                // supplyRatePerBlock
+    0,                                                // borrowRatePerBlock
+    units(17),                                        // reserveFactorMantissa
+    units(underlyingDecimals),                        // totalBorrows
+    0,                                                // totalReserves
+    units(ctoken.decimals),                           // totalSupply
+    units(underlyingDecimals),                        // totalCash
+    true,                                             // isListed
+    units(17).mul(5),                                 // collateralFactorMantissa
     ctoken.underlying.address,
     ctoken.decimals,
-    underlying,
-    0,                                        // compSupplySpeed
-    0,                                        // compBorrowSpeed
-    0,                                        // borrowCap
+    underlyingDecimals,
+    0,                                                // compSupplySpeed
+    0,                                                // compBorrowSpeed
+    0,                                                // borrowCap
   ] ]) };
 }
 
