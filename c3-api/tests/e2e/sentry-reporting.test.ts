@@ -2,7 +2,7 @@ import t from 'tap';
 import * as Sentry from '@sentry/cloudflare';
 
 import '../../shim/node-self.js';
-import { MemoryKv } from '../util/kv.js';
+import { makeTestEnv } from '../util/test-env.js';
 import C3Api, { Env } from '../../entrypoint.js';
 
 /*
@@ -31,17 +31,11 @@ globalThis.fetch = (async (input: string | Request, init?: RequestInit) => {
   return new Response('{}');
 }) as unknown as typeof globalThis.fetch;
 
-const testEnv: Env = {
+const testEnv: Env = makeTestEnv({
   'SENTRY_DSN': `https://public@${INGEST_HOST}/1`,
   'TALLY_API_KEY': 'tally-key-1234567890',
-  'V3_API_HOST': 'test',
-  'NODE_PROXY_HOST': 'test',
-  'NODE_PROXY_KEY': 'test',
-  'ENVIRONMENT': 'test',
   'MEMORY_CACHE_SEED': 'sentry-reporting',
-  'kv_testnet': MemoryKv({}),
-  'kv_mainnet': MemoryKv({}),
-};
+});
 
 async function fetchWorker(path: string): Promise<Response> {
   const pending: Promise<unknown>[] = [];

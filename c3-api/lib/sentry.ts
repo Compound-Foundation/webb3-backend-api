@@ -130,6 +130,12 @@ interface SentryEnv {
   BLOCK_NATIVE_API_KEY?: string;
   NODE_PROXY_HOST: string;
   NODE_PROXY_KEY: string;
+  /*
+   * the comet registry's secrets: its GitHub token, and its webhook, whose URL
+   * is its credential and which an outbound request's span records whole
+   */
+  COMET_GITHUB_TOKEN?: string;
+  COMET_REGISTRY_WEBHOOK_URL?: string;
 }
 
 /*
@@ -143,6 +149,8 @@ function sentryOptions(env: SentryEnv): CloudflareOptions {
     env.TALLY_API_KEY,
     env.BLOCK_NATIVE_API_KEY,
     env.NODE_PROXY_KEY,
+    env.COMET_GITHUB_TOKEN,
+    env.COMET_REGISTRY_WEBHOOK_URL,
   ]);
   return {
     dsn: env.SENTRY_DSN,
