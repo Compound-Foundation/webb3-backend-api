@@ -544,3 +544,1329 @@ $ curl 'localhost:8787/account/0xcfc50541c3dEaf725ce738EF87Ace2Ad778Ba0C5/transa
   ]
 }
 ```
+
+# Registry v1
+
+Everything under `/registry/v1` is answered by the registry, including its
+errors, which are JSON in one envelope:
+
+```json
+{ "error": { "code": "CONFLICT", "message": "...", "requestId": "...", "details": { "code": "SYNC_ALREADY_RUNNING" } } }
+```
+
+`code` is what a client branches on, `message` is for a person, and
+`requestId` names the request in the worker's log: quote it when you report
+one. Every `5xx`, `401` and `403` answer is logged under it, and so is the
+outcome of every import an administrative sync runs; any other answer says
+all there is to say about it, and is not logged. `details`, when present,
+says more about the failure. A `500` is answered with the code `INTERNAL` and
+the message `the request could not be completed`, never with what failed,
+such as a database error: that is in the log, under the `requestId`.
+
+`error.code` is the kind of answer: `BAD_REQUEST` (400), `UNAUTHORIZED`
+(401), `FORBIDDEN` (403), `NOT_FOUND` (404), `METHOD_NOT_ALLOWED` (405),
+`CONFLICT` (409), `PAYLOAD_TOO_LARGE` (413), `UNPROCESSABLE` (422),
+`RATE_LIMITED` (429), `REGISTRY_NOT_ACTIVE` (503), `UPSTREAM_UNAVAILABLE` (503)
+and `INTERNAL` (500). A failure the registry names more precisely — an
+import, a chain read, an overlay, a move of the active version — carries its
+own code in `details.code`, such as `SYNC_ALREADY_RUNNING`,
+`OVERLAY_FEED_UNREADABLE` or `APPROVAL_REQUIRED`, under the kind of answer it
+is; a monitor matches `details.code` for those. Besides
+`REGISTRY_NOT_ACTIVE`, only a source or a node provider that did not answer,
+and a database that could not be reached, are a `503`: those are the answers
+worth trying again, but for a move or an approval, which may have been made
+all the same: `GET …/versions/{version_id}` lists it if it was, and is
+where to look before sending it again.
+
+Public reads are cacheable and carry `ETag`, `X-Registry-Version` and
+`X-Registry-Checksum`, which a browser can read, and answer `304` to an
+`If-None-Match` that names what they would send. The tags are compared
+weakly, as RFC 9110 has it: `W/"…"`, which is what a browser sends back for a
+response Cloudflare compressed, names the same as the tag itself; `*` names
+any; and a list of tags names what any tag in it names. A header that is none
+of those is answered with the body, and so is every request while an answer
+comes from the cache because the database cannot be reached. They answer
+`503 REGISTRY_NOT_ACTIVE` when no version is active, and
+`503 UPSTREAM_UNAVAILABLE` when the database cannot be reached and no older
+version may be served instead. A path is matched with or without a trailing
+slash.
+
+When the database cannot be reached, a public read may instead be answered
+from the version that was active the last time it could. It then carries its
+age in seconds and is not cacheable:
+
+```
+X-Registry-Stale: 137
+Cache-Control:    no-store
+```
+
+A client that must not act on an older version refuses such a response; one
+that only reads can use it. How long that is allowed is per environment, and
+a `503` with the code `UPSTREAM_UNAVAILABLE` is the answer once the window has
+passed.
+
+A public read that fails after the active version was read names that
+version in the same two headers: a chain or a market it does not serve
+(`404`), and a malformed chain id or address (`400`). When that version came
+from the cache because the database could not be reached, the answer also
+carries `X-Registry-Stale` and `Cache-Control: no-store`. An answer given
+before any version was read names none: an unknown path, a method the route
+does not take, the `503`s above, and a version id
+`/registry/v1/versions/{version_id}` does not know.
+
+A `{chain_id}` is written in decimal without a leading zero — `1`, never
+`01`, `0x1`, `1e0` or `1.0` — in every path that takes one and in the keys of
+`PUT …/overlays`, and is at most 9007199254740991; anything else is `400`,
+so that one resource has one URL.
+
+Administrative routes require `Authorization: Bearer <token>` — a `401` names
+the scheme in `WWW-Authenticate` — and answer no CORS headers at all. The
+scheme is read in any case, and one space or more may follow it; a header
+with anything after the token is answered as one without a token. The
+examples below show each request alone: send a token to a deployed
+environment as [REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#before-you-start)
+does, behind its check of how Cloudflare routes the address, in the same
+command.
+
+They take requests over `https` only. A request under `/registry/v1/admin`
+that comes over plain `http` — a preflight, or a path no route takes, among
+them — is refused with `403 FORBIDDEN`, `details.code` `HTTPS_REQUIRED` and
+the message `the administrative API takes requests over https only`, before
+its token is read and before its address spends anything of its budget
+(below). The worker never redirects it: a redirect would have the client
+send its token again, and let a script given an `http` URL go on working.
+On a custom domain, such a request reaches the worker only while the
+domain's Cloudflare zone does not redirect `http` to `https` itself: the
+zone's Always Use HTTPS setting, or a redirect rule, answers before any
+worker runs ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#before-you-start)
+says how to check). Either way, a token sent over `http` has crossed the
+network in clear text: its entry is dropped from the list at once, as one
+that may have leaked, not rotated out, and its holder is given a new one
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#the-admin-tokens)).
+A worker run on one's own machine takes `http` at `localhost`, `127.0.0.1`
+and `[::1]`.
+
+What they answer is kept by no cache: every answer under
+`/registry/v1/admin`, whatever it says, a refusal and a preflight included,
+carries `Cache-Control: no-store` and `Pragma: no-cache`, so neither a
+browser nor anything between it and the worker keeps a copy of the
+registry's state or of who changed it.
+
+Each token has a name and a role. The name is who holds the token, and every
+change the token makes is recorded under it: the `actor` of an approval, an
+activation, a rollback or an overlay event, the `requestedBy` of an import it
+asks for and the `createdBy` of that import's version, and the name in a
+cancelled run's `cancelled by <name>: <reason>`. A validation, which decides
+nothing, is the one command that records no name: it records the checks it
+ran. The role is what the token may call, and each role may call everything
+the one before it may:
+
+| Role | May call |
+|---|---|
+| `monitor` | `GET /registry/v1/admin/status` |
+| `reader` | every `GET` under `/registry/v1/admin` |
+| `operator` | besides, `POST …/sync`, `POST …/sync-runs/{sync_run_id}/cancel`, and the overlay writes: `PUT …/networks/{chain_id}/overlay`, `PUT …/markets/{chain_id}/{deployment_key}/overlay` and `PUT …/overlays` |
+| `admin` | besides, `POST …/validate`, `POST …/approve`, `POST …/activate` and `POST …/rollback` |
+
+`POST …/validate` is not the only way a version validates: an import that is
+not held for review validates its draft by itself once it completes, whoever
+asked for it. What is served is decided by `POST …/activate` and
+`POST …/rollback` alone.
+
+A version is switched on by two people. An admin approves it
+(`POST …/approve`), and an admin of another name activates it
+(`POST …/activate`): names, not tokens, are people, so two tokens of one
+holder — a token and the one rotated in for it — never approve each other's
+activation. There is no role of its own for approving: any admin may approve
+what another switches on. A rollback (`POST …/rollback`) needs nobody's
+approval, so that undoing a bad version takes one person, but it goes back
+one step only: to the version the one on replaced when it was last
+activated, if that is older. Going further back is another rollback, and
+going anywhere else is an activation. Every approval, and every move that
+changes what is served, is announced (below).
+
+An environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and takes
+no other token.
+
+- A token the environment does not list is refused with `401`, the message
+  `the bearer token is not valid` and `Bearer error="invalid_token"`; so is a
+  token past its expiry, with the message `the bearer token has expired`.
+- A token whose role does not reach the route is refused with
+  `403 FORBIDDEN` and `WWW-Authenticate: Bearer error="insufficient_scope"`.
+  The message names the token, its role and the role the route needs, which
+  `details` carries as `role` and `requiredRole`. A method the path does not
+  take is still `405`, whatever the role.
+- An environment that lists no token — no list, a blank one, or `[]` — or
+  whose list the worker cannot read, such as one with an entry that names a
+  field twice, or two tokens of one name that both last more than 31 days by
+  the worker's clock, which a rotation would leave taken for good, answers
+  `403 FORBIDDEN` to every administrative request that reaches its token
+  check, whatever it carries, and asks for no token: a malformed list refuses
+  every token, those of its well-formed entries too. Step 4 of the runbook's
+  "The admin tokens" holds a rotation to 30 days before it puts a list, a day
+  short of it, for the clocks.
+  The address limit below comes first, so a request past it is `429` all the
+  same, and a path no route takes is `404`. The message says which: the API
+  is not configured, or
+  `COMET_REGISTRY_ADMIN_TOKENS is malformed`, for which the worker's log line
+  `registry route refused`, under the answer's `requestId`, names the entry
+  and what is wrong with it.
+
+Every administrative request that comes over `https`, or over `http` to a
+worker run on one's own machine, is rate limited twice, reads as well as
+commands:
+
+- First, before its token is checked or its path is matched, by the address
+  it comes from: 60 a minute for each address — for each /64 of an IPv6
+  one, since a client can send from any address of its /64. Guessing a token,
+  or a path, costs as much as a request with the right one, and once an
+  address has spent its budget the right token is refused from it as well.
+- Then, once its token is checked and its role reaches the route, by its
+  token: 30 a minute for each token and each family of routes. Every read
+  shares one budget, and each kind of command has one of its own. The
+  budgets are the token's: a monitor polling the status with a token of its
+  own spends nothing of an operator's, and callers who share a token share
+  its budgets.
+
+Past either budget the answer is `429` `RATE_LIMITED`, saying in
+`Retry-After` how many seconds to wait, and in its message which budget ran
+out: `too many administrative requests from this address`, or
+`too many <family> requests with this token`.
+
+Both budgets are counted by Cloudflare's rate limiter, and its counts are
+approximate. Each Cloudflare location counts on its own, and within one,
+each request is checked against a copy of the count kept where it is
+served, which is brought up to date in the background. Cloudflare's
+[Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+page (last updated Nov 12, 2026): "Rate limits are approximate and apply
+separately in each Cloudflare location. Requests can exceed your configured
+limit while counts update in the background." Requests sent at an even pace
+are refused once they pass a budget, give or take a request or two. A burst
+sent faster than the counts are brought up to date gets more through before
+the first `429` — about twice the address's budget, in a test of 120
+requests from one address in about five seconds — and until the counts settle
+only some of the requests after it are refused: the next one may still be
+answered on its merits, such as a `401` for a wrong token. Wait out the
+`Retry-After` of the first `429`, whatever is answered after it. This brings
+no token within reach of guessing: a token made as
+[the runbook](./REGISTRY_RUNBOOK.md#the-admin-tokens) says is 32 random
+bytes, and twice the guesses come no nearer to one.
+
+A command's body is at most 64 KiB — 512 KiB for `PUT …/overlays` — and a
+larger one is refused with `413`. A `reason`, wherever a command takes one, is
+at most 1,000 characters, and a longer one is refused with `400`.
+
+The body is JSON, sent as `application/json` or as a `+json` type such as
+`application/merge-patch+json`, or without a `Content-Type`. The type is read
+in any case, and a body of any other type is refused with `400`.
+
+A move of the active version that changes what the registry serves — an
+activation or a rollback that answers `changed: true` — is announced to the
+webhook the environment sets in the secret `COMET_REGISTRY_WEBHOOK_URL`, a
+Slack incoming webhook
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#announcing-changes)), and so is
+every approval, once it is given, so the channel most often hears of a change
+before it goes live: nothing holds the activation back until it has. Nothing
+else is: not a move that changed nothing or was refused, nor a refused
+approval, an import, a validation, a cancel or an overlay write, whose
+changes the approval and the move that switches them on report. Once the
+move or the approval has committed, the worker posts:
+
+```json
+{
+  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
+  "unfurl_links": false,
+  "unfurl_media": false,
+  "registryEvent": {
+    "kind": "activate",
+    "environment": "production",
+    "at": "2026-11-04T12:00:00.000Z",
+    "actor": "alice",
+    "reason": "switch on the new commit",
+    "version": { "id": "c0d77dad-…", "sourceRepository": "compound-foundation/comet", "sourceCommitSha": "a34d9b57…", "checksum": "1bd74ebe…" },
+    "previousVersion": { "id": "d9698ddd-…", "sourceRepository": "compound-foundation/comet", "sourceCommitSha": "5d2e1f04…", "checksum": "748b4d56…" },
+    "activationId": "3e96812b-…",
+    "approval": { "id": "5b1f0c2e-…", "actor": "bob", "createdAt": "2026-11-04T11:00:00.000Z", "expiresAt": "2026-11-05T11:00:00.000Z" },
+    "changes": {
+      "networks": { "added": [ 8453 ], "removed": [], "changed": [] },
+      "markets": { "added": [ "8453/usdc" ], "removed": [], "changed": [ "1/usdc", "1/weth" ], "unserved": [] }
+    }
+  }
+}
+```
+
+- `text` is what Slack shows, on one line: who switched which version on,
+  when (`at`), in place of which, who approved it, how many markets and
+  networks that added, removed or changed, and last, why. A rollback reads
+  `… rolled the registry back to version <id> (commit …) at <at> from
+  <id>. …`, a move made while nothing was on says `with no version on
+  before`, and an approval reads `… bob approved registry version <id>
+  (commit …) at <at> until <expiresAt>, against <id>. …` — or `with no
+  version on` — with what switching the version on would change.
+  `What changed could not be read.` stands in for the counts when they
+  could not be read. `&`, `<` and `>` are escaped as Slack asks, and every
+  run of line breaks or other control characters in a value is one space,
+  so a reason cannot use Slack's markup to mention anyone (`<!channel>`) or
+  to show a link under a name of its own, nor write a line of its own; and
+  as it comes last, nothing it says stands before the counts.
+  `unfurl_links` and `unfurl_media` keep Slack from previewing a link a
+  reason quotes.
+- `registryEvent` is for a receiver that acts on the message, with every
+  value as it is recorded, unescaped: `kind` (`activate`, `rollback` or
+  `approve`), `environment`, `at` (when the move was made, or the approval
+  given), `actor` (the token's name), `reason`, the version switched on or
+  approved (`version`) and the one it replaced, or that was on when the
+  approval was given (`previousVersion`, `null` when nothing was on), each as
+  `id`, `sourceRepository`, `sourceCommitSha` and `checksum`, `activationId`
+  (the move, as `GET …/versions/{version_id}` lists it under `activations`;
+  `null` for an approval), `approval` (the approval an activation used, or
+  the one given, as `id`, `actor`, `createdAt` and `expiresAt`; `null` for a
+  rollback), and `changes`: the chain ids of the networks and the
+  `chainId/deploymentKey` of the markets the move added, removed or changed —
+  or that switching the approved version on would — between
+  `previousVersion` and `version`, as recorded with the move or the
+  approval, and under `markets.unserved` the markets the version replaced
+  served and the one switched on does not.
+  `GET …/versions/{version_id}/changes` tells how each changed, but compares
+  the version with the one on when it is read: the same two versions while
+  `previousVersion` is still on, as for an approval not yet used, and no
+  longer once the move has switched `version` on. `changes` is `null` when
+  it could not be read.
+
+It is best effort. The message is sent once, and the command does not wait
+for it: nothing about it fails or delays the command. Each is sent as soon
+as its move or approval has been read, with what it changes, so messages go
+in no promised order: an activation made moments after the approval it uses
+can be announced first. Each says when its move was made, or its approval
+given, for a reader to place one that came late. A message the webhook
+has not answered in 5 seconds is given up rather than sent again, since a
+message sent again could arrive twice. A redirect is never followed: the
+message goes to the webhook's URL alone, and one answered with a `3xx` is
+given up as one refused is. The record of what was approved and
+switched on is the audit (`GET …/versions/{version_id}`); a message given up
+is logged as `registry notification failed`, by the move or the approval and
+the version it names, with why, never with the webhook's URL. A move or an
+approval is handed over to be announced once its write has answered: one
+whose command failed is not announced, even one the database made but
+whose answer it lost, which the version's detail lists. A
+`COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or that carries a
+username or a password, is sent nothing, and the status names it under
+`configuration-invalid`.
+
+## `/registry/v1/active`
+### description:
+
+The whole activated snapshot: networks, their markets, and the presentation
+and price-exception data an application needs to render them. This is the
+bootstrap read; everything below serves parts of the same version.
+
+A `disabled` market is part of the version but is served by no public read,
+and a network whose every market is disabled is not listed at all: a chain
+the source has just added arrives that way, under its canonical name and
+with nothing about it reviewed, until a version decides to offer it.
+
+```sh
+$ curl 'localhost:8787/registry/v1/active'
+```
+
+## `/registry/v1/networks`
+### description:
+
+The networks of the active version that serve a market, without their
+markets.
+
+## `/registry/v1/networks/{chain_id}/markets`
+### description:
+
+The markets of one chain that are not `disabled`, in the same order the
+snapshot lists them. A chain the active version does not list answers `404`.
+
+## `/registry/v1/networks/{chain_id}/markets/{comet_address}`
+### description:
+
+One market, addressed by its Comet. A `disabled` market answers `404`; a
+`deprecated` one is served, because positions and history in it must stay
+reachable.
+
+## `/registry/v1/versions/{version_id}`
+### description:
+
+A validated version by id, so a session that pinned one can refetch exactly
+what it pinned even after another version was activated. It is the same
+representation as `/registry/v1/active` for the same version, with the same
+`ETag`, and a client that sends it back is answered `304` without the
+version being read again.
+
+## `POST /registry/v1/admin/sync`
+### description:
+
+Starts or continues an import. `sourceCommitSha` pins an explicit commit,
+`forceNewAttempt` rebuilds an attempt, and `holdForReview` leaves the
+candidate open once no root is left to attempt, so a market the source added
+can be reviewed before the version validates (a run that gave roots up leaves
+a draft that cannot validate, as below); each of the three is a decision
+rather than routine scheduling, requires a `reason`, and is acted on when it
+is sent — the daily discovery interval and the retry rules below apply only
+to a request with none of them. A `reason` without one of the three is refused
+with `400`: a routine sync has no decision to keep it with. The first import
+of an environment is held regardless. `markets` bounds how many markets this
+request imports, from 1 to 50, and defaults to 50. Answers with the run, the
+version it is importing into, and `heldForReview`: `202` while the import has
+work left for a later request (`running`), and `200` when this request is the
+whole answer — the import `completed`, or there was nothing to do (`idle`).
+`idle` says why in `reason`: discovery is not due, since the source is checked
+once per interval, or the commit's candidate is held or was rejected, as
+below. A held or rejected candidate is named in `registryVersionId`; discovery
+that is not due names none, even when the hourly job has imported a commit
+within the interval — `GET /registry/v1/admin/status` lists what it made under
+`candidates`: a held draft, such as an environment's first, under `importing`,
+and a version waiting to be switched on under `validated`.
+
+A request that does read the source, and finds its commit — the one the
+tracked ref names, or its `sourceCommitSha` — already imported as a version
+that validated, imports nothing and starts no run, unless it carries
+`forceNewAttempt`. It answers `200` `completed` with `outcome` `no_change`,
+`syncRunId` `null`, that version in `registryVersionId`, and `reason`
+`the commit is already imported`. While a newer draft of that commit is open
+— one forced and held for review over that version, say — the answer is
+`idle` instead, naming the draft, as above. Only `outcome` `imported` says
+that the request's run produced a version, so a script that acts on a new
+version branches on `outcome`, not on `status`.
+
+Discovery does not import a commit again by itself once its newest attempt
+imported every root and still ended invalid: the same source, chain and
+decisions would fail the same way. It answers `idle`, naming that attempt in
+`registryVersionId`, and `GET /registry/v1/admin/status` names the commit;
+a request with `forceNewAttempt`, or a new commit on the tracked ref,
+imports it. An attempt that ended invalid because some of its roots never
+imported is tried again — an interval after it started, then two intervals
+after the next one started, four, and at most eight — and until then the
+answer is `idle`, with the time it is tried again in `reason`.
+
+An import is resumable, and one request does not have to finish it. A request
+that leaves work behind answers `running` with how far the run has got:
+
+```json
+{ "status": "running", "processed": 23, "expected": 29, "completed": 23, "outstanding": 6 }
+```
+
+`expected` is how many roots the commit has, `completed` how many are
+imported, and `outstanding` how many are still to attempt — a root whose read
+failed goes back into the pool and is attempted again by the next request, so
+the count of markets one request processes varies. Send the same request with
+an empty body until the answer says `completed`.
+
+With `markets` left at its default, one request has the budget for the whole
+source of today: its 29 markets take about 230 of the 10,000 subrequests a
+Worker invocation has on the Workers Paid plan. Such a request answered
+`running` was cut short, most often by a source or a node provider that did
+not answer, or not in time, and the next request continues where it stopped.
+
+A root gets five attempts, after which it is abandoned and the candidate
+cannot validate. Those attempts are for the root being wrong. A request that
+imports some markets and then loses the node provider, or runs out of what a
+Worker is given in one invocation, fails the rest without spending their
+attempts: that failure is about the invocation, not about them. An invocation
+that imports nothing at all does spend them, so a source or a chain that
+answers for nothing ends the run instead of holding it open forever. A root
+the database fails under — restarted to update its code, say, or overloaded —
+records `the database did not answer`, and a later request attempts it again.
+It spends its attempt whether or not the request has imported a root, unless
+D1 says the connection to it was lost or a statement ran out of its time or
+CPU: such an attempt is given back once the request has imported a root, as
+for the node provider. An
+invocation stopped outright while it imports a root — by a deploy, or past
+the time or CPU a Worker is given — writes nothing more, and spends that
+root's attempt: the invocation that takes the run over records it as failed,
+as `the invocation importing this root did not finish`.
+
+A commit, an attempt and the decision to hold a candidate all belong to the
+run that was created with them, so a request that would continue an existing
+run and carries `sourceCommitSha`, `forceNewAttempt` or `holdForReview` is
+refused with `409`, `details.code` `SYNC_ALREADY_RUNNING`, rather than
+silently ignoring them. The same answer is given, before the source is asked
+anything, to a request sent while another invocation holds the run's lease:
+send it again once that invocation has finished its part. An invocation that
+fails gives the lease back as it fails, unless the database is still not
+answering when it tries; the worker then logs `registry lease not released`,
+with the run's id. Such a lease, like that of an invocation stopped outright —
+by a deploy, or past the time or CPU a Worker is given — is held until it runs
+out (`COMET_SYNC_LEASE_SECONDS`, 15 minutes by default), and the answer is the
+same although nothing is importing.
+
+A held candidate is validated too, so its diagnostics can be read, but keeps
+its `importing` status: `checksFailed` says how many of its checks failed, and
+is `0` for one that would validate as it stands. A candidate is held once no
+root is left to attempt, whether or not the run gave roots up. One that did —
+a first import, say, that lost the node provider — answers with `completed`
+below `expected`, and `reason` says how many it gave up: the candidate cannot
+validate without them. A candidate another invocation is importing into is
+not one held for review. An overlay written to a candidate while its import
+is checking it stops that check rather than being decided by it: the answer
+is `running`, and the next request checks the candidate as it then is.
+
+When the import fails, the answer says whether trying again can help. A
+request the registry refuses answers with the status its code maps to, and
+the code in `details.code`: a `sourceCommitSha` the tracked ref cannot reach
+is `422` with `SOURCE_COMMIT_UNREACHABLE`, and so is a source that answered
+with something the import cannot use, such as a tree too large to list
+(`SOURCE_TREE_TRUNCATED`) or a file past its size limit
+(`SOURCE_CONTENT_TOO_LARGE`): it would answer the same way again. A candidate
+that failed its checks is `422` with `syncRunId` and `registryVersionId` in
+`details`, to read its validation by. A database that did not answer is
+`503`, and so is GitHub not answering while the import looks for the commit
+— the ref, its tree, or whether the ref reaches a `sourceCommitSha` — with
+`SOURCE_REQUEST_FAILED`: both are worth trying again. So is one of those
+requests that has not answered within 20 seconds, and GitHub refusing one
+over its rate limit, whose message says until when. Such a request can be
+sent again at once — after that time, for a rate limit — unless the database
+was still not answering when the invocation tried to give its run back (see
+above). One with `sourceCommitSha`, `forceNewAttempt` or `holdForReview` may
+have started its run before it failed: sent again as it was, it is refused
+with `409`, and an empty body continues the run. A market whose own reads
+fail — its root from GitHub, or the chain through the node provider proxy,
+which is given 30 seconds a batch — does not fail the request: its root
+records why (`SOURCE_REQUEST_FAILED`, `CHAIN_REQUEST_FAILED`), the request
+goes on with the next market, and a later request attempts the root again,
+within its five attempts.
+A setting of the environment the import does not take is `422` with
+`SOURCE_CONFIGURATION_INVALID`, naming it. Anything else is a fault — most
+often a database without the migrations the release needs — and answers
+`500 INTERNAL` with a `requestId`; the worker logs it whole as
+`registry sync failed unexpectedly`.
+
+An invocation that fails while it holds the run keeps why as the run's
+`lastError`, which `GET /registry/v1/admin/status` shows under
+`sync.lastRun`, unless what failed was a service that did not answer. A run
+that every invocation fails on the same way before it imports a root — on a
+decision the active version stores that a later release no longer takes,
+say — spends no attempt and never ends by itself. Every sync answers with
+that failure: `400` with `OVERLAY_INVALID` and a message that names the
+version rather than a root, for a stored decision, and `500 INTERNAL` for a
+fault, whose `lastError` is `an unexpected error interrupted the import`.
+`POST /registry/v1/admin/sync-runs/{sync_run_id}/cancel` ends such a run.
+
+## `GET /registry/v1/admin/status`
+### description:
+
+Whether the registry is healthy, in one answer: the active version, who
+switched it on (`active.activatedBy`, by the move the database recorded last
+onto it) and who approved that (`active.approvedBy`, `null` for a rollback,
+and for a move made before approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
+cache could be read at all (`cache.readable`), when the source was last
+checked, the last import run, the candidates still open, the registry
+settings the environment sets to something they do not take
+(`configuration.invalid`, by name), and whether moves and approvals are
+announced (`notifications`). A database that cannot be reached answers
+`503 UPSTREAM_UNAVAILABLE`, which a monitor tells apart from a fault, a `500`.
+A daily check of the source that finds nothing to import starts no run: it
+moves `sync.upstreamCheckedAt` alone, and `sync.lastRun` stays the last
+import.
+
+`chainCheck` is the last time the hourly job held a version against the chain:
+`checkedAt` is the hour of the invocation that did, and `versionId` names the
+version. Once a day, at the first hourly invocation of the day (UTC) —
+whatever the import finds, an unchanged commit included, and whether that
+invocation or an administrative sync checked the source — it reads again what
+an import reads from each served market's Comet: the feed of its base asset,
+and each collateral asset with the feed that prices it. The status reports
+what that check found and asks the chain nothing itself:
+
+- `drifts` lists each fact the chain now answers otherwise, with the network,
+  the market (`chainId/deploymentKey`) and its Comet, the asset — the base
+  asset, or a collateral by its index, with its token and symbol — the
+  `field` (`priceFeed`, or `token` for a collateral the chain added, removed
+  or replaced at that index), what the version stores (`stored`), what the
+  chain answers (`current`), and when the chain last answered it so
+  (`seenAt`).
+- `unreadable` lists the networks whose chain did not answer, with why.
+  Nothing new is known about them: a drift found there before stays in
+  `drifts`, with the `seenAt` of the last read that found it, and nothing
+  else is raised for them. They are read again at the next hourly invocation.
+
+A version switched on is checked at the next hourly invocation, within the
+hour. Until then `chainCheck` is still the check of the version before it,
+under that version's `versionId`, and its drifts stay raised. `chainCheck` is
+`null` until a version has been checked. Nothing is changed or switched on
+because of it.
+
+Each version under `candidates.validated` carries `unserved`: the markets of
+the active version whose Comet it serves under no key of the same chain, by
+their keys in the active version, or `[]`; and `approval`: the newest
+approval an activation by another admin could use now, as `id`, `actor` and
+`expiresAt`, or `null` — none given, or each expired, used, or given while
+another version was on.
+
+`notifications` says whether moves and approvals are announced: `webhook` is
+`off` when `COMET_REGISTRY_WEBHOOK_URL` is not set, `on` when it is, and
+`invalid` when it is set to something that is not an `https` URL, or to one
+with a username or a password in it — never the URL itself. A message given
+up is the log's to say, as `registry notification failed`.
+
+`alerts` is that state reduced to the conditions worth acting on, so a monitor
+can check that it is empty without knowing the registry's rules:
+
+| Alert | Means |
+|---|---|
+| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, or a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or carries a username or a password; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, an approval given meanwhile lasts the default day, and nothing is announced to a webhook that is not one |
+| `no-active-version` | nothing is activated, so the registry's public reads answer `503` |
+| `candidate-awaiting-review` | a draft is held for review and no import is running: somebody has to review it and validate it, or discard it |
+| `candidate-awaiting-activation` | a version newer than any ever switched on validated, and is waiting to be — what the scheduled import produces for a new commit; `candidates.validated` lists it. It holds until a version at least that new is switched on |
+| `candidate-awaiting-approval` | the newest version `candidates.validated` lists has no approval an activation could use — none given, or each expired, used, or given while another version was on — so nobody can switch it on until an admin approves it (`POST /registry/v1/admin/versions/{version_id}/approve`). It is raised beside `candidate-awaiting-activation`, clears when the version is approved or a version at least that new is switched on, and comes back when the approval expires unused or another version goes on |
+| `candidate-drops-markets` | a version `candidates.validated` lists would stop serving a market the active version serves: its `unserved` names each, by its key in the active version — a deployment the source dropped, renamed to a key nobody has reviewed, or whose key it gave to another Comet, or a market a review switched off. Nothing holds such a version back, and it can be switched on; `GET /registry/v1/admin/versions/{version_id}/changes` says where each Comet went (`markets.unserved`). It holds until a version at least that new is switched on |
+| `commit-rejected` | the newest version imported every root of its commit and is invalid, so discovery no longer imports that commit by itself; `sync.rejectedCommit` names it. It holds until a newer version exists — a forced attempt, or a new commit |
+| `chain-drift` | the version on stores a price feed or a collateral asset its market's Comet no longer answers with: governance changed the market on chain after the import, and the source did not move; `chainCheck.drifts` names each. It holds until a check of the version on finds it agrees with the chain — a version imported again with `forceNewAttempt`, which reads the chain anew, switched on, and checked at the next hourly invocation — or the chain changes back. A version switched on is taken to drift as the one before it did until it has been checked, and a network the check could not read keeps the drifts last found there |
+| `last-sync-failed` | the most recent import run ended `failed`, and `sync.lastRun.lastError` says how: `validation failed` is a draft that failed its checks, which `GET /registry/v1/admin/versions/{version_id}` lists for the version `sync.lastRun.registryVersionId` names, and `cancelled by <actor>: <reason>` a run somebody cancelled. A root that fails does not fail the run, and neither do the checks of a run held for review: it completes, its draft left open |
+| `sync-failing` | the import that is running keeps failing: the last root it attempted failed, or an invocation has failed since before attempting one, and the roots left failed have spent two attempts or more between them — two roots once, or one root twice. One failure raises nothing, and neither does an attempt given back because the invocation had imported a market before it lost GitHub, the node provider or its connection to the database. An attempt whose invocation was stopped in the middle of it — a deploy, or a Worker past its time or CPU — has failed too, once that invocation's lease has run out. Each attempt moves the run, so attempts that fail never leave it stalled. It ends once no root is left to attempt, each imported or given up after five attempts, and one that gave roots up then ends `failed`, its draft unable to validate without them, unless it is held for review: then it completes, its draft left open. An invocation that fails before it attempts a root moves nothing: a run every invocation fails on that way is `sync-stalled` as well |
+| `sync-stalled` | a run says it is running, no invocation holds its lease — given back by an invocation that left work behind or failed, or run out — and none of its roots has moved for two hours, by when two hourly invocations should have continued it |
+| `sync-overdue` | the source has not been checked for more than twice the configured interval, or never: a fresh environment raises it beside `no-active-version` until its first import records a check, from the hourly job or `POST /registry/v1/admin/sync` |
+| `snapshot-not-cached` | the active version's bytes are not in the cache, so every cold isolate hydrates it from D1 again |
+| `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next |
+
+```sh
+$ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
+```
+```json
+{
+  "environment": "production",
+  "checkedAt": "2026-09-23T09:12:41.004Z",
+  "configuration": { "invalid": [] },
+  "active": {
+    "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+    "checksum": "1bd74ebe00d845e0fa5e648b22a2c39e60d9a62bf6c58190320fa01cd9a26a4a",
+    "activatedAt": "2026-09-21T18:44:02.881Z",
+    "activatedBy": "alice",
+    "approvedBy": "bob",
+    "ageSeconds": 138518
+  },
+  "cache": { "snapshotCached": true, "pointerAgeSeconds": 412, "readable": true },
+  "sync": {
+    "lastRun": {
+      "id": "0d0b3c4e-1d5c-4f0e-9d0a-2a2f2a9f0b61",
+      "registryVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+      "status": "completed", "outcome": "imported",
+      "startedAt": "2026-09-20T22:00:01.117Z", "completedAt": "2026-09-21T12:00:09.528Z",
+      "ageSeconds": 162751, "failedCount": 0, "expectedCount": 29, "completedCount": 29,
+      "lastError": null, "leaseExpiresAt": null
+    },
+    "upstreamCheckedAt": "2026-09-23T00:00:02.315Z",
+    "upstreamAgeSeconds": 33159,
+    "intervalSeconds": 86400,
+    "rejectedCommit": null
+  },
+  "candidates": { "importing": [], "validated": [], "invalid": 0 },
+  "chainCheck": {
+    "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+    "checkedAt": "2026-09-23T00:00:00.000Z",
+    "ageSeconds": 33161,
+    "drifts": [],
+    "unreadable": []
+  },
+  "notifications": { "webhook": "on" },
+  "alerts": []
+}
+```
+
+A drift, as `chainCheck.drifts` names it:
+
+```json
+{
+  "chainId": 130,
+  "network": "unichain-mainnet",
+  "market": "130/weth",
+  "comet": "0x6c987dde50db1dcdd32cd4175778c2a291978e2a",
+  "asset": { "role": "collateral", "assetIndex": 5, "token": "0xc3eacf0612346366db554c991d7858716db09f58", "symbol": "rsETH" },
+  "field": "priceFeed",
+  "stored": "0x0090a563c4832e4e519f5f054483519b1a83c8c3",
+  "current": "0x3fb418b74ec30bc3e940221f58a04e16afc6378b",
+  "seenAt": "2026-09-23T00:00:00.000Z"
+}
+```
+
+## `GET /registry/v1/admin/sync-runs/{sync_run_id}`
+### description:
+
+One import run and its per-root checkpoints, including why a root failed and
+when the run becomes resumable. `requestedBy` is who started the run — the
+name of the token an administrative sync was sent with, and
+`registry-cron:<environment>` for the hourly job — and `reason` the reason
+its request gave, if any.
+`triggerKind` is `manual` for a run a request started with
+`sourceCommitSha`, `forceNewAttempt` or `holdForReview`, and `scheduled` for
+any other: the hourly job's, and one an administrative sync with none of the
+three started because discovery was due — `requestedBy` tells those two
+apart.
+
+`lastError` is the latest failure the run recorded: an attempt at a root
+that failed, or an invocation that failed outside its attempts at roots on
+something other than a service that did not answer. An attempt at a root
+that succeeds clears it, and a run that completes with every root imported
+has none; one that gave roots up keeps the latest. A run that ended `failed`
+says why: `validation failed`, or `cancelled by <actor>: <reason>`.
+
+## `POST /registry/v1/admin/sync-runs/{sync_run_id}/cancel`
+### description:
+
+Ends a run that no invocation can finish. A run that every invocation fails
+on the same way before it imports a root spends no attempt, so it never ends
+by itself; the hourly job and every sync request take it up and fail on it
+again, and a sync with `forceNewAttempt` is refused while it is running. Its
+`lastError` says why.
+
+Takes `{"reason": "…"}` and nothing else, and spends from the same budget
+as `POST /registry/v1/admin/sync`. Only a run nobody holds is cancelled: a
+run whose lease is live is `409` until the lease has run out — the message
+says when — since the invocation that holds it may be importing into it, and
+so is a run that has already ended. An unknown id is `404`, and a missing
+`reason` is `400`.
+
+Answers with the run as `GET /registry/v1/admin/sync-runs/{sync_run_id}`
+does: `failed`, with `lastError` `cancelled by <actor>: <reason>` and
+`completedAt` set. A root still `processing`, which an invocation that was
+stopped left behind, fails as `the invocation importing this root did not
+finish`; the others keep their status and attempts.
+
+The run's draft stays `importing`, so the status raises `last-sync-failed`
+and `candidate-awaiting-review`, and discovery leaves its commit alone as
+one held for review. Fix what failed the run, then send
+`POST /registry/v1/admin/sync` with `forceNewAttempt`: a new attempt of the
+commit the tracked ref names now. If that is still the run's commit —
+`sourceCommitSha` in the cancel's answer — the attempt closes the draft once
+it succeeds. If the ref has moved on since the run started, the attempt
+imports the newer commit and leaves the run's draft open, as every draft of
+an older commit is left, since reviews do not carry across commits: validate
+that draft — `registryVersionId` in the cancel's answer — to close it (one
+that is missing roots ends `invalid`), or, to keep what was reviewed on it,
+send that `sourceCommitSha` with `forceNewAttempt` instead. Cancelling fixes
+nothing by itself — a decision the active version stores, which a release no
+longer takes, fails the new attempt the same way until a release reads it
+again.
+
+## `GET /registry/v1/admin/versions`
+### description:
+
+Every version, newest first, with the active one named. This is how an
+operator finds the id of the draft they are working on, or of the version to
+roll back to.
+
+Query parameters:
+- `status` — [optional] — `importing`, `validated` or `invalid`
+- `limit` — [optional] — [default 20, max 100]
+- `before` — [optional] — a version id: the page starts after that version
+
+It is a summary per version, never a snapshot: what each was built from and
+what became of it. The markets of one version are read by its id.
+
+`createdBy` is who asked for the import that created the version, as its run
+records them in `requestedBy`: for a version an administrative sync created,
+the name of the token the sync was sent with, whatever its request asked for,
+and `registry-cron:<environment>` for one the hourly job created.
+Why a sync was asked for is kept with its run:
+`GET /registry/v1/admin/sync-runs/{sync_run_id}` answers `requestedBy` and
+`reason`, and the sync's own answer names the run as `syncRunId`.
+
+A listing longer than `limit` is read a page at a time. `next` is the id to
+pass as `before` for the page after this one, and `null` on the last page; a
+`before` that names no version is `404`.
+
+Once a newer attempt of a commit succeeds — validates, or is held for review
+with every root imported — the commit's older attempts still `importing` are
+closed as `invalid`; discovery closes leftovers older than the commit's newest
+successful attempt. The reason is one failed check,
+`superseded-by-newer-attempt`, added to the draft's latest validation attempt,
+whose `details` name the replacing attempt. Drafts of other commits are not
+closed this way: reviews do not carry across commits, so such a draft stays
+open until it is validated.
+
+```sh
+$ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Authorization: Bearer $TOKEN" | jq
+```
+```json
+{
+  "activeVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "next": null,
+  "versions": [
+    {
+      "id": "c0d77dad-b30e-495f-95aa-a9f457b39174",
+      "status": "importing",
+      "attempt": 2,
+      "isActive": false,
+      "sourceRepository": "compound-foundation/comet",
+      "sourceCommitSha": "a34d9b571c833b5d77f052ab8e2dbdbe10df726d",
+      "snapshotChecksum": null,
+      "createdAt": "2026-09-23T08:12:44.019Z",
+      "validatedAt": null,
+      "createdBy": "olga"
+    }
+  ]
+}
+```
+
+## `GET /registry/v1/admin/versions/{version_id}`
+### description:
+
+A version with its validation summary, activation history and approvals.
+
+`activations` lists every move that switched the version on or off, newest
+first in the order the database recorded them, which their `createdAt`
+instants need not follow, and names both versions of each: `targetVersionId` is the one the move
+switched on, and `previousVersionId` the one it switched off — `null` when
+nothing was on before. A record whose `previousVersionId` is this version is
+the move that switched it off. `approvalId` is the approval an activation
+used, and `null` for a rollback and for a move made before approvals
+existed.
+
+`approvals` lists every approval of the version, newest first: who gave it
+(`actor`) and why, the version that was on when it was given
+(`activeVersionId`, `null` for none), which the activation it lets through
+must replace, when it was given and until when it is in force (`createdAt`,
+`expiresAt`), the activation that used it (`activationId`, `null` until one
+does), and whether an activation by another admin could use it now
+(`usable`).
+
+```json
+{
+  "version": { "id": "c0d77dad-…", "status": "validated", … },
+  "validation": { "attempt": 1, "passed": 42, "failed": 0, "checks": [ … ] },
+  "activations": [
+    {
+      "id": "3e96812b-…",
+      "action": "activate",
+      "previousVersionId": "d9698ddd-…",
+      "targetVersionId": "c0d77dad-…",
+      "actor": "alice",
+      "reason": "switch on the new commit",
+      "createdAt": "2026-10-19T08:12:44.019Z",
+      "approvalId": "5b1f0c2e-…"
+    }
+  ],
+  "approvals": [
+    {
+      "id": "5b1f0c2e-…",
+      "versionId": "c0d77dad-…",
+      "snapshotChecksum": "1bd74ebe…",
+      "activeVersionId": "d9698ddd-…",
+      "actor": "bob",
+      "reason": "read the changes: one market added",
+      "createdAt": "2026-10-19T07:58:10.402Z",
+      "expiresAt": "2026-10-20T07:58:10.402Z",
+      "activationId": "3e96812b-…",
+      "usable": false
+    }
+  ],
+  "unreviewed": { "networks": [], "markets": [] }
+}
+```
+
+## `POST /registry/v1/admin/versions/{version_id}/validate`
+### description:
+
+Re-runs validation over a candidate and records the result. A validation
+that ran answers `200` with what it decided: `version.status` is `validated`,
+or `invalid` with the checks that decided it in `summary`. A version that is
+already decided, either way, answers the same again with `changed: false`.
+
+It answers `409` only when it could not run: while the candidate's import is
+still running, or when an overlay was written to the candidate while it was
+being checked — the checks would describe rows it no longer holds, so none of
+them is recorded; validate it again.
+
+```json
+{ "version": { "id": "c0d77dad-…", "status": "invalid", "checksum": null }, "changed": true, "summary": { "attempt": 1, "passed": 41, "failed": 1, "checks": [ … ] } }
+```
+
+It takes no body. Validation decides nothing: it checks the stored candidate
+and records every check it ran, and not who asked for it, exactly as the
+scheduled import does unattended. The decisions people make about a version,
+each with its reason, are the approval and the activation.
+
+## `POST /registry/v1/admin/versions/{version_id}/approve`
+### description:
+
+Approves a validated version, so that an admin of another name may switch it
+on. Requires a `reason`, stored with the approval, and what the approver read
+in the version's changes (`GET …/versions/{version_id}/changes`):
+`expectedActiveVersionId`, the version on they were read against —
+`comparedWith` there, `null` when nothing is on — and
+`expectedSnapshotChecksum`, the snapshot they were of — `snapshotChecksum`
+there. An approval is of that snapshot, whose bytes no longer change once the
+version is validated, so it covers exactly what goes live, against that
+version, and is given only while both hold: one of changes read while the
+version still imported, which name no snapshot, or decided against a version
+somebody has replaced since, is refused, rather than given for a change
+nobody read. It lets an activation through only while that version is on.
+
+```json
+{
+  "reason": "read the changes: one market added",
+  "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "expectedSnapshotChecksum": "1bd74ebe5f0d8a2c7c3e6b9f4a1d2e8c0b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e"
+}
+```
+
+It answers `200` with the approval, as `GET …/versions/{version_id}` lists
+it under `approvals`, `usable` included, which is read as the approval is
+written:
+
+```json
+{
+  "approval": {
+    "id": "5b1f0c2e-…",
+    "versionId": "c0d77dad-…",
+    "snapshotChecksum": "1bd74ebe…",
+    "activeVersionId": "d9698ddd-…",
+    "actor": "bob",
+    "reason": "read the changes: one market added",
+    "createdAt": "2026-10-19T07:58:10.402Z",
+    "expiresAt": "2026-10-20T07:58:10.402Z",
+    "activationId": null,
+    "usable": true
+  }
+}
+```
+
+An approval is in force for `COMET_REGISTRY_APPROVAL_TTL_S` after it is given
+— a day unless the environment sets otherwise, and a week at most — an expiry
+stored with it, so changing the setting changes no approval already given.
+Whether it is still in force is judged by the database's clock as well,
+wherever it is read: by an activation, by the status and by a version's
+detail (`usable`). It lets one activation through. It no longer counts once
+it has expired, once an activation has used it, or once a move recorded
+after it has switched its version on, in the order the database recorded
+them, whatever instants the moves carry: switching a version on again after
+a rollback needs a new approval. It is usable only while the version it was
+given against is on: another version going on suspends it, and a move back
+to that version, a rollback among them, makes it usable again. It cannot be
+withdrawn: one given by mistake, or by a token that turns out to have
+leaked, stays usable by any other admin until it expires, is used, or a move
+switches its version on.
+
+Every request records an approval of its own, and each is announced to the
+environment's webhook, as [Registry v1](#registry-v1) describes, once its
+write has answered. One answered `503` or `500` may have been given all the
+same, and is then not announced; one not answered at all may have been
+given, and announced or not. `GET …/versions/{version_id}` lists it under
+`approvals` if it was given. Look there before asking again, since an
+approval asked again is another one, and one asked again after its version
+has been switched on since is usable where the first would have been
+overtaken. A version that does not exist is `404`; a
+version that is not validated, the version that is on — which is no change
+to approve — an `expectedSnapshotChecksum` that is not the version's and an
+`expectedActiveVersionId` that is no longer what is on are `409` with
+`details.code` `CANDIDATE_STATE_CONFLICT`; a body without a `reason`,
+`expectedActiveVersionId` or `expectedSnapshotChecksum`, with an
+`expectedSnapshotChecksum` that is not 64 lowercase hex characters — `null`,
+which the changes of a version not yet validated carry, among them — or with
+another property, is `400`.
+
+## `POST /registry/v1/admin/versions/{version_id}/activate`
+### description:
+
+Makes a validated version the one the registry serves, once an admin of
+another name has approved it. Requires a `reason`, which is stored with the
+audit event. Activating the version that is already active changes nothing,
+and needs no approval.
+
+The activation uses the newest approval of the version that is in force, was
+given by another name than the activating token's, was given while the
+version now on was on, and has not been used, or overtaken by a move
+recorded after it that switched the version on. Without one it is refused
+with `409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The
+database checks the approval again as it records the activation, its expiry
+by its own clock, so one that expires between the worker's check and the
+write refuses the activation the same way. The first activation of an
+environment needs an approval too, given while nothing was on.
+
+`expectedActiveVersionId` — [optional] — the version the move is decided
+against, or `null` when nothing is on yet. When it is no longer the version
+that is on, the move is refused with `409` naming the one that is, instead of
+silently undoing a move somebody else made in the meantime. A move whose
+target is already on changes nothing, whatever it expected. A move is
+decided against the version on and the moves recorded so far, and is
+written only while no other move has been recorded since: one made by
+somebody else between the activation's reading of what is on and its write
+refuses it the same way, `409` with `details.code`
+`CANDIDATE_STATE_CONFLICT`, and nothing is recorded, even when the moves in
+between bring the same version back; read the status and decide again. When
+they leave the activation's own target on, it changes nothing instead, as
+one sent a moment later would: `changed: false`. A move is recorded with the
+instant it was decided at.
+
+```json
+{ "reason": "switch on the new commit", "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414" }
+```
+
+It answers with the move it made, and the approval it used. One that changed
+nothing answers `changed: false`, with `activationId`, `previousVersionId`
+and `approvalId` null.
+
+```json
+{
+  "action": "activate",
+  "activationId": "3e96812b-…",
+  "previousVersionId": "d9698ddd-…",
+  "targetVersionId": "c0d77dad-…",
+  "changed": true,
+  "approvalId": "5b1f0c2e-…",
+  "registryVersion": { "id": "c0d77dad-…", "checksum": "1bd74ebe…" }
+}
+```
+
+A move that changed something is announced to the environment's webhook
+once it has committed, as [Registry v1](#registry-v1) describes; the answer
+does not wait for it. One that changed nothing is not. A move answered
+`503` or `500` may have been made all the same, and is then not announced;
+one not answered at all may have been made, and announced or not.
+`GET …/versions/{version_id}` lists it under `activations` if it was made.
+Look there before sending a move again: sent again while its target
+is on, it changes nothing and answers `"changed": false`, which is not
+announced, whoever's move switched the target on; but once another move has
+switched the target off, the same request is a move of its own, decided,
+made and announced as any other.
+
+From an environment's first approval on, the database refuses an activation
+without an approval it may use, a rollback the rule below does not allow,
+and a move of the active version no activation records, whoever writes it
+(migrations `0011` and `0012`). Before that first approval only the worker
+holds the rule, and the release before approvals keeps working: it is what
+is live while the migrations are applied. Someone who can write to the
+database directly can still go around the rule, as around every other.
+
+## `POST /registry/v1/admin/versions/{version_id}/rollback`
+### description:
+
+The same move in the other direction, recorded as a rollback, taking the
+same `expectedActiveVersionId`, and announced the same way, as a rollback.
+
+A rollback needs nobody's approval, so that undoing a bad version takes one
+person: break-glass. It goes back one step. It restores only the version the
+one on replaced when an activation last switched it on — in the
+`activations` of the version on (`GET …/versions/{version_id}`), the
+`previousVersionId` of the newest `activate` whose `targetVersionId` is the
+version on — and only when that version is older, in the order
+`GET …/versions` lists them. To go further back, roll back again from the
+version restored: each step is a rollback of its own, and each is announced.
+Anything else is refused with `409` and `details.code`
+`ROLLBACK_TARGET_INVALID`, whose message names the version a rollback may
+restore now, or says that none may: a version two steps back or more, one
+never on, one newer than the version on, any rollback while nothing is on,
+and any from a version an activation switched on in place of a newer one.
+Such a version is switched on with an activation, once another admin has
+approved it. A rollback to the version on changes nothing, as an activation
+of it does. Its answer's `approvalId` is `null`. Moves recorded between its
+reading and its write refuse it as they refuse an activation, even when they
+bring the version on back.
+
+## `PUT /registry/v1/admin/versions/{version_id}/networks/{chain_id}/overlay`
+### description:
+
+Replaces the reviewed overlay of one network: display names, asset display
+overrides, unwrapped collateral assets, and price exceptions. An overlay is a
+complete document; a missing key is a missing decision, not a default.
+
+The body is the document as `overlay`, the `reason` its audit event is
+stored with, and — optionally — `expectedDigest`, described below. Any other
+property is refused with `400`:
+
+```json
+{
+  "reason": "describe Base",
+  "overlay": { "displayName": "Base", "assetDisplayOverrides": [], "unwrappedCollateralAssets": [], "priceExceptions": [] },
+  "expectedDigest": null
+}
+```
+
+The overlay is applied to the rows the import wrote, and a network reviewed
+this way stops being listed as unreviewed. A chain the candidate has not
+imported yet answers `404`: the import writes every network it reaches, so
+the answer is to let it continue.
+
+A feed the overlay introduces — a remap's replacement feed — is read on the
+chain for its decimals, unless the version already knows it on that chain.
+A feed the chain answers for, but not with decimals — the read reverts, or
+there is no contract at that address on that chain, which is what a feed of
+another chain usually is — is refused with `422` and `details.code`
+`OVERLAY_FEED_UNREADABLE`, naming the feed: the document has to change. A
+node provider that did not answer is `503`, worth trying again.
+
+A price exception's `expiresAt` is `null`, or an RFC 3339 timestamp with its
+offset, such as `2027-01-01T00:00:00Z`; it is stored as the UTC instant it
+names. A date without a time or an offset is refused with `400`, and so is an
+expiry already past, which would apply to nothing — unless the network already
+holds that exception exactly as sent: the overlay is replaced whole, so an
+exception that has expired since it was written is sent again with every other
+change to the network, and is kept.
+
+The answer names the overlay the scope now holds by its `digest`.
+`expectedDigest` — [optional] — is the digest of the overlay the document was
+decided against, as the `GET` below answers it, or `null` for a scope nobody
+has reviewed: when the scope holds another one, the document is refused with
+`409` rather than silently undoing a change made since. A write that another
+write to the same candidate lands in the middle of is refused with `409` too;
+read again and resend.
+
+```json
+{ "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414", "changed": true, "overlayEventId": "0d0f3f7e-...", "digest": "5f0c...", "snapshotChecksum": null }
+```
+
+The `409` of a stale `expectedDigest` names the digest the scope holds now —
+`null` for one nobody has reviewed — in `details.current`, under the scope's
+type and key: `network 1` here, `market 1/usdc` on the market route. The key
+after the type is the `scope` the scope's `GET` answers: read the scope again
+there, redo the change on what it answers, and send that with its `digest`.
+
+```json
+{ "error": { "code": "CONFLICT", "message": "the overlay of network 1 is no longer the one this was decided against; read it again", "requestId": "8419...", "details": { "current": { "network 1": "1cd5..." } } } }
+```
+
+## `GET /registry/v1/admin/versions/{version_id}/networks/{chain_id}/overlay`
+### description:
+
+The overlay a network of the version holds, in the form the `PUT` above
+takes. A network overlay is replaced whole, so a change to it starts here
+rather than from what the active version serves, which lacks whatever the
+draft has added since: read it, change what is different in its `overlay`,
+and send that back as the `overlay` of the `PUT` body with a reason and the
+answer's `digest` as `expectedDigest`. A remap names its replacement as
+`replacementPriceFeedAddress`, and an exception that has expired since it was
+written is answered as it is held, which the `PUT` keeps. A network nobody
+has reviewed answers with the provisional overlay its import wrote,
+`reviewed: false` and `digest: null`, and a chain the version has not
+imported answers `404`.
+
+```json
+{
+  "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "scope": "1",
+  "reviewed": true,
+  "digest": "41c0e3c58b9a2d7f6e1b4a0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e",
+  "overlay": {
+    "displayName": "Ethereum",
+    "assetDisplayOverrides": [ { "tokenAddress": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "displayAddress": "0x0000000000000000000000000000000000000000", "symbol": "ETH", "name": "Ether" } ],
+    "unwrappedCollateralAssets": [],
+    "priceExceptions": [
+      { "kind": "zero_price", "priceFeedAddress": "0xe3a409ed15cd53afdefdd191ad945cec528a2496", "provenance": "Deprecated wUSDM / USD feed (cUSDTv3 collateral wUSDM) reverts", "expiresAt": null }
+    ]
+  }
+}
+```
+
+## `PUT /registry/v1/admin/versions/{version_id}/markets/{chain_id}/{deployment_key}/overlay`
+### description:
+
+The same for one market: its display name, status, capabilities, quote unit,
+USD feed, and reward feed. A market the import wrote without a review is
+disabled until this is applied to it, and
+`GET /registry/v1/admin/versions/{version_id}` lists what is still
+unreviewed. It takes the same body, with the market's document as
+`overlay`, answers the market's `digest` and takes `expectedDigest` exactly
+as the network route does, and reads the feeds it introduces — the USD feed
+and the reward feed — the same way. A `rewardPriceFeed` on a market whose
+rewards contract names no reward token is refused with `409`.
+
+A `creationBlock` the document changes is held against the chain, unless it
+is `0`: it must be the block the market's Comet was deployed in — the Comet
+has code at that block and none at the block before it — and not past the
+chain's latest block. A block the chain contradicts is refused with `422` and
+`details.code` `OVERLAY_CREATION_BLOCK_WRONG`, whose message names the block
+and says whether it is before the deployment, after it, or past the latest
+block, and nothing is written; a node provider that did not answer is `503`,
+worth trying again. A document that keeps the block the version holds reads
+nothing of the chain for it, and a market switched off is held to the same
+rule, so switching it on later keeps a block that was checked.
+
+It also states how the frontend lists the market. `displayName` is its label,
+`slug` — lowercase letters, digits, dots and hyphens, or `null` — is what the
+frontend addresses it by where the label is shared with another market of
+the same network, and `isInstitutional` lists it in the institutional section.
+Within a network, no two markets that are not disabled may answer to the same
+`slug`, or to the same label where they have none; validation refuses a
+version where they do, and a slug another market of the network keeps is
+refused with `409`. So is `isDefault: true` while another market of the
+version is the default: the default moves with both markets in one
+`PUT …/overlays`, each decided against the `digest` its `GET` answered
+(`expectedDigests`).
+
+## `GET /registry/v1/admin/versions/{version_id}/markets/{chain_id}/{deployment_key}/overlay`
+### description:
+
+The overlay a market of the version carries, in the form the `PUT` above
+takes: read it, change what is different in its `overlay`, and send that
+back as the `overlay` of the `PUT` body with a reason — and with the
+answer's `digest` as `expectedDigest`, so a change somebody made in between
+is not undone. The answer itself is not a body the `PUT` takes: sent back
+whole, its other properties are refused with `400`. The overlay of a similar
+market is where describing a new one starts. A market nobody has reviewed
+answers with the provisional decisions its import wrote, `reviewed: false`
+and `digest: null`.
+
+```json
+{
+  "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "scope": "8453/usdc",
+  "reviewed": true,
+  "digest": "9b2f1c6d0e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+  "overlay": {
+    "displayName": "USDC",
+    "slug": null,
+    "contractName": "cUSDCv3",
+    "isDefault": false,
+    "isInstitutional": false,
+    "status": "enabled",
+    "creationBlock": 11699480,
+    "collateralValueQuote": "usd",
+    "capabilities": { "rewards": true, "accountRewards": true, "transactionHistory": true },
+    "baseAsset": { "displayName": "USD Coin", "isWrappedNative": false, "usdPriceFeedAddress": null },
+    "rewardPriceFeed": { "address": "0x9dda783de64a9d1a60c49ca761ebe528c35ba428", "quote": "usd" }
+  }
+}
+```
+
+## `PUT /registry/v1/admin/versions/{version_id}/overlays`
+### description:
+
+Many overlays in one request: the way a new environment is reviewed, where
+every network and market the first import wrote needs its decisions at once.
+A first bring-up sends the checked-in seed,
+[`c3-api/registry/seed/production.json`](./registry/seed/README.md), as this
+body ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#3-send-the-seed)).
+
+Network overlays are keyed by chain id and market overlays by
+`chainId/deploymentKey`, the chain id written as a path writes it (`1`, never
+`01`); each is the same complete document the one-scope routes take, decided
+the same way, and `reason` is stored with every audit event the request
+records. Up to 100 overlays, in a body of up to 512 KiB.
+
+The request is applied all at once or not at all. Every document is parsed
+and every network and market it names is found before anything is written,
+and the writes are one D1 transaction: a document the parser refuses answers
+`400` naming it, and scopes the candidate has not imported answer `404`
+naming all of them, with nothing written in either case. A request may move
+the default market or a slug between the markets it names, or swap two slugs,
+in whatever order it names them. Only an importing candidate is
+writable (`409` otherwise), and a request that another write to the
+candidate lands in the middle of is refused with `409`, with nothing
+written: what it decided was decided against what it read.
+
+```json
+{
+  "reason": "first registry version: c3-api/registry/seed/production.json",
+  "networks": { "1": { "displayName": "Ethereum", "assetDisplayOverrides": [], "unwrappedCollateralAssets": [], "priceExceptions": [] } },
+  "markets":  { "1/usdc": { "displayName": "USDC", "contractName": "cUSDCv3", "...": "..." } }
+}
+```
+
+`expectedDigests` — [optional] — is `expectedDigest` for a directory: keyed as
+the documents are, by chain id for a network and by `chainId/deploymentKey`
+for a market, the digest of the overlay each was decided against, as the
+`GET` of its scope answers it, or `null` for a scope nobody has reviewed. A
+request where any scope holds another overlay is refused with `409`, and
+nothing is written. Its `details.current` names each such scope as the
+one-document routes do, with the digest it holds now: the scope's type, then
+the key the request names it by (`"market 1/usdc"`). Read each of them again
+through its `GET`, redo the change, and send the digests read. A document it
+names nothing for is written whatever its scope holds; a key that names no
+document of the request, or a value that is not a digest, is refused with
+`400`. The default or a slug moving between two markets is read from both and
+sent back this way:
+
+```json
+{
+  "reason": "open the WETH market by default",
+  "markets": {
+    "1/usdc": { "displayName": "USDC", "isDefault": false, "...": "..." },
+    "1/weth": { "displayName": "ETH", "isDefault": true, "...": "..." }
+  },
+  "expectedDigests": { "1/usdc": "9b2f...", "1/weth": "e7a4..." }
+}
+```
+
+The answer says what each document changed — the networks first, by chain
+id, then the markets in the order the request named them — and what the
+candidate still has unreviewed. A document identical to
+what is stored changes nothing and records no event, so sending the same
+directory again is safe. A body with `expectedDigests` is not repeatable:
+once a request has written a document, its scope holds that document's digest
+rather than the one the request expected, so the same body sent again is
+refused with `409`, naming each such scope in `details.current`. That is what
+the seed's `null` for every document is for: it reviews a first draft once,
+and is refused by a draft somebody has reviewed.
+
+```json
+{
+  "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "changed": true,
+  "snapshotChecksum": null,
+  "documents": [
+    { "scopeType": "network", "scopeKey": "1",      "changed": true,  "overlayEventId": "0d0f3f7e-...", "digest": "41c0..." },
+    { "scopeType": "market",  "scopeKey": "1/usdc", "changed": true,  "overlayEventId": "5b1c2a90-...", "digest": "9b2f..." },
+    { "scopeType": "market",  "scopeKey": "1/weth", "changed": false, "overlayEventId": null,           "digest": "e7a4..." }
+  ],
+  "unreviewed": { "networks": [], "markets": [] }
+}
+```
+
+## `GET /registry/v1/admin/versions/{version_id}/changes`
+### description:
+
+What a version changes against the version that is on: the networks and
+markets it adds or drops, and every fact and decision of the others that
+differs. It is what to read before switching a newer version on.
+
+It answers for a candidate that is still importing as well, because that is
+when a market the source has added is described: such a market is listed
+under `markets.added` whole, with everything its import read from the source
+and the chain, and `reviewed: false` until someone describes it. With no
+version on, `comparedWith` is `null` and everything is added. A network the
+version adds is listed under `networks.added` whole but for its markets,
+which `markets.added` lists, as `{ "chainId": …, "network": { … } }`: its
+name, presentation and price exceptions are as much what an approval covers
+as its markets are.
+`snapshotChecksum` is the checksum of the snapshot these changes are of,
+which a version has once it is validated and `null` before: what an approval
+of them names (`expectedSnapshotChecksum`).
+
+`markets.removed` lists the keys the version no longer has; `markets.unserved`
+says what users of the version on lose. It names every Comet the version on
+serves that this version serves under no key of the same chain: a deployment
+the source dropped, one it renamed to a key nobody has reviewed yet, one whose
+key it gave to another Comet, and one a review switched off. Each is named by
+the `scope` the version on serves it under, with its `comet` and `now`: the
+`scope` and `status` this version holds it under — always `disabled` — or
+`null` where it holds it nowhere. So a Comet renamed and reviewed under its new
+key is `removed` and `added` but not `unserved`, while a key given to another
+Comet is not `removed`: the old Comet is `unserved`, and the new one is that
+key's `contracts.comet` under `changed`, imported as a market nobody has
+reviewed, with none of the old Comet's decisions.
+
+A change is one field on a flattened path, with both answers. Lists are
+compared by position with their length beside them, so a collateral the
+source adds reads as a longer list and one more entry.
+
+```json
+{
+  "versionId": "0b7c2e7a-1d5e-4f39-8c55-6f7b1c4f2a10",
+  "status": "importing",
+  "snapshotChecksum": null,
+  "comparedWith": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "networks": { "added": [], "removed": [], "changed": [] },
+  "markets": {
+    "added": [
+      { "scope": "8453/usdt", "reviewed": false, "market": { "deploymentKey": "usdt", "status": "disabled", "...": "..." } }
+    ],
+    "removed": [ "1/wbtc" ],
+    "changed": [
+      {
+        "scope": "42161/usdc",
+        "field": "baseAsset.priceFeed.address",
+        "before": "0x50834f3163758fcc1df9973b6e91f0f0f0434ad3",
+        "after": "0x880d36763bb470cd395b7d6c76b50446fa70ace5"
+      }
+    ],
+    "unserved": [
+      { "scope": "1/wbtc", "comet": "0xe85dc543813b8c2cfeaac371517b925a166a9293", "now": null }
+    ]
+  }
+}
+```
