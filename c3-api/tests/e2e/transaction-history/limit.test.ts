@@ -117,12 +117,13 @@ t.test('a limit of 1 or more answers up to that many items, and never more than 
   const env = makeTestEnv({ MEMORY_CACHE_SEED: 'history-limit', APP_DB: registry.db });
 
   for (const [ limit, count, what ] of [
-    [ null,            15, 'without a limit, a page holds 15 items' ],
-    [ '1',              1, 'a limit of 1 holds one' ],
-    [ '15',            15, 'a limit of 15 holds 15' ],
-    [ '30',            15, 'a limit of 30, which the app sends, holds 15' ],
-    [ '05',             5, 'leading zeros are read in decimal' ],
-    [ '9'.repeat(400), 15, 'and a limit of any number of digits holds 15' ],
+    [ null,                  15, 'without a limit, a page holds 15 items' ],
+    [ '1',                    1, 'a limit of 1 holds one' ],
+    [ '15',                  15, 'a limit of 15 holds 15' ],
+    [ '30',                  15, 'a limit of 30, which the app sends, holds 15' ],
+    [ '05',                   5, 'leading zeros are read in decimal' ],
+    [ '0'.repeat(400) + '5',  5, 'a 5 after 400 zeros, 401 digits, holds 5' ],
+    [ '9'.repeat(400),       15, 'and a limit of 400 digits, far above 15, holds 15' ],
   ] as const) {
     const response = await page(env, limit === null ? {} : { limit });
     t.equal(response.status, 200, `${what}: the page is answered`);
