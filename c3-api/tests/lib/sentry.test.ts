@@ -6,7 +6,7 @@ import RequestCountingFetch from '../../lib/request-counting-fetch.js';
 
 const PROXY_HOST = 'node-proxy.example';
 const PROXY_KEY = 'proxy-key-1234567890';
-const TALLY_KEY = 'tally-key-1234567890';
+const BLOCKNATIVE_KEY = 'blocknative-key-1234567890';
 // the comet registry's: its GitHub token, and its webhook, whose URL is its credential
 const GITHUB_TOKEN = 'github-token-1234567890';
 const WEBHOOK_URL = 'https://hooks.slack.test/services/T0SENTRY/B0SENTRY/webhook-secret-1234567890';
@@ -20,7 +20,7 @@ const USER_AGENT = 'user-agent-marker';
 const testEnv = {
   SENTRY_DSN: 'https://public@o1.ingest.sentry.io/1',
   ENVIRONMENT: 'production',
-  TALLY_API_KEY: TALLY_KEY,
+  BLOCK_NATIVE_API_KEY: BLOCKNATIVE_KEY,
   NODE_PROXY_HOST: PROXY_HOST,
   NODE_PROXY_KEY: PROXY_KEY,
   COMET_GITHUB_TOKEN: GITHUB_TOKEN,
@@ -132,7 +132,7 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
     async fetch(_request: Request, _env: typeof testEnv, _ctx: unknown): Promise<Response> {
       await fetch(logged.url, { method: 'POST', body: '{}' });
       await RequestCountingFetch(`https://bound-proxy.example/mainnet/${PROXY_KEY}`, { method: 'POST', body: '{}' });
-      await fetch('https://api.tally.xyz/query', { headers: { 'Api-Key': TALLY_KEY } });
+      await fetch('https://api.blocknative.com/gasprices/blockprices', { headers: { 'Authorization': BLOCKNATIVE_KEY } });
       await fetch(`https://api.github.com/repos/o/r/commits/main?token=${GITHUB_TOKEN}`, { headers: { 'Authorization': `Bearer ${GITHUB_TOKEN}` } });
       await fetch(WEBHOOK_URL, { method: 'POST', body: '{}' });
       console.warn('calling', WEBHOOK_URL);
@@ -171,7 +171,7 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
   t.ok(envelopes.some(body => body.includes(USER_AGENT)), 'allowed request headers still sent');
   for (const body of envelopes) {
     t.notOk(body.includes(PROXY_KEY), 'no proxy key in envelope');
-    t.notOk(body.includes(TALLY_KEY), 'no Tally key in envelope');
+    t.notOk(body.includes(BLOCKNATIVE_KEY), 'no Blocknative key in envelope');
     t.notOk(body.includes(GITHUB_TOKEN), 'no GitHub token in envelope');
     t.notOk(body.includes('webhook-secret'), 'no registry webhook URL in envelope');
     t.notOk(body.includes(BODY_MARKER), 'no logged upstream body in envelope');
@@ -183,9 +183,10 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
   t.ok(toBinding[0]?.['sentry-trace'], 'trace header sent over the service binding');
   t.ok(toBinding[0]?.['baggage'], 'baggage header sent over the service binding');
   const toProxy = outgoing.find(request => request.url.includes(PROXY_HOST));
-  const toTally = outgoing.find(request => request.url.includes('tally'));
+  const toBlocknative = outgoing.find(request => request.url.includes('blocknative'));
   t.ok(toProxy?.headers['sentry-trace'], 'trace header sent to the proxy');
-  t.notOk(toTally?.headers['sentry-trace'], 'no trace header sent to Tally');
-  t.notOk(toTally?.headers['baggage'], 'no baggage header sent to Tally');
+  t.ok(toBlocknative, 'a request sent to Blocknative');
+  t.notOk(toBlocknative?.headers['sentry-trace'], 'no trace header sent to Blocknative');
+  t.notOk(toBlocknative?.headers['baggage'], 'no baggage header sent to Blocknative');
   t.equal(logged.url, `https://${PROXY_HOST}/mainnet/${PROXY_KEY}`, 'logged object unchanged');
 });

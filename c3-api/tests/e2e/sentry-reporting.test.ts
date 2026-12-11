@@ -8,12 +8,12 @@ import C3Api, { Env } from '../../entrypoint.js';
 /*
  * Errors the worker turns into a 500 itself still reach Sentry. The test
  * drives the worker's real default export, and the fetch mock below plays both
- * Tally (which fails) and Sentry's ingest endpoint (which records each
+ * Blocknative (which fails) and Sentry's ingest endpoint (which records each
  * envelope). This file runs in its own process: the SDK caches its client and
  * its fetch patch for the life of the process.
  */
 
-const TALLY_FAILURE = 'tally-unreachable-marker';
+const UPSTREAM_FAILURE = 'blocknative-unreachable-marker';
 const INGEST_HOST = 'o1.ingest.sentry.io';
 
 const envelopes: string[] = [];
@@ -25,15 +25,15 @@ globalThis.fetch = (async (input: string | Request, init?: RequestInit) => {
     envelopes.push(await request.text());
     return new Response('{}');
   }
-  if (request.url.includes('tally')) {
-    throw new TypeError(`${TALLY_FAILURE}: ${request.url}`);
+  if (request.url.includes('blocknative')) {
+    throw new TypeError(`${UPSTREAM_FAILURE}: ${request.url}`);
   }
   return new Response('{}');
 }) as unknown as typeof globalThis.fetch;
 
 const testEnv: Env = makeTestEnv({
   'SENTRY_DSN': `https://public@${INGEST_HOST}/1`,
-  'TALLY_API_KEY': 'tally-key-1234567890',
+  'BLOCK_NATIVE_API_KEY': 'blocknative-key-1234567890',
   'MEMORY_CACHE_SEED': 'sentry-reporting',
 });
 
@@ -52,28 +52,17 @@ async function fetchWorker(path: string): Promise<Response> {
   return response;
 }
 
-function tallyEvents(): string[] {
-  return envelopes.filter(body => body.includes('"type":"event"') && body.includes(TALLY_FAILURE));
+function upstreamEvents(): string[] {
+  return envelopes.filter(body => body.includes('"type":"event"') && body.includes(UPSTREAM_FAILURE));
 }
 
-t.test('a failed Tally accounts query is reported as unhandled', async t => {
-  const before = tallyEvents().length;
-  const response = await fetchWorker(
-    'governance/mainnet/comp/accounts?addresses=0x1111111111111111111111111111111111111111',
-  );
+t.test('a failure the router did not anticipate is reported as unhandled', async t => {
+  const before = upstreamEvents().length;
+  const response = await fetchWorker('legacy/mainnet/gas-price');
   t.equal(response.status, 500);
-  const events = tallyEvents().slice(before);
+  const events = upstreamEvents().slice(before);
   t.equal(events.length, 1, 'one error event sent');
   t.match(events[0], /"handled":false/);
-  t.match(events[0], /"type":"c3-api.tally"/);
-  t.notOk(events[0]?.includes(testEnv.TALLY_API_KEY), 'no Tally key in the event');
-});
-
-t.test('a failed Tally delegates query is reported as unhandled', async t => {
-  const before = tallyEvents().length;
-  const response = await fetchWorker('governance/mainnet/comp/accounts');
-  t.equal(response.status, 500);
-  const events = tallyEvents().slice(before);
-  t.equal(events.length, 1, 'one error event sent');
-  t.match(events[0], /"handled":false/);
+  t.match(events[0], /"type":"c3-api.router"/);
+  t.notOk(events[0]?.includes(testEnv.BLOCK_NATIVE_API_KEY!), 'no Blocknative key in the event');
 });
