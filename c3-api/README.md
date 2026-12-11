@@ -93,12 +93,13 @@ collaterals of which Comets an administrator has marked legacy, with the audit
 of every change, and `0007` renames them deprecated collaterals: tables,
 columns, view, indexes and triggers alike. `0008` stores which collaterals of
 which Comets an administrator has hidden from token discovery, with the audit
-of every change. `0011` adds the approvals an activation needs, and `0012`
-takes approvals and moves in the order the database recorded them, and an
-approval's expiry by the database's clock as well. An environment that
-applied them first applies `0005` to `0008` after them:
-`wrangler d1 migrations apply` applies every file not applied yet, by name.
-`0009` and `0010` are left to work merged later.
+of every change, and `0009` which markets an administrator has marked
+inactive, with the audit of every change. `0011` adds the approvals an
+activation needs, and `0012` takes approvals and moves in the order the
+database recorded them, and an approval's expiry by the database's clock as
+well. An environment that applied them first applies `0005` to `0009` after
+them: `wrangler d1 migrations apply` applies every file not applied yet, by
+name. `0010` is left to work merged later.
 
 Apply migrations to the local Miniflare database under `.wrangler/state`:
 
@@ -116,7 +117,9 @@ npm run d1:migrate:production
 ```
 
 A migration has to work with the release deployed before it, which serves
-until the deploy that follows.
+until the deploy that follows. `0009`, like `0008`, only adds objects of its
+own — tables, their indexes and triggers, and a view — and no trigger on a
+table an earlier one created.
 
 The Comet registry also binds `kv_registry` for its snapshot cache, its last
 check of the chain and the deprecated and the hidden collateral decisions it
@@ -393,7 +396,10 @@ are not cached with it. `/active` and the market reads read them beside the
 pointer, in one more statement for each kind, and mark the version's
 collaterals with them in the answer; the answer's `ETag` names the flags it
 carries, so a decision that changes them is never confirmed with a `304` to a
-client holding a copy made before it.
+client holding a copy made before it. The inactive markets
+([Inactive Markets](#inactive-markets)) are no part of a version either. No
+public read carries them, so no `ETag` names them; under
+`/registry/v1/admin/`, only the inactive market routes answer them.
 
 When D1 cannot be reached at all, a request is answered from the version D1
 last named, for up to `REGISTRY_STALE_FALLBACK_MAX_S` after that. Such a
@@ -407,10 +413,11 @@ answers "no version is active" is an answer, not an outage: it is served as
 `503 REGISTRY_NOT_ACTIVE`, never from the cache; and a D1 that answers with a
 fault, such as a table a migration has not created yet, is a `500`, never
 masked by the cache. The routes that read the token policy, deprecated
-collateral or hidden collateral tables are the one exception, for those
-tables: without migration `0005` the token policy routes, without `0007`
-`/active`, the market reads and the deprecated collateral routes, and without
-`0008` the same reads and the hidden collateral routes, answer
+collateral, hidden collateral or inactive market tables are the one
+exception, for those tables: without migration `0005` the token policy
+routes, without `0007` `/active`, the market reads and the deprecated
+collateral routes, without `0008` the same reads and the hidden collateral
+routes, and without `0009` the inactive market routes, answer
 `503 UPSTREAM_UNAVAILABLE`, naming the migrations to apply.
 
 During an outage `/active` and the market reads mark deprecated and hidden
@@ -798,6 +805,83 @@ committed, apart from the deprecated ones, and `/active`, the market reads and
 `/summary` answer with that record while D1 cannot be reached
 ([What a request reads](#what-a-request-reads)). Nothing is hidden when an
 environment is brought up: there is no list to seed.
+
+# Inactive Markets
+
+An administrator can mark a market inactive: one the app takes no new
+deposits or loans in and lists apart, while those who hold positions in it
+still withdraw and repay. The frontend lists such markets apart by a list of
+chains it keeps itself, every market of six chains. No public read carries
+the decision — only the inactive market routes under `/registry/v1/admin/`
+answer it, as `isInactive` — and nothing else changes: the market's
+collaterals are decided and valued as any market's
+([Token Visibility](#token-visibility)).
+
+It is not the market's lifecycle status. A status is part of a registry
+version, so changing one takes a new version, and it means something else: a
+`deprecated` market no longer counts toward a token's `is_network_deprecated`
+and cannot be the default, and a `disabled` one is not served at all, which
+would cut off those who hold positions in it. A market the app lists apart
+keeps its status, `enabled` as a rule, and is marked inactive.
+
+A decision belongs to the market as the chain knows it — a chain id and the
+Comet's address — and not to a registry version, as a decision about a
+collateral does, so it survives every activation and comes back with a
+version that brings the market back. The chain is part of it because the
+registry holds a Comet once on a chain, not once in a version: production
+holds `0x9c4ec768c28520b50860ea7a15bd7213a9ff58bf` as both Base's USDbC
+market and Arbitrum's USDC market, and those are two markets, decided apart.
+And a decision is about one Comet: a market the source adds later on a chain
+whose markets are inactive, or a new Comet the source gives a deployment key
+there, is not inactive until an administrator marks it so. It is decided
+only for a market the active version holds, of any status, and a market
+nobody has decided about is not inactive, without a row. Every change is
+written in one D1 transaction with its audit event, and migration `0009`
+enforces that in the database as `0008` does for hidden collaterals, in
+tables of its own. It only adds them, so the release before it runs on
+beside them, and a Worker rolled back to that release leaves the decisions
+for the release that reads them.
+
+The routes are those of the decisions about collaterals, for a market in
+place of a collateral, under the same limiter budgets: marking a market and
+applying a list share the `policy` one, and the reads and the review count
+as reads. One market is marked with
+`PATCH …/networks/{chain_id}/markets/{comet}/inactive`, with exactly
+`{ "isInactive": true, "reason": "…" }`, and a list is exported, reviewed
+without writing anything, and applied in one transaction, at most 500 rows at
+a time, with its rows under `inactiveMarkets`, each a market by its chain and
+its Comet, with its deployment key for the person editing it. The runbook
+sends each request behind the routing check:
+
+```sh
+# 1. export every market of the active version, with its inactive decision
+curl --disable .../registry/v1/admin/inactive-markets -H "Authorization: Bearer $TOKEN" > inactive-markets.json
+
+# 2. edit it: "isInactive": true on the markets to mark inactive, and
+#    "reason"; then see what it would change, which writes nothing
+curl --disable -X POST .../registry/v1/admin/inactive-markets/review -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @inactive-markets.json > review.json
+
+# 3. apply the rows the review shows as changes, which the runbook's jq
+#    writes from review.json to reviewed.json
+curl --disable -X POST .../registry/v1/admin/inactive-markets/apply -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @reviewed.json
+```
+
+The runbook has the steps
+([Marking a market inactive](./REGISTRY_RUNBOOK.md#marking-a-market-inactive)).
+
+The frontend's list of chains is not seeded by a migration, for the reason
+the deprecated collaterals are not. It is checked in beside the registry
+seed, as
+[`registry/seed/production.inactive-markets.json`](./registry/seed/README.md#the-inactive-markets):
+the ten markets of the six chains, Unichain, Polygon, Ronin, Mantle, Linea and
+Scroll, with every Comet address, in a list the review and apply routes take
+as it is. A first bring-up reviews it and applies it once its first version
+is on, right after the deprecated collaterals
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#9-mark-the-initial-inactive-markets)),
+and the runbook says where each address comes from
+([The initial list of inactive markets](./REGISTRY_RUNBOOK.md#the-initial-list-of-inactive-markets)).
 
 # Token Visibility
 

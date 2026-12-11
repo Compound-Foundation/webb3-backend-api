@@ -288,7 +288,7 @@ in the same command. To use them:
 >    how long the window will be.
 > 2. Announce the window beforehand — when it opens and how long it lasts —
 >    to the frontend's maintainers and to whoever answers users.
-> 3. Deploy, and run steps 1 to 8 below straight away, one after another,
+> 3. Deploy, and run steps 1 to 9 below straight away, one after another,
 >    with the admin who approves the version in step 5 at hand.
 >
 > Once a version is active, a client that pages transaction history with a
@@ -313,17 +313,17 @@ everything the one before it may:
 | `monitor` | `GET /admin/status` | a monitor that polls the status |
 | `reader` | every `GET` under `/admin`, and the review of a list of decisions | someone who reads drafts, versions and decisions |
 | `operator` | besides, imports, cancelling a run, and overlay writes | someone who reviews drafts |
-| `admin` | besides, validate, approve, activate and rollback, and the decisions about tokens and collaterals, one at a time or by a list | someone who decides what is served |
+| `admin` | besides, validate, approve, activate and rollback, and the decisions about tokens, collaterals and markets, one at a time or by a list | someone who decides what is served |
 
 An import not held for review validates its draft by itself once it
 completes, so an `operator` can import a version that validates; switching
 it on takes two `admin`s of two names, one who approves it and another who
 activates it. So an environment needs two people with the role `admin`, each
 holding a token of their own, and one person never holds two names: the
-names are what the registry tells people apart by. A decision about a token
-or a collateral — marking a token strategic, a collateral deprecated or
-hidden — is one admin's: it takes effect as soon as it is made, needs
-nobody's approval, and is not announced.
+names are what the registry tells people apart by. A decision about a token,
+a collateral or a market — marking a token strategic, a collateral deprecated
+or hidden, or a market inactive — is one admin's: it takes effect as soon as
+it is made, needs nobody's approval, and is not announced.
 
 The worker keeps only the SHA-256 of each token: what is configured cannot
 be used as a token. Tokens go to their holders through the team's password
@@ -587,9 +587,9 @@ version about to go on before it does; nothing holds the switch back until
 it has. Messages go in no promised order, an approval's after that of the
 switch that used it among them, so each says when its move was made, or its
 approval given. Nothing else is posted: not an import, a validation or a
-review, nor a decision about a token or a collateral, nor a move that
-changed nothing, nor a move or an approval that was refused. The channel
-reads:
+review, nor a decision about a token, a collateral or a market, nor a move
+that changed nothing, nor a move or an approval that was refused. The
+channel reads:
 
 > [production] bob approved registry version c0d77dad-… (commit a34d9b5)
 > at 2026-11-04T11:00:00.000Z until 2026-11-05T11:00:00.000Z, against
@@ -742,7 +742,7 @@ archive state, and add `-c wrangler.local-proxy.toml` to both commands.
 `export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`,
 which keeps the token off any proxy set for plain http, and with the
 scripts built, `(cd c3-api && npx tsc -p tsconfig.scripts.json)`, since
-each request runs the routing check first, run steps 1 to 8
+each request runs the routing check first, run steps 1 to 9
 of [the first bring-up](#bringing-an-environment-up-for-the-first-time),
 step 5 with your second token in `TOKEN`, and time them.
 
@@ -754,15 +754,17 @@ but those; to check the file it asks the node 10 `eth_blockNumber`, 58
 block before — and the decimals of up to 19 feeds. Step 4 answers
 `validated`, step 7 serves every market, none in `error`, and step 8's
 review finds no problem: the version holds every collateral of the initial
-list, which the tests cannot check for the wstETH and USDS markets. Then
-compare `GET $API/registry/v1/active` with the markets the frontend lists
-today: every one is there, under the same display name, base asset name,
-slug, and default and institutional flags.
+list, which the tests cannot check for the wstETH and USDS markets. Nor does
+step 9's: the version holds every market of the initial list of inactive
+markets, which the tests can check for Scroll's alone. Then compare
+`GET $API/registry/v1/active` with the markets the frontend lists today:
+every one is there, under the same display name, base asset name, slug, and
+default and institutional flags.
 
 **If not.** What step 3 refuses, its table explains. Where the file is at
 fault, it needs a change ([its README](./registry/seed/README.md#changing-it))
 before any environment is brought up with it, and so does the list of step 8
-for a row its review finds a problem in. A `503` there with
+or of step 9 for a row its review finds a problem in. A `503` there with
 `details.code` `CHAIN_REQUEST_FAILED` and
 "the node provider did not serve the code of 0x…", naming a Comet, is a
 provider that did not serve the Comet's code at a past block — most often one
@@ -1372,6 +1374,70 @@ request ([its README](./registry/seed/README.md#the-deprecated-collaterals)).
 line is a request that did not reach the API, and a `jq` parse error an
 answer that is not JSON, such as an error page: run the review again.
 
+### 9. Mark the initial inactive markets
+
+```sh
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/inactive-markets/review" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data-binary @c3-api/registry/seed/production.inactive-markets.json > review.json \
+  && jq 'if .error then .error else .summary, (.inactiveMarkets[] | select(.problem != null)) end' review.json
+```
+
+Postman, for a worker on your own machine:
+
+```http
+POST {{API}}/registry/v1/admin/inactive-markets/review
+Authorization: Bearer {{TOKEN}}
+Content-Type: application/json
+
+<the file c3-api/registry/seed/production.inactive-markets.json>
+```
+
+Send the file as it is: **Body → binary**, and select it. Set the
+`Content-Type: application/json` header yourself.
+
+**Why.** Until the registry served them, the app listed apart every market of
+six chains — Unichain, Polygon, Ronin, Mantle, Linea and Scroll — by a list of
+its own: ten markets that take no new deposits or loans, while those who hold
+positions in them still withdraw and repay. The file is those ten markets, in
+the form the review and apply routes take
+([The initial list of inactive markets](#the-initial-list-of-inactive-markets)).
+A market can be marked only while a version that holds it is on, so the list
+goes in once step 6 has switched one on, right after step 8. The review
+writes nothing: it holds every row against the version that is on, and says
+what applying the list would change. Applying it is yours alone, as step 8's is:
+a decision about a market takes effect as soon as it is made, needs nobody's
+approval, and is not announced.
+
+**You should see** `"change": 10`, `"unchanged": 0` and `"problems": 0`, and
+nothing after them. Then apply what it changes, right after the review,
+with the command of step 3 of
+[A reviewed list of inactive markets](#a-reviewed-list-of-inactive-markets):
+it reads this `review.json`, and answers `"changed": 10`. In Postman, for a
+worker on your own machine, when the review shows `"change": 10`, every row
+of the file changes, so send the file to `…/inactive-markets/apply` as it
+went to the review; otherwise write the body as that step says.
+
+In an environment where the list was applied before, the review shows
+`"change": 0` and `"unchanged": 10`: there is nothing to apply, and the
+command of step 3 says so and sends nothing. Where only part of it was, the
+review counts that part as `unchanged`, and apply writes the rest.
+
+**If not.** A row printed after the summary has a `problem`: the version
+that is on does not hold that chain, or no market of it has that Comet, or it
+calls the market by another key than the row does. Do not apply the file,
+and do not edit it to get past the problem; the command of step 3 sends
+nothing while the review has one. Tell a developer which row it is: the file
+holds the seed's markets on those chains, so a market the source dropped or
+renamed there changes the file by a pull request
+([its README](./registry/seed/README.md#the-inactive-markets)).
+`503` `REGISTRY_NOT_ACTIVE` means nothing is on yet: step 6 first; a `503`
+naming the D1 migrations means migration `0009` is not applied to the
+environment. Any other `error` in place of the summary is in
+[When something goes wrong](#when-something-goes-wrong). A `curl: (N) …`
+line is a request that did not reach the API, and a `jq` parse error an
+answer that is not JSON, such as an error page: run the review again.
+
 ## When the source changes
 
 Nothing needs doing to pick up a new commit. The scheduled job looks for one
@@ -1492,14 +1558,30 @@ lose, and every field that differs on the others.
   nobody has reviewed, switched off, with none of the old one's decisions.
   While a validated version would drop any, the status raises
   `candidate-drops-markets`.
+- A market under `added`, or a key's new Comet, is inactive once the version
+  is on only if a decision is kept for its Comet on its chain, whatever the
+  chain's other markets are: a decision belongs to one Comet. Look the Comet
+  up in the export (`GET $API/registry/v1/admin/inactive-markets`): for one
+  the version that is on does not hold, a decision kept is under `retained`,
+  and comes back with it. If the app should list the market apart with the
+  others, or no longer, mark it or take the decision back
+  ([Marking a market inactive](#marking-a-market-inactive)) right after
+  switching the version on — or before, where the version that is on already
+  holds it, switched off.
 - The registry follows the source. A deployment the source drops stops being
   served once a version without it is on, and nothing keeps it served —
-  `deprecated` is for a market the version still holds. Nothing holds such a
-  draft back either: switching it on is the decision, so confirm every market
-  under `unserved` with a developer first. One the source renamed is served
-  again once it is described under its new key
-  ([Describing a new market](#describing-a-new-market)), starting from the
-  overlay its old key has in the version that is on:
+  `deprecated` is for a market the version still holds. Nor is a status how a
+  market the app lists apart is kept: one that takes no new deposits or loans
+  while its holders withdraw and repay keeps its status, `enabled` as a rule,
+  and is marked inactive
+  ([Marking a market inactive](#marking-a-market-inactive)), rather than made
+  `deprecated`, which changes how discovery counts the market and whether it
+  can be the default, or `disabled`, which stops serving it to those who hold
+  positions in it. Nothing holds such a draft back either: switching it on is
+  the decision, so confirm every market under `unserved` with a developer
+  first. One the source renamed is served again once it is described under its
+  new key ([Describing a new market](#describing-a-new-market)), starting from
+  the overlay its old key has in the version that is on:
   `…/versions/<comparedWith>/markets/<chainId>/<old key>/overlay`.
 - A changed feed, contract, token or collateral on a market that stays is the
   commit changing that market. If nobody expected it, show it to a developer
@@ -1607,7 +1689,7 @@ never this one's: replace it as step 4 says, or the write is refused.
 | `slug` | The market's key in the website's links | `null`, unless another market of the network that is not switched off has the same label; then a unique lowercase key such as `usdc-institutional` |
 | `isInstitutional` | Listed in the website's institutional section | Usually `false` |
 | `contractName` | The Comet's name, shown in governance action titles | The Comet contract's `symbol()`, for example `cUSDTv3` |
-| `status` | Whether the market is served | `enabled`; `disabled` keeps it off |
+| `status` | Whether the market is served | `enabled`; `disabled` keeps it off. A market the app should list apart as inactive keeps its status, `enabled` as a rule: that is a decision of its own ([Marking a market inactive](#marking-a-market-inactive)) |
 | `isDefault` | The market the website opens first | `false` — exactly one market in the whole registry is the default |
 | `creationBlock` | Where the market's history and indexes start | The block the Comet proxy was deployed in (the explorer's "Contract Creation"). Must be above `0` for a market that is served. The write holds it against the chain — the Comet has code at that block and none at the block before it — and refuses one the chain contradicts with `422` `OVERLAY_CREATION_BLOCK_WRONG`, saying whether it is before the deployment, after it, or past the latest block. Markets whose history is served and that share a rewards contract are read together, from the earliest of their blocks: a version that moves it ends the history cursors clients hold, and each starts over once (`409`) |
 | `collateralValueQuote` | The unit the market's own price feeds answer in | Call `description()` on the base token's price feed from step 2. `X / USD` → `usd`. `Constant price feed` (WETH, wstETH) or `WBTC / BTC` → `base` |
@@ -1678,6 +1760,10 @@ has reviewed, so a description somebody else sent first is not overwritten:
 
 Then steps 4 to 7 of the first bring-up, and step 2 above for what the
 draft changes. The new market is under `added`, now with `"reviewed": true`.
+Its chain alone does not make it inactive: a decision belongs to one Comet,
+and step 2 shows whether one is kept for this one. If the app should list it
+apart, mark it once its version is on
+([Marking a market inactive](#marking-a-market-inactive)).
 
 ## A market that stopped answering
 
@@ -2135,7 +2221,8 @@ version that is on holds, and every change needs a reason, which is kept with
 who made it: the name of the token it was made with, which has the role
 `admin`. A change takes effect as soon as it is made: unlike switching a
 version on, it needs nobody's approval, and it is not announced. The same
-holds for deprecating and hiding a collateral.
+holds for deprecating and hiding a collateral, and for marking a market
+inactive.
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PATCH "$API/registry/v1/admin/networks/1/tokens/0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2/policy" \
@@ -2291,13 +2378,17 @@ review, and the answer's rows show which. It can only be lower: a token
 someone gave the list's decision meanwhile is left as it is. Apply does not
 touch a token `reviewed.json` does not name, whoever decided it after your
 review; only a token of the list that someone changed and changed back since
-is written as the review showed. The list is written in one go: if any row
-cannot be applied (`422`, naming the rows), or a version is switched on or
-one of its tokens decided while it is being written (`409`), nothing is
-written. Applying `reviewed.json` again changes nothing while its decisions
-hold. If the answer was lost, review the file again rather than apply it:
-rows the apply wrote show as unchanged, and for a row still shown as a
-change, its decision's `GET` tells whether someone decided it since.
+is written as the review showed. The list is written in one go: nothing is
+written if any row cannot be applied (`422`, naming the rows), if a version
+without one of its tokens is switched on while it is being written (`409`,
+`TOKEN_LEFT_REGISTRY`), or if a decision apply found already as the list says,
+and so only checks, is no longer so when the list is written (`409`,
+`DECISION_CHANGED`). A version that holds every token of the list does not
+stop it. Applying `reviewed.json` again changes nothing while its decisions
+hold. If the answer was lost, review the
+file again rather than apply it: rows the apply wrote show as unchanged, and
+for a row still shown as a change, its decision's `GET` tells whether someone
+decided it since.
 
 To use the list in another environment, take the edited file, not
 `reviewed.json`, which holds only what changes here, and keep only the rows
@@ -2517,14 +2608,17 @@ your review, and the answer's rows show which. It can only be lower: a
 collateral someone gave the list's decision meanwhile is left as it is. Apply
 does not touch a collateral `reviewed.json` does not name, whoever decided it
 after your review; only a collateral of the list that someone changed and
-changed back since is written as the review showed. The list is written in
-one go, as a list of strategic tokens is: if any row cannot be applied
-(`422`, naming the rows), or a version is switched on or one of its
-collaterals decided while it is being written (`409`), nothing is written.
-Applying `reviewed.json` again changes nothing while its decisions hold. If
-the answer was lost, review the file again rather than apply it: rows the
-apply wrote show as unchanged, and for a row still shown as a change, its
-decision's `GET` tells whether someone decided it since.
+changed back since is written as the review showed. The list is written in one
+go, as a list of strategic tokens is: nothing is written if any row cannot be
+applied (`422`, naming the rows), if a version whose market does not take one
+of its collaterals is switched on while it is being written (`409`,
+`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the list
+says, and so only checks, is no longer so when the list is written (`409`,
+`DECISION_CHANGED`). A version whose markets take every collateral of the list
+does not stop it. Applying `reviewed.json` again changes nothing while its
+decisions hold. If the answer was lost, review the file again rather than
+apply it: rows the apply wrote show as unchanged, and for a row still shown as
+a change, its decision's `GET` tells whether someone decided it since.
 
 ### The initial list of deprecated collaterals
 
@@ -2795,19 +2889,255 @@ showed. Apply compares `reviewed.json` with the decisions in force when it
 runs, as it does for a list of deprecated collaterals: if the number is
 lower, someone decided one of its collaterals after your review, and the
 answer's rows show which. Apply does not touch a collateral `reviewed.json`
-does not name. The list is written in one go: if any row cannot be applied
-(`422`, naming the rows), or a version is switched on or one of its
-collaterals decided while it is being written (`409`), nothing is written.
-Applying `reviewed.json` again changes nothing while its decisions hold. If
-the answer was lost, review the file again rather than apply it: rows the
-apply wrote show as unchanged, and for a row still shown as a change, its
-decision's `GET` tells whether someone decided it since.
+does not name. The list is written in one go: nothing is written if any row
+cannot be applied (`422`, naming the rows), if a version whose market does not
+take one of its collaterals is switched on while it is being written (`409`,
+`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the list
+says, and so only checks, is no longer so when the list is written (`409`,
+`DECISION_CHANGED`). A version whose markets take every collateral of the list
+does not stop it. Applying `reviewed.json` again changes nothing while its
+decisions hold. If the answer was lost, review the file again rather than
+apply it: rows the apply wrote show as unchanged, and for a row still shown as
+a change, its decision's `GET` tells whether someone decided it since.
 
 To use the list in another environment, take the edited file, not
 `reviewed.json`, which holds only what changes here, and keep only the rows
 the list decides: another environment's version may not hold every
 collateral it names. Review it there and apply what it changes, as steps 2
 and 3 do here.
+
+## Marking a market inactive
+
+An inactive market is one the app takes no new deposits or loans in and lists
+apart, under its network, while those who hold positions in it still
+withdraw and repay. The decision is about one market — its chain and its
+Comet — and no public read says it: only the routes below answer it, as
+`"isInactive"`, and the market's collaterals are shown or not by discovery as
+in any market. It is not the market's status: a market marked inactive keeps
+its status — `enabled` as a rule, `deprecated` where a version says so — and
+one the app lists apart is marked inactive rather than made `deprecated` or
+`disabled`
+([See what switching it on would change](#2-see-what-switching-it-on-would-change)).
+
+The API takes one market at a time. It does not hold a chain's markets
+together: the initial list marks every market of six chains because the app
+listed whole chains, and a Comet deployed there later is not inactive until
+you mark it. Nor does it refuse the default market, which the app opens
+first: whether the default may be inactive is for you and the frontend's
+maintainers to decide.
+
+Like a strategic mark, the decision stays when a newer version is switched
+on, and comes back if a version drops the market and a later one brings it
+back. You can only decide about a market the version that is on holds, of
+any status — a disabled one too, whose decision applies once it is served —
+and every change needs a reason, which is kept with who made it: the name of
+the token it was made with, which has the role `admin`. A change takes effect
+as soon as it is made: unlike switching a version on, it needs nobody's
+approval, and it is not announced. The chain is part of the market: one Comet
+can stand at the same address on two chains, as
+`0x9c4ec768c28520b50860ea7a15bd7213a9ff58bf` does as Base's USDbC and
+Arbitrum's USDC, and is two markets, decided apart.
+
+```sh
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X PATCH "$API/registry/v1/admin/networks/534352/markets/0xb2f97c1bd3bf02f5e74d13f02e3e26f93d77ce44/inactive" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"isInactive": true, "reason": "No new deposits or loans on Scroll"}' | jq
+```
+
+Postman, for a worker on your own machine:
+
+```http
+PATCH {{API}}/registry/v1/admin/networks/534352/markets/0xb2f97c1bd3bf02f5e74d13f02e3e26f93d77ce44/inactive
+Authorization: Bearer {{TOKEN}}
+Content-Type: application/json
+
+{"isInactive": true, "reason": "No new deposits or loans on Scroll"}
+```
+
+**You should see** `"changed": true` and the time in `updatedAt`. Sending the
+same request again answers `"changed": false` and changes nothing while the
+decision holds. If the answer was lost, read the decision with `GET` on the
+same path before sending it again: someone may have decided otherwise
+meanwhile, and the request would take that back. To make the market active
+again, send `"isInactive": false` with a reason. The public reads answer as
+before, under the same `ETag`.
+
+One market's decision, with its history, newest change first:
+
+```sh
+(cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/networks/534352/markets/0xb2f97c1bd3bf02f5e74d13f02e3e26f93d77ce44/inactive" \
+  -H "Authorization: Bearer $TOKEN" | jq
+```
+
+A decision stays when a version that drops the market is switched on: the
+export below lists it under `retained`, and its history still answers, with
+`"inActiveVersion": false` — which says whether the version that is on holds
+the market, not whether the market is inactive. It applies again the moment
+a version that holds the market, and serves it, is switched on.
+
+### A reviewed list of inactive markets
+
+A list is applied as a list of hidden collaterals is, in three requests, and
+you never type an address: the first one gives you every market as a file.
+
+**1. Export the markets.** Every market of the version that is on, disabled
+ones included, with its inactive decision, in the form the next two requests
+take:
+
+```sh
+rm -f inactive-markets.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/inactive-markets" -H "Authorization: Bearer $TOKEN" > inactive-markets.json \
+  && jq 'if .error then .error else (.inactiveMarkets | length) end' inactive-markets.json
+```
+
+`jq` counts the markets in the file, or shows the error the request got.
+The command removes the last `inactive-markets.json` first, so a request the
+routing check refused leaves no old file to edit. A `curl: (N) …` line is a
+request that did not reach the API, and a `jq` parse error an answer that is
+not JSON, such as an error page: run it again.
+
+Postman, for a worker on your own machine:
+
+```http
+GET {{API}}/registry/v1/admin/inactive-markets
+Authorization: Bearer {{TOKEN}}
+```
+
+(**Save Response → Save to a file**.) Edit the file: set `"isInactive": true`
+on the markets the list marks inactive (or `false` to make one active again)
+and write why in the `"reason"` at the top. A row may carry its own
+`"reason"`, which wins. Leave every other row as it is, or delete it: a
+market the list does not name is left as it is. A list takes at most 500
+rows: if `jq` counted more, delete the rows that change nothing, or take the
+file through steps 2 and 3 in parts of at most 500 rows each. A row's
+`deploymentKey` is there for you to read, and is checked: a key that is not
+the one the version that is on gives the market is refused. `retained` is not
+read. The rows are under `inactiveMarkets`, and name no token, so a file of
+collateral decisions sent here, or this one sent to their routes, is refused
+with `400` (`unexpected properties`). Step 3 applies only the rows the review
+shows as changes.
+
+**2. See what it would change** — this writes nothing, and keeps the answer
+for step 3:
+
+```sh
+rm -f review.json && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/inactive-markets/review" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @inactive-markets.json > review.json \
+  && jq 'if .error then .error else .summary, (.inactiveMarkets[] | select(.action == "change" or .problem != null)) end' review.json
+```
+
+Postman, for a worker on your own machine:
+
+```http
+POST {{API}}/registry/v1/admin/inactive-markets/review
+Authorization: Bearer {{TOKEN}}
+Content-Type: application/json
+
+(Body → raw → JSON, and paste the file)
+```
+
+**You should see** `"problems": 0`, and under `change` exactly the markets
+the list decides, each with what it is now (`current`), what the list wants
+(`requested`) and the reason it will be recorded with. A row with a
+`problem` names a chain the version that is on does not hold, a Comet no
+market of that chain has there, a key that is not that market's, or a change
+without a reason; fix the file and review it again. The command removes the
+last `review.json` before it sends anything, so a request the routing check
+refused leaves step 3 nothing to apply.
+
+**3. Apply what it changes** — right after the review:
+
+```sh
+jq -cn '(try input catch error("no review to apply: review the file again"))
+  | if .error then error("the review failed: \(.error.message)")
+    elif .summary.problems > 0 then error("the review found problems: fix the file and review it again")
+    elif .summary.change == 0 then error("the review shows no change: there is nothing to apply")
+    else [.inactiveMarkets[] | select(.action == "change")] as $changes
+      | ($changes | group_by(.reason) | max_by((length - 1) * (.[0].reason | tojson | utf8bytelength) + 10 * length) | .[0].reason) as $shared
+      | {reason: $shared, inactiveMarkets: [$changes[] | {chainId, cometAddress, deploymentKey, isInactive: .requested} + (if .reason == $shared then {} else {reason} end)]}
+      | (tojson | utf8bytelength) as $bytes
+      | if $bytes > 1048576 then error("the changes make a body of \($bytes) bytes, past the 1048576 the route takes: take the file through steps 2 and 3 in smaller parts") else . end
+    end' review.json > reviewed.json \
+  && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/inactive-markets/apply" -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' --data @reviewed.json \
+  | jq 'if .error then .error else .summary end'
+```
+
+`jq` writes to `reviewed.json` only the rows the review shows under `change`,
+each with the `deploymentKey` the version gives the market and the `reason`
+the review showed, which is the one the change is recorded with. The reason
+that saves the most bytes by being written once, at the top, is written
+there, and a row carries its own only where it differs. A row of this list
+names no token, so the filter writes neither `tokenAddress` nor `symbol`,
+which the filters of the collateral lists write: this list refuses either,
+even as `null`. If the review answered an error, found problems, shows no
+change or got no answer, or the body would be larger than the 1 MiB the route
+takes, `jq` says so, and nothing is sent; take a file whose body is too large
+through steps 2 and 3 in smaller parts.
+
+Postman, for a worker on your own machine: the same request as step 2, to
+`…/inactive-markets/apply`, with `reviewed.json` as the body. Without `jq`,
+write the body from the rows the review shows under `change`:
+`{"reason": "<the list's reason>", "inactiveMarkets": [ … ]}`, each row with
+its `chainId`, `cometAddress`, `deploymentKey`, `requested` as `isInactive`,
+and its `reason` where it is not the list's.
+
+**You should see** `"changed"` equal to the number of changes the review
+showed. Apply compares `reviewed.json` with the decisions in force when it
+runs, as it does for a list of hidden collaterals: if the number is lower,
+someone decided one of its markets after your review, and the answer's rows
+show which. Apply does not touch a market `reviewed.json` does not name. The
+list is written in one go: nothing is written if any row cannot be applied
+(`422`, naming the rows), if a version without one of its markets is switched
+on while it is being written (`409`, `MARKET_LEFT_REGISTRY`), or if a decision
+apply found already as the list says, and so only checks, is no longer so when
+the list is written (`409`, `DECISION_CHANGED`). A version that holds every
+market of the list does not stop it. Applying `reviewed.json` again changes
+nothing while its decisions hold. If the answer was lost, review the file
+again rather than apply it: rows the apply wrote show as unchanged, and for a
+row still shown as a change, its decision's `GET` tells whether someone
+decided it since.
+
+To use the list in another environment, take the edited file, not
+`reviewed.json`, which holds only what changes here, and keep only the rows
+the list decides: another environment's version may not hold every market it
+names. Review it there and apply what it changes, as steps 2 and 3 do here.
+
+### The initial list of inactive markets
+
+Until the registry served them, the app listed apart every market of six
+chains by a list of its own: Unichain, Polygon, Ronin, Mantle, Linea and
+Scroll. The list is checked in beside the seed, as
+[`c3-api/registry/seed/production.inactive-markets.json`](./registry/seed/README.md#the-inactive-markets),
+in the form `GET /registry/v1/admin/inactive-markets` exports and the review
+and apply routes take: every market the seed holds on the six chains, each
+with the address of its Comet and its key, and one reason for every row.
+Step 9 of [the first bring-up](#9-mark-the-initial-inactive-markets) sends it
+once the environment's first version is on.
+
+Where the addresses come from: each Comet is the one the seed names for that
+market (`registry/seed/production.comets.json`), and the seed holds no other
+market on the six chains (`registry/seed/production.json`), none of them the
+default market, which is Ethereum's USDC:
+
+| Chain | Market | Comet |
+|---|---|---|
+| Unichain (130) | `usdc` | `0x2c7118c4c88b9841fcf839074c26ae8f035f2921` |
+| Unichain (130) | `weth` | `0x6c987dde50db1dcdd32cd4175778c2a291978e2a` |
+| Polygon (137) | `usdc` | `0xf25212e676d1f7f89cd72ffee66158f541246445` |
+| Polygon (137) | `usdt` | `0xaeb318360f27748acb200ce616e389a6c9409a07` |
+| Ronin (2020) | `weth` | `0x4006ed4097ee51c09a04c3b0951d28ccf19e6dfe` |
+| Ronin (2020) | `wron` | `0xc0afdbd1ceb621ef576ba969ce9d4cef78dbc0c0` |
+| Mantle (5000) | `usde` | `0x606174f62cd968d8e684c645080fa694c1d7786e` |
+| Linea (59144) | `usdc` | `0x8d38a3d6b3c3b7d96d6536da7eef94a9d7dbc991` |
+| Linea (59144) | `weth` | `0x60f2058379716a64a7a5d29219397e79bc552194` |
+| Scroll (534352) | `usdc` | `0xb2f97c1bd3bf02f5e74d13f02e3e26f93d77ce44` |
+
+The registry's test fixture holds Scroll's market alone of them, so step 9's
+review checks every row again, against the version that is on where it is
+sent, before anything is written. The list marks whole chains, as the app
+listed them, but each decision is about one market: a Comet deployed later on
+one of these chains, whatever its key, is not inactive until you mark it
+([See what switching it on would change](#2-see-what-switching-it-on-would-change)).
 
 ## Keeping an eye on it
 
@@ -2912,9 +3242,9 @@ whose reasons are in the draft it names.
 | `403`, "the token … has the role …, and this route needs …" | Your token's role does not reach the route; `details.requiredRole` names the role that does | Ask for a token with that role, or ask its holder to make the change |
 | `403`, "the administrative API is misconfigured in this environment: …", or "… is not configured …" | The environment has no token in its list, or a list the worker cannot read, so every token is refused | Step 5 of [The admin tokens](#the-admin-tokens) says what each message means and what to do |
 | `403`, `details.code` `HTTPS_REQUIRED`, "the administrative API takes requests over https only", or a `301` to the `https://` address | The request was sent to an `http://` address. The worker refused it without reading its token — or, on a custom domain whose zone redirects `http` itself, Cloudflare redirected it before the worker ran — but the token crossed the network in clear text to get there | Send it to the `https://` address ([Before you start](#before-you-start)), and drop the token as one that may have leaked ([The admin tokens](#the-admin-tokens)): its holder is given a new one. A redirect is the zone's, and may stay ([Before you start](#before-you-start)) |
-| `413` | The request body is larger than the route takes | Send less: a directory of overlays, or a list of token policies, of deprecated or of hidden collaterals, in several requests |
+| `413` | The request body is larger than the route takes | Send less: a directory of overlays, or a list of token policies, of deprecated or of hidden collaterals, or of inactive markets, in several requests |
 | `429`, "too many administrative requests from this address" | More than 60 administrative requests in a minute from your address — over IPv6, from your /64 — whatever they were: every request under `/registry/v1/admin/` that comes over `https`, or over `http` to a worker on your own machine, is counted by address before its token is checked, a wrong token or a path no route takes included, and the right token is refused too once the address has spent its budget. The count is approximate ([API.md](./API.md#registry-v1)): a fast burst can get about twice the budget through before the first `429`, and until the counts settle a `401` can still follow a `429` | Wait the seconds its `Retry-After` names — a minute at most — from the first `429`, whatever is answered after it. A script in a loop, or a monitor sharing your address, is what spends it |
-| `429`, "too many … requests with this token" | More than 30 administrative requests in a minute with your token, counted per family of routes. Reads count too, and every read shares one budget, while each kind of command has its own; anyone using your token spends it with you. Reviewing a list of token policies, of deprecated or of hidden collaterals writes nothing and counts as a read ("too many read requests"); marking a token or a collateral, hiding a collateral, and applying a list of any of them, share one budget ("too many policy requests"). The count is approximate, as the address's is | Wait the seconds its `Retry-After` names. A monitor polls with a `monitor` token of its own, which spends nothing of yours |
+| `429`, "too many … requests with this token" | More than 30 administrative requests in a minute with your token, counted per family of routes. Reads count too, and every read shares one budget, while each kind of command has its own; anyone using your token spends it with you. Reviewing a list of token policies, of deprecated or of hidden collaterals, or of inactive markets writes nothing and counts as a read ("too many read requests"); marking a token, a collateral or a market, hiding a collateral, and applying a list of any of them, share one budget ("too many policy requests"). The count is approximate, as the address's is | Wait the seconds its `Retry-After` names. A monitor polls with a `monitor` token of its own, which spends nothing of yours |
 | `404` marking a token | The version that is on does not hold that chain or that token | Check the chain id and the address against `GET /registry/v1/admin/networks/<chain>/tokens`; a token only a newer draft holds can be marked once that draft is switched on |
 | `409` marking a token, `details.code` `TOKEN_LEFT_REGISTRY` ("left the active registry") | A version without that token was switched on while the change was being written; nothing was written | Check which version is on, and mark the token again if it is still there |
 | `404` "no registry route matches …/token-policies" | The Worker at that address was deployed before token policies | Deploy the release with token policies first |
@@ -2924,9 +3254,12 @@ whose reasons are in the draft it names.
 | `404` hiding a collateral | The version that is on does not hold that chain, no market of it has that Comet, or that market does not take that token as collateral — the message says which. An address the app shows in place of the token the version holds is such a token: the zero address of ETH, POL or RON, or stETH beside wstETH | Take the addresses from the export (`GET /registry/v1/admin/hidden-collaterals`), the market reads (`GET /registry/v1/networks/<chain>/markets`) or the token policies (`GET /registry/v1/admin/networks/<chain>/tokens`) — WETH, WPOL, WRON or wstETH; a collateral only a newer draft holds can be hidden once that draft is switched on ([Hiding a collateral](#hiding-a-collateral)) |
 | `409` hiding a collateral, `details.code` `COLLATERAL_LEFT_REGISTRY` ("left the collateral of") | A version whose market does not take that token was switched on while the change was being written; nothing was written | Check which version is on, and hide the collateral again if its market still takes it |
 | `404` "no registry route matches …/hidden-collaterals", or "…/hidden" hiding a collateral | The Worker at that address was deployed before hidden collaterals | Deploy the release with hidden collaterals first |
+| `404` marking a market inactive | The version that is on does not hold that chain, or no market of it has that Comet there — the message says which. A Comet the version holds on another chain alone is no market of this one | Take the chain and the address from the export (`GET /registry/v1/admin/inactive-markets`); a market only a newer draft holds can be marked once that draft is switched on |
+| `409` marking a market inactive, `details.code` `MARKET_LEFT_REGISTRY` ("left the active registry on chain") | A version without that market was switched on while the change was being written; nothing was written | Check which version is on, and mark the market again if it still holds it |
+| `404` "no registry route matches …/inactive-markets", or "…/inactive" marking a market | The Worker at that address was deployed before inactive markets | Deploy the release with inactive markets first |
 | `422` applying a list | Some rows cannot be applied; `details.problems` names each with why; nothing was written | Fix those rows — review shows them in context — and apply again |
-| `409` applying a list, `details.code` `TOKEN_LEFT_REGISTRY`, `COLLATERAL_LEFT_REGISTRY` or `DECISION_CHANGED` ("while it was being applied") | A version without one of the list's tokens, or collaterals, was switched on — or, for `DECISION_CHANGED`, someone else decided one of its rows — while the list was being written; nothing was written | Review the file again, then apply it |
-| `503` "the database is missing tables this release needs", from a token policy, deprecated or hidden collateral route, `/active` or the market reads | The worker was deployed before its D1 migrations: the token policy tables, `0005`, the deprecated collateral tables, `0007`, or the hidden collateral tables, `0008`, are missing | Apply the migrations to this environment (`npm run d1:migrate:<env>`, or `npx wrangler d1 migrations apply APP_DB --remote -c <config>`) |
+| `409` applying a list, `details.code` `TOKEN_LEFT_REGISTRY`, `COLLATERAL_LEFT_REGISTRY`, `MARKET_LEFT_REGISTRY` or `DECISION_CHANGED` ("while it was being applied") | A version without one of the list's tokens, collaterals or markets was switched on while the list was being written — or, for `DECISION_CHANGED`, someone else changed a decision apply found already as the list says, and so only checks, and it was no longer so when the list was written; nothing was written | Review the file again, then apply it |
+| `503` "the database is missing tables this release needs", from a token policy, deprecated or hidden collateral or inactive market route, `/active` or the market reads | The worker was deployed before its D1 migrations: the token policy tables, `0005`, the deprecated collateral tables, `0007`, the hidden collateral tables, `0008`, or the inactive market tables, `0009`, are missing. Only the inactive market routes need `0009`: every other route answers without it | Apply the migrations to this environment (`npm run d1:migrate:<env>`, or `npx wrangler d1 migrations apply APP_DB --remote -c <config>`) |
 | A collateral of `/summary` is `"collateral_value_status": "unavailable"`, and shown as `data_unavailable` | Its value in its market could not be read: its price reverted, and the collateral is `error`; the Comet holds another asset at its index, which its `message` names; on a market quoted in its base asset, the base USD price reverted, and the market is `error`; or the replacement of a remap stopped answering, and `collateral_value_exception` names the remap while the collateral is `success` | A feed that reverts — the worker logs `price feed reverted: <feed> read by <Comet>` — see [A market that stopped answering](#a-market-that-stopped-answering); for a remap, that line names its replacement, and an exception written for the feed in place of the remap ends it. Another asset at the index: the chain no longer describes the market as the version does — import again and switch the new version on. The base USD feed: change it in the market's overlay |
 | A market of `/summary` answers the values of its collaterals, but no `collateral_value_block` | The node did not give the header of the block the market was read at: a provider that does not have the block yet answers null, or the read failed. The worker logs `block header not read: block <n> on <network>` once a minute per network | Nothing, if it passes: the next minute reads another block. If it persists, the node provider proxy's providers lag behind the chain — check them |
 | A collateral of `/summary` is `below_threshold` while the chain's markets together hold more than USD 250,000 of its token | Discovery decides each market by what that market holds of the collateral, whatever the other markets hold | Nothing, if that is what discovery should show; to show the token in every market that takes it, whatever each holds, mark it strategic ([Marking a token strategic](#marking-a-token-strategic)) |
