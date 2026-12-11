@@ -1346,7 +1346,7 @@ overlay write below is any of `PUT …/overlay` and `PUT …/overlays`:
 | `TOKEN_LEFT_REGISTRY` | `PATCH …/policy`, `POST …/token-policies/apply` | a version without the token, or without a token of the list, was activated while it was being written |
 | `COLLATERAL_LEFT_REGISTRY` | `PATCH …/deprecated`, `POST …/deprecated-collaterals/apply`, `PATCH …/hidden`, `POST …/hidden-collaterals/apply` | a version whose market does not take the collateral, or a collateral of the list, was activated while it was being written |
 | `MARKET_LEFT_REGISTRY` | `PATCH …/inactive`, `POST …/inactive-markets/apply` | a version without the market, or without a market of the list, was activated while it was being written |
-| `DECISION_CHANGED` | `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply`, `POST …/hidden-collaterals/apply`, `POST …/inactive-markets/apply` | someone else changed a decision of the list while it was being applied |
+| `DECISION_CHANGED` | `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply`, `POST …/hidden-collaterals/apply`, `POST …/inactive-markets/apply` | a decision apply found already as the list says, and so only checked, was no longer so when the list was written |
 
 Public reads carry `X-Registry-Version` and `X-Registry-Checksum`, which a
 browser can read. Every one of them is cacheable by its version, carries
@@ -2975,10 +2975,10 @@ done. A list is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its tokens activated while the list is being
-  written answers `409` with `TOKEN_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  tokens is activated while it is being written (`TOKEN_LEFT_REGISTRY`), or if
+  a decision apply found already as the list says, and so only checks, is no
+  longer so when the list is written (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -3233,10 +3233,11 @@ is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its collaterals activated while the list is being
-  written answers `409` with `COLLATERAL_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  collaterals is activated while it is being written
+  (`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the
+  list says, and so only checks, is no longer so when the list is written
+  (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -3521,10 +3522,11 @@ list is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its collaterals activated while the list is being
-  written answers `409` with `COLLATERAL_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  collaterals is activated while it is being written
+  (`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the
+  list says, and so only checks, is no longer so when the list is written
+  (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -3805,10 +3807,10 @@ applied completely or not at all:
 - a list with any `problem` answers `422`, `<n> row(s) of the list cannot be
   applied; nothing was written`, naming each such row in `details.problems`
   as `{ row, chainId, cometAddress, problem }`, and writes nothing;
-- a version without one of its markets activated while the list is being
-  written answers `409` with `MARKET_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`;
-  either writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  markets is activated while it is being written (`MARKET_LEFT_REGISTRY`), or
+  if a decision apply found already as the list says, and so only checks, is
+  no longer so when the list is written (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
