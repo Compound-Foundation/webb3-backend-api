@@ -1532,7 +1532,7 @@ never this one's: replace it as step 4 says, or the write is refused.
 | `baseAsset.displayName` | The base asset's name on the website: `USD Coin`, `Ether`, `Tether` | The same |
 | `slug` | The market's key in the website's links | `null`, unless another market of the network that is not switched off has the same label; then a unique lowercase key such as `usdc-institutional` |
 | `isInstitutional` | Listed in the website's institutional section | Usually `false` |
-| `contractName` | The Comet's name, shown in governance action titles | The Comet contract's `symbol()`, for example `cUSDTv3` |
+| `contractName` | The Comet's name, which the registry's own routes answer | The Comet contract's `symbol()`, for example `cUSDTv3` |
 | `status` | Whether the market is served | `enabled`; `disabled` keeps it off |
 | `isDefault` | The market the website opens first | `false` — exactly one market in the whole registry is the default |
 | `creationBlock` | Where the market's history and indexes start | The block the Comet proxy was deployed in (the explorer's "Contract Creation"). Must be above `0` for a market that is served. The write holds it against the chain — the Comet has code at that block and none at the block before it — and refuses one the chain contradicts with `422` `OVERLAY_CREATION_BLOCK_WRONG`, saying whether it is before the deployment, after it, or past the latest block. Markets whose history is served and that share a rewards contract are read together, from the earliest of their blocks: a version that moves it ends the history cursors clients hold, and each starts over once (`409`) |

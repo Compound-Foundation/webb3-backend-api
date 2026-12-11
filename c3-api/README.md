@@ -753,10 +753,10 @@ registry: add the network to the allowlist in
 version, have it approved, and activate it. Nothing about a new market
 requires a Worker release.
 
-What a new network still needs here is everything the registry does not
-describe: its COMP token and any V2 or tooling contracts the API names.
-
-See `lib/well-known/contracts/polygon-mainnet.ts` for an example.
+What a new network still needs here is what a route outside the registry
+reads from these files: transaction history reads the network's earlier
+`Bulker` contracts, which still count as bulkers, and its
+`CompoundMigrator`. A network with neither needs nothing here.
 
 # Request Routing
 

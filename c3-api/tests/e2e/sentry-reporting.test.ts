@@ -26,7 +26,8 @@ globalThis.fetch = (async (input: string | Request, init?: RequestInit) => {
     return new Response('{}');
   }
   if (request.url.includes('blocknative')) {
-    throw new TypeError(`${UPSTREAM_FAILURE}: ${request.url}`);
+    // names the key it was sent, so only the redaction keeps it out of the event
+    throw new TypeError(`${UPSTREAM_FAILURE}: ${request.url} with ${request.headers.get('Authorization')}`);
   }
   return new Response('{}');
 }) as unknown as typeof globalThis.fetch;

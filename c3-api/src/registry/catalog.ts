@@ -170,7 +170,7 @@ function priceFeed(
  *   it opens first — and whether it is served, which decides whether a
  *   computation runs, not what it computes;
  * - its capabilities, which decide which routes serve it, not what they read;
- * - the contract name, which nothing the API answers reads;
+ * - the contract name, which no computation reads;
  * - the base asset's display name;
  * - why an exception was added, and until when it applies. An exception that
  *   expires stops being one of the network's (applicableExceptions), which

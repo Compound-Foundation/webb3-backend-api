@@ -139,7 +139,8 @@ t.test('a wrapped worker sends no secrets and no trace headers to vendors', asyn
       console.warn('calling', logged);
       // As json-rpc.ts does for a non-JSON upstream response.
       console.warn('Invalid JSON-RPC response: not JSON', { text: `<html>${BODY_MARKER}</html>` });
-      throw new Error(`upstream failed: ${logged.url}`, { cause: `<html>${BODY_MARKER}</html>` });
+      // an error that names the Blocknative key, as one quoting its request headers would
+      throw new Error(`upstream failed: ${logged.url} after Blocknative with ${BLOCKNATIVE_KEY}`, { cause: `<html>${BODY_MARKER}</html>` });
     },
   };
   const worker = Sentry.withSentry(

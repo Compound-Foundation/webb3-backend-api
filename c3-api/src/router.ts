@@ -50,7 +50,7 @@ interface Context extends Evaluator.Context {
 
 /*
  * Specifier keyword for every market of a network, in place of one market's
- * address; a path gives it as `all`.
+ * address; a path gives it as `all` or `all-contracts`.
  *
  * e.g.
  *  market/mainnet/all/summary

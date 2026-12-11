@@ -61,6 +61,8 @@ t.test('a path of four segments no route matches is a 400 in plain text', async 
     [ '/market/mainnet/all/nothing', 'Error: Not a valid market API endpoint' ],
     [ '/market/sepolia/all/nothing', 'Error: Not a valid market API endpoint' ],
     [ '/market/all-networks/all-contracts/nothing?testnets=include', 'Error: Not a valid market API endpoint' ],
+    [ '/market/mainnet/comp/summary', 'Error: Bad contract address: comp' ],
+    [ '/nothing/mainnet/not-an-address/summary', 'Error: Not a valid resource API' ],
     [ `/account/${ADDRESS}/rewards/more`, `Error: Bad network ${ADDRESS}` ],
   ] as const) {
     const response = await get(path);
@@ -107,16 +109,22 @@ t.test('a former governance route is a 400 that reaches nothing upstream', async
 t.test('an upstream API that fails is a 500 that says nothing of what it answered', async t => {
   const logs = captureLogs(t);
   const fetchBefore = globalThis.fetch;
-  globalThis.fetch = (async () => {
-    throw new TypeError('what Blocknative said about it');
-  }) as unknown as typeof globalThis.fetch;
   t.teardown(() => { globalThis.fetch = fetchBefore; });
 
-  const response = await get('/legacy/mainnet/gas-price');
-  t.equal(response.status, 500, 'the gas price fails');
-  const body = await response.json() as Envelope;
-  t.equal(body.error.code, 'INTERNAL', 'in the envelope');
-  t.notMatch(JSON.stringify(body), /Blocknative/, 'without what the upstream answered');
-  t.ok(logs.some(line => line.includes(body.error.requestId)), 'which the log has under the request id');
-  t.ok(logs.some(line => line.includes('what Blocknative said about it')), 'with what the upstream answered');
+  // what each failure leaves in the log: the whole error, or the start of a page JSON.parse refused
+  for (const [ how, upstream, logged ] of [
+    [ 'cannot be reached', async () => { throw new TypeError('what Blocknative said about it'); }, 'what Blocknative said about it' ],
+    [ 'answers a page of its own', async () => new Response('<html>what Blocknative said about it</html>', { status: 502 }), '<html>' ],
+  ] as const) {
+    logs.length = 0;
+    globalThis.fetch = upstream as unknown as typeof globalThis.fetch;
+
+    const response = await get('/legacy/mainnet/gas-price');
+    t.equal(response.status, 500, `the gas price fails when Blocknative ${how}`);
+    const body = await response.json() as Envelope;
+    t.equal(body.error.code, 'INTERNAL', 'in the envelope');
+    t.notMatch(JSON.stringify(body), /Blocknative|<html>/, 'without what the upstream answered');
+    t.ok(logs.some(line => line.includes(body.error.requestId)), 'which the log has under the request id');
+    t.ok(logs.some(line => line.includes(logged)), 'with what the upstream answered');
+  }
 });
