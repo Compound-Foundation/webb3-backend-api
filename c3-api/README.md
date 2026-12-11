@@ -215,6 +215,107 @@ subrequests for the 29 markets of the source over 30 days. A `[limits]`
 section changes them for one Worker, for example to a million subrequests
 and 60 seconds of CPU an invocation.
 
+A page of an account's transaction history reads at most 200 ranges of logs
+across its markets, whether KV holds them or not.
+`TRANSACTION_HISTORY_RANGES_PER_PAGE` lowers that for one Worker, but a page
+reads one range of each group of markets it reads whatever it is set to:
+markets that share a rewards contract are read together. A range costs at
+most one KV read, two calls to the proxy and one KV write, and no more than
+256 KiB of each answer is read, about 390 logs. No page caches a range that
+ends within about 15 minutes of the head its pagination started from, the
+latest block its first page read (`CONFIRMATIONS` in
+`lib/symbolic/index/transaction-history-index.ts`: 75 blocks on Ethereum,
+more than the 64 slots of two epochs, and 4,500 on Base), since a reorg can still
+change it and KV would keep it as it was for good: every page that reads
+such a range asks the proxy for it, even one the page before it loaded
+ahead, and asks for it with `X-Single-Provider: true`, so that the proxy
+answers it from the network's top-ranked provider, even while another stands
+in as its fallback, or fails the page with `503`: the fallback, and the
+provider the proxy asks a call one provider failed of, on Ethereum
+QuickNode, can be on another chain near the head than the one the head
+check below asks. A first page asks for the head itself so too, and every
+page for the account's DeFi Saver proxies, which a first page reads at the
+head. Nor does a
+page cache an item in a block that near the head enriched, whose time a
+reorg can change with its block: every page that answers it enriches it
+anew, and asks for its block, and for the account's balances at it, so too.
+Items are kept enriched under version 8 of
+`enrichTransactionHistoryItem`, and none kept under an older one is read,
+since those were kept however near the head their blocks were. A range the proxy answers
+with `response too large`, because it holds more of the account's logs than
+a provider answers at once or spans more blocks than the provider reads at
+once, or whose answer is longer than 256 KiB, is read again as ten ranges a
+tenth its size, and each of those that is refused too, or whose answer is
+longer than 256 KiB, as ten again, down to ranges of one block (two on
+Polygon); one of those refused too, or still longer than 256 KiB, fails the
+page with `503` every time. Each is a range of its own: cached, unless it
+ends near the head as above, counted against the budget, and kept in the cursor, so a page can stop among
+them and the next goes on there. A cursor also names the block of the item it
+stopped at: when the proxy refuses the range it stopped in on the next page,
+as QuickNode, standing in for Alchemy, refuses a range Alchemy answered
+whole, that page goes on in the finer range that holds the item. A cursor
+whose item a reorg near the head has dropped from its range, or moved into a
+block of another hash, which the cursor tells by the hash it keeps of its
+item's block, is ended with `409 REGISTRY_VERSION_CHANGED`, once, and so is
+any cursor once a reorg has replaced the head its pagination started from, even
+past the range the cursor stopped in, which it tells by the hash it keeps of
+that head: every page, once it has read, asks the proxy for the head's
+block, past every cache and of the top-ranked provider, as it asks for what
+it reads near the head, once for each network the pagination reads, even one whose
+streams it has read to their first blocks, so that it answers nothing read
+across a reorg that stands then, whether the reorg came before the page or
+while it read. A first page read across one
+answers `409` too, and the client asks for it again. A page whose proxy has
+no block at the head fails with `503`, the first one too: the proxy can be
+behind the node that answered the head, or a reorg can have left the chain
+shorter than the head, and the client asks again. A reorg that breaks
+one of a page's reads, as an item's block that no longer holds its
+transaction, or one near the head whose hash is not the one the item's log
+names, fails the page before it asks for the heads, with `500` or
+`503`, and asked again it answers `409`, or, without a cursor, the chain as
+it is now. Where the cursor keeps no hash of the head, the head is not asked
+for, and where it keeps none of its item's block, that block's hash is not
+compared. A stream that
+takes a finer range of 80
+logs or more lines up its later ranges at that level, until it takes one
+with fewer; a range already started or lined up, and a page's first range,
+keep their own level, so the coarser range just past a refused one can still
+be asked for and refused. Nothing is lined up past a coarser range a stream
+goes back up to until it is taken, so its refusal drops no range loaded
+ahead; the refusal of any other range drops those loaded ahead past it,
+whose blocks the stream reads again once it reaches them, as the same ranges
+or, past dense finer ones, at the finer level, so a range can be asked for
+more than once on a page. A range holds at most about 1.6 MB while it
+loads, and a page loads at most ten ranges ahead across its streams, besides
+the one each of them reads next, so a very active account's pages take less
+than 128 MB of a Node heap, the memory a Worker's isolate has
+(tests/e2e/transaction-history/dense-history.test.ts). A range that has
+loaded holds only its items, and no longer counts among the ten. A stream
+that holds an item to answer loads no range until it needs one. A refusal is
+not kept: a range loaded ahead that a page does not reach is asked for again
+by a later page that loads ahead past it. A page starts no range once it has
+built items from 50,000 logs, about four seconds of CPU, and those it is
+still loading add at most about 800 logs each: one whose ranges hold logs
+that make no item it keeps stops there, empty and not `done`. An item the
+page enriches costs at most a KV read and a KV write, a call for its block,
+and two calls for each supply, withdrawal or absorbed debt in it. A page
+enriches at most 51 items, with up to ten more in flight for each rewards
+contract it reads, so it makes at most about 650 KV operations, and its
+calls keep it far inside 10,000 subrequests. Cloudflare's KV limits page
+allows an invocation, on either plan, "up to 1,000 operations to external
+services (for example, 500 Workers KV reads and 500 R2 reads)", fewer than
+the 10,000 subrequests its Workers limits page gives the Paid plan; the
+budget keeps a page under the lower figure. A first page, whatever its
+`limit`, reads every market whose history is quiet down to its creation
+block, which costs a KV read for each range KV holds: about 130 to 145 ranges
+for an account without history, with the markets served in November 2026.
+With `markets[]`, a page reads only the markets read together with one it
+names. Lowered below what a first page needs to reach an item, or, for an
+account without history, to read its markets down to their creation blocks,
+the budget leaves the page empty and not `done`, and since the ranges KV
+holds count as well, first pages stay so for as long as the budget is that
+low.
+
 # The Comet Market Registry
 
 Markets, their tokens, and their price feeds come from the registry in
@@ -245,13 +346,16 @@ What that means for the endpoints:
 - an address the active version does not describe is not a market, and is
   refused with `400`, on any network;
 - transaction history cursors carry the version they were issued against,
-  the markets it reads, and the block their ranges of logs are counted
-  from. A cursor stays valid across versions that read the same markets
-  from the same blocks; one from a version that read others, or counted
-  from another block, is refused with `409 REGISTRY_VERSION_CHANGED`,
-  whatever mainnet market its `markets[]` names, and the client restarts
-  pagination. So is a cursor issued before the registry, which carries no
-  version, whatever it reads;
+  the markets it reads, the block their ranges of logs are counted from,
+  and the size of those ranges. A cursor stays valid across versions that
+  read the same markets from the same blocks in ranges of the same size;
+  one from a version that read others, or counted from another block, is
+  refused with `409 REGISTRY_VERSION_CHANGED`, whatever mainnet market its
+  `markets[]` names, and the client restarts pagination. So is a cursor
+  issued before the registry, which carries no version, whatever it reads,
+  and one that names another size of its ranges or none, names no account,
+  or stops at an item without naming the item's block, whatever version
+  answers it;
 - routes that resolve no market — V2 and gas price — never read `APP_DB`,
   and governance reads it only to name the markets of proposal actions,
   which the static constants do not. The proposal list, and the vote
@@ -691,8 +795,13 @@ NOTE that the node endpoint for the network _must_ support all of the
 `eth_*` JSON-RPCs corresponding with the computations defined in
 `lib/computations/evm`. For example, `lib/computations/evm/eth-call.ts`
 requires `eth_call` support; `lib/computations/evm/eth-get-logs.ts`
-requires `eth_getLogs` support, with arbitrarily-sized block ranges; and
-so on.
+requires `eth_getLogs` support, with block ranges of any size; a range
+whose logs do not fit a single answer, or that spans more blocks than the
+provider reads at once, which the node provider proxy answers with
+`response too large` when it knows the provider's refusal
+(`isRefusalForSize` in `node-provider-proxy/src/handler.ts`), is read again
+in finer ranges by the transaction history, and fails the other routes that
+read logs; and so on.
 
 1. Adding a network description
 

@@ -7,6 +7,7 @@ import { defaultAbiCoder } from '@ethersproject/abi';
 import C3Api, { Env } from '../../../entrypoint.js';
 
 import * as Eth from '../../../lib/eth-constants.js';
+import * as jsonRpc from '../../../lib/json-rpc.js';
 import * as cometModel from '../../../lib/model/comet.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 
@@ -23,9 +24,10 @@ import '../../../shim/node-self.js';
  *
  * Mainnet's markets share one rewards contract, so they are read as one
  * stream, in ranges of a million blocks counted from the earliest creation
- * block among them: USDC's, 15,331,586, in the fixture. With the latest block
- * at 16,500,000, the newest range is [16,331,586, 16,500,000], and the one
- * below it [15,331,586, 16,331,586].
+ * block among them: USDC's, 15,331,586, in the fixture. A range starts one
+ * block above the range below it, and the oldest at that first block. With
+ * the latest block at 16,500,000, the newest range is [16,331,587,
+ * 16,500,000], and the one below it [15,331,586, 16,331,586].
  */
 const ACCOUNT = '0x420f253087044b8BCf028dd89F8fe83Ba6275E84';
 const USDC    = '0xc3d688b66703497daa19211eedff47f25384cdc3';
@@ -64,6 +66,13 @@ const LOGS = HISTORY.map(block => ({
 type Condition = null | string | string[];
 type Call = { id: number, method: string, params: any[] };
 
+/*
+ * The most blocks the node reads in one call, while a test sets it: it
+ * refuses a call that spans more as the node provider proxy reports a range
+ * refused for its size, as QuickNode refuses one of more than 10,000.
+ */
+let span: number | undefined;
+
 function answer({ method, params }: Call): object {
   switch (method) {
     case 'eth_getBlockByNumber': {
@@ -79,6 +88,9 @@ function answer({ method, params }: Call): object {
     }
     case 'eth_getLogs': {
       const [ { address, fromBlock, toBlock, topics } ] = params as [ { address: string[], fromBlock: string, toBlock: string, topics: Condition[] } ];
+      if (span !== undefined && parseInt(toBlock, 16) - parseInt(fromBlock, 16) + 1 > span) {
+        return { error: jsonRpc.RESPONSE_TOO_LARGE };
+      }
       const matches = (condition: Condition, topic: string | undefined) => (
         condition === null || [ condition ].flat().some(value => value.toLowerCase() === topic)
       );
@@ -173,11 +185,13 @@ t.test('a version that moves no stream\'s first block keeps its cursors going', 
  * A cursor holds its place in a stream as the block that ends the range it
  * was reading, and the last transaction it answered there; the range below a
  * block is counted from the stream's first block. A version that corrects
- * that block by one reads the cursor's block as the end of a range two blocks
- * long, [16,331,585, 16,331,586], which does not hold the transaction the
+ * that block by one reads the cursor's block as the end of a range one block
+ * long, [16,331,586, 16,331,586], which does not hold the transaction the
  * cursor answered last. Resumed there, the cursor would answer that
  * transaction again, and everything it answered before it in the range below.
  * It is ended instead, as a cursor of a version that reads other streams is.
+ * Sent for another account, it is refused before its version is judged:
+ * whatever the version, its positions say nothing of that account's history.
  */
 t.test('a version that moves a stream\'s first block ends its cursors', async t => {
   const fixture  = loadRegistrySnapshotFixture();
@@ -189,6 +203,11 @@ t.test('a version that moves a stream\'s first block ends its cursors', async t 
 
   const { versionId } = await seedCandidate(registry.db, moving(fixture, 'usdc', -1), { versionId: randomUUID(), attempt: 2 });
   await activateSeeded(registry.db, versionId);
+
+  const another   = '0x1111111111111111111111111111111111111111';
+  const elsewhere = await C3Api.fetch(new Request(`https://api.test.local/account/${another}/transaction_history?limit=1&cursor=${cursor}`), env);
+  t.same([ elsewhere.status, await elsewhere.text() ], [ 400, 'Cursor is for another account' ],
+    'sent for another account, it is refused before its version is judged');
 
   const third    = await page(env, cursor);
   const answered = third.status === 200 ? (await read(third.clone())).transactions : [];
@@ -234,4 +253,188 @@ t.test('a cursor whose streams name no first block is ended', async t => {
   await activateSeeded(registry.db, versionId);
   t.equal((await page(env, before)).status, 409, 'and so does a version that counts its ranges from where they were');
   t.equal((await page(env, cursor)).status, 200, 'which goes on with the cursor that names its block');
+});
+
+/*
+ * A cursor names the block of the transaction it stopped at, so that when the
+ * node refuses the range it stopped in for its size, as QuickNode refuses one
+ * of more than 10,000 blocks, the next page goes on in the finer range that
+ * holds that transaction. One whose block is outside the range it stopped in,
+ * which no page hands out, is ended then: the client starts over, once, and
+ * goes on past its first page. One that stops at its transaction without
+ * naming its block, as a page handed out for a cursor kept before cursors
+ * named it, is ended on its next page, whatever the node answers.
+ */
+t.test('a cursor goes on in the finer range that holds its transaction when the node refuses its range for its size', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  // KV keeps the ranges the pages read, and not their logs, as in production
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db, FLAGS_ETH_COMPUTATION_INDEX_BIAS: 'default' });
+
+  const cursor = await twoPages(t, env);
+  const kept   = await env.kv_mainnet.get(cursor, 'json') as { cursors: Record<string, { itemBlock: number | null }> };
+  t.same(Object.values(kept.cursors).map(stream => stream.itemBlock), [ 16_000_000 ], 'a cursor names the block of the transaction it stopped at');
+
+  // the same position without the block, as a page handed out for a cursor kept before cursors named it
+  const blockless = createHash('sha256').update('a cursor that stops at its transaction without naming its block').digest('hex');
+  await env.kv_mainnet.put(blockless, JSON.stringify({
+    ...kept,
+    cursors: Object.fromEntries(Object.entries(kept.cursors).map(([ id, stream ]) => [ id, { ...stream, itemBlock: null } ])),
+  }));
+  const unnamed = await page(env, blockless);
+  t.equal(unnamed.status, 409, 'a cursor that stops at its transaction without naming its block is ended, though the node answers its range whole');
+  const unnamedBody = await unnamed.json() as { error?: { code: string, message: string, details?: unknown } };
+  t.equal(unnamedBody.error?.code, 'REGISTRY_VERSION_CHANGED', 'with the code that tells the client to restart pagination');
+  t.match(unnamedBody.error?.message, /^the markets of the registry changed/, 'by the check of the cursor, before its positions are read');
+
+  // from here the node reads at most 10,000 blocks a call, and KV holds none of the ranges the pages read
+  span = 10_000;
+  t.teardown(() => { span = undefined; });
+  const { keys } = await env.kv_mainnet.list({ prefix: 'rawTransactionHistoryItems' });
+  await Promise.all(keys.map(({ name }) => env.kv_mainnet.delete(name)));
+
+  // a cursor that names a block outside the range it stopped in, which no page hands out
+  const outside = createHash('sha256').update('a cursor that names a block outside the range it stopped in').digest('hex');
+  await env.kv_mainnet.put(outside, JSON.stringify({
+    ...kept,
+    cursors: Object.fromEntries(Object.entries(kept.cursors).map(([ id, stream ]) => [ id, { ...stream, itemBlock: 16_400_000 } ])),
+  }));
+  const ended = await page(env, outside);
+  t.equal(ended.status, 409, 'a cursor whose block is outside the range it stopped in is ended');
+  const body = await ended.json() as { error?: { code: string, message: string, details?: unknown } };
+  t.equal(body.error?.code, 'REGISTRY_VERSION_CHANGED', 'with the code that tells the client to restart pagination');
+  t.match(body.error?.message, /^the ranges of this history changed/, 'by the refusal of its range, past the check of the cursor');
+  t.same(body.error?.details, { cursorRegistryVersionId: registry.versionId, registryVersionId: registry.versionId }, 'naming its version twice');
+
+  const named = await page(env, cursor);
+  t.equal(named.status, 200, 'while the cursor that names the block goes on');
+  t.same((await read(named)).transactions, [ transactionIn(15_500_000) ], 'and answers the transaction after the last one it answered');
+
+  const first = await page(env);
+  t.equal(first.status, 200, 'the client that starts over is answered');
+  const newest = await read(first);
+  t.same(newest.transactions, [ transactionIn(16_400_000) ], 'with the newest transaction');
+  const second = await page(env, newest.cursor);
+  t.equal(second.status, 200, 'and goes on past its first page');
+  t.same((await read(second)).transactions, [ transactionIn(16_000_000) ], 'to the one below it');
+});
+
+/*
+ * A cursor holds its place as the block that ends a range, and a range's end
+ * is one only in ranges of the size the cursor was read in. A cursor kept
+ * before its streams named that size, read in ranges of 50,000 blocks, or one
+ * that names another size, is ended as one of a version that reads other
+ * streams is: by its own version too, since the size is the code's, not the
+ * version's. The client starts over once.
+ */
+t.test('a cursor whose streams name no size of their ranges, or another size, is ended', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db });
+
+  const cursor = await twoPages(t, env);
+  const kept   = await env.kv_mainnet.get(cursor, 'json') as { streamEvents: Array<{ stride?: number }> };
+  t.same(kept.streamEvents.map(stream => stream.stride), [ 1_000_000 ], 'a cursor names the size of its stream\'s ranges');
+
+  for (const [ streamEvents, what ] of [
+    [ kept.streamEvents.map(({ stride: _stride, ...stream }) => stream), 'a cursor kept before streams named the size of their ranges' ],
+    [ kept.streamEvents.map(stream => ({ ...stream, stride: 50_000 })),  'a cursor of ranges of another size' ],
+  ] as const) {
+    const id = createHash('sha256').update(what).digest('hex');
+    await env.kv_mainnet.put(id, JSON.stringify({ ...kept, streamEvents }));
+
+    const own = await page(env, id);
+    t.equal(own.status, 409, `${what} is ended by its own version`);
+    const body = await own.json() as { error?: { code: string, details?: unknown } };
+    t.equal(body.error?.code, 'REGISTRY_VERSION_CHANGED', 'with the code that tells the client to restart pagination');
+    t.same(body.error?.details, { cursorRegistryVersionId: registry.versionId, registryVersionId: registry.versionId },
+      'naming its version twice');
+  }
+  t.equal((await page(env, cursor)).status, 200, 'while the cursor that names the size goes on');
+});
+
+/*
+ * The first page answers the one transaction of the newest range, and its
+ * cursor moves to the range below, which it has not taken: it names no
+ * transaction there, and so no block of one.
+ */
+t.test('a cursor moved to a range it has not taken names no transaction and no block', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db, FLAGS_ETH_COMPUTATION_INDEX_BIAS: 'default' });
+
+  const first = await page(env);
+  t.equal(first.status, 200);
+  const newest = await read(first);
+  t.same(newest.transactions, [ transactionIn(16_400_000) ], 'the first page answers the newest transaction');
+  const kept = await env.kv_mainnet.get(newest.cursor, 'json') as { cursors: Record<string, { blockNumber: number, transactionHash: string, itemBlock?: number | null }> };
+  t.same(Object.values(kept.cursors).map(stream => [ stream.blockNumber, stream.transactionHash, stream.itemBlock ]), [ [ 16_331_586, '0x0', null ] ],
+    'its cursor, moved to the range below, names no transaction there, and no block');
+});
+
+/*
+ * A cursor names the account it is for, in lowercase, whatever case the
+ * request names it in. One kept before cursors named it could be for any
+ * account: it is ended as one kept before its streams named the size of
+ * their ranges is, by its own version too, whichever account it is sent for
+ * and whichever fields its positions name, and the client starts over once.
+ */
+t.test('a cursor that names no account is ended, whichever account it is sent for', async t => {
+  const fixture  = loadRegistrySnapshotFixture();
+  const registry = await activeRegistryDatabase({ snapshot: fixture });
+  t.teardown(() => registry.dispose());
+  const env = makeTestEnv({ MEMORY_CACHE_SEED: 'cursor-across-versions', APP_DB: registry.db });
+
+  const cursor = await twoPages(t, env);
+  const kept   = await env.kv_mainnet.get(cursor, 'json') as { account?: string, cursors: Record<string, object> };
+  t.equal(kept.account, ACCOUNT.toLowerCase(), 'a cursor names its account, in lowercase');
+
+  /*
+   * the same position, as a cursor was kept before cursors named their
+   * account: with every field of its positions, or, kept before cursors
+   * named one of them, without it and the fields named after it; `level`
+   * and `stay` were named together
+   */
+  const { account: _account, ...unnamed } = kept;
+  const fields  = [ 'ended', 'level', 'stay', 'itemBlock', 'head', 'itemBlockHash', 'headHash' ];
+  const another = '0x1111111111111111111111111111111111111111';
+  for (const named of [ 7, 6, 5, 4, 3, 1, 0 ]) {
+    const left   = fields.slice(named);
+    const what   = left.length === 0 ? 'a cursor that names no account' : `a cursor that names no account, nor ${left.join(', ')}`;
+    const before = createHash('sha256').update(what).digest('hex');
+    await env.kv_mainnet.put(before, JSON.stringify({
+      ...unnamed,
+      cursors: Object.fromEntries(Object.entries(kept.cursors).map(([ id, stream ]) => [ id, Object.fromEntries(Object.entries(stream).filter(([ field ]) => !left.includes(field))) ])),
+    }));
+
+    const own = await page(env, before);
+    t.equal(own.status, 409, `${what} is ended by its own version`);
+    const body = await own.json() as { error?: { code: string, message: string, details?: unknown } };
+    t.equal(body.error?.code, 'REGISTRY_VERSION_CHANGED', 'with the code that tells the client to restart pagination');
+    t.match(body.error?.message, /^the markets of the registry changed/, 'by the check of the cursor, before its positions are read');
+    t.same(body.error?.details, { cursorRegistryVersionId: registry.versionId, registryVersionId: registry.versionId }, 'naming its version twice');
+
+    const elsewhere = await C3Api.fetch(new Request(`https://api.test.local/account/${another}/transaction_history?limit=1&cursor=${before}`), env);
+    t.equal(elsewhere.status, 409, 'and so it is sent for another account, which it would read from the positions of this one');
+    t.match((await elsewhere.json() as { error?: { message: string } }).error?.message, /^the markets of the registry changed/, 'by the same check');
+  }
+
+  /*
+   * the cursor of the first page, which answered the last transaction of its
+   * range, holds the range below at no transaction: without its account, it
+   * is ended too, rather than read for another account from where this
+   * one's history was read to
+   */
+  const first = await env.kv_mainnet.get((await read(await page(env))).cursor, 'json') as { account?: string, cursors: Record<string, { transactionHash: string }> };
+  t.same(Object.values(first.cursors).map(stream => stream.transactionHash), [ '0x0' ], 'the first page\'s cursor stops at no transaction');
+  const { account: _firstAccount, ...unnamedFirst } = first;
+  const empty = createHash('sha256').update('a cursor that names no account, and stops at no transaction').digest('hex');
+  await env.kv_mainnet.put(empty, JSON.stringify(unnamedFirst));
+  const emptyElsewhere = await C3Api.fetch(new Request(`https://api.test.local/account/${another}/transaction_history?limit=1&cursor=${empty}`), env);
+  t.equal(emptyElsewhere.status, 409, 'one that stops at no transaction is ended too, sent for another account, rather than go on from the positions of this one');
+  t.match((await emptyElsewhere.json() as { error?: { message: string } }).error?.message, /^the markets of the registry changed/, 'by the check of the cursor');
+  t.equal((await page(env, cursor)).status, 200, 'while the cursor that names the account goes on');
 });

@@ -10,7 +10,7 @@ import * as Eth from '../../../lib/eth-constants.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 import type * as KnownNetwork from '../../../lib/well-known/networks/network.js';
 
-import { streamEventsOf } from '../../../src/transaction-history-handler/transaction-history-items-handler.js';
+import { streamEventsOf } from '../../../src/transaction-history-handler/streams.js';
 
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import * as mock from '../../util/mock/mock.js';
@@ -361,6 +361,8 @@ t.test('a transaction history cursor from another version is refused', async t =
   const seed   = {
     [cursor]: {
       registryVersionId: '00000000-0000-4000-8000-00000000dead',
+      // the account the page is asked for, as a cursor names it: in lowercase
+      account: '0x420f253087044b8bcf028dd89f8fe83ba6275e84',
       profilesByAddress: {},
       filter:  { markets: [], actions: [], initiatedBy: [], contractAddresses: [], networks: [] },
       streamEvents: [],
@@ -397,6 +399,8 @@ t.test('a cursor from another version that reads the same streams carries on', a
   const seed   = {
     [cursor]: {
       registryVersionId: '00000000-0000-4000-8000-0000000000aa',
+      // the account the page is asked for, as a cursor names it: in lowercase
+      account: '0x420f253087044b8bcf028dd89f8fe83ba6275e84',
       profilesByAddress: {},
       // a filter this request does not repeat, which is the first thing checked after the version
       filter:  { markets: [ `1_${USDC}` ], actions: [], initiatedBy: [], contractAddresses: [], networks: [] },
@@ -454,6 +458,8 @@ t.test('a cursor issued before the registry is ended, as one of another version 
   };
   const payload = (overrides: Record<string, unknown>) => ({
     registryVersionId: '00000000-0000-4000-8000-0000000000bb',
+    // the account the pages are asked for, as a cursor names it: in lowercase
+    account: '0x420f253087044b8bcf028dd89f8fe83ba6275e84',
     profilesByAddress: {},
     // a filter this request does not repeat, which is the first thing checked after the version
     filter:  { markets: [ `1_${USDC}` ], actions: [], initiatedBy: [], contractAddresses: [], networks: [] },
@@ -528,6 +534,8 @@ t.test('a cursor is ended before its filter is resolved against the version now 
     'the version that issued them read WETH');
   const payload = (market: string) => ({
     registryVersionId: '00000000-0000-4000-8000-0000000000cc',
+    // the account the pages are asked for, as a cursor names it: in lowercase
+    account: '0x420f253087044b8bcf028dd89f8fe83ba6275e84',
     profilesByAddress: {},
     filter:  { markets: [ `1_${market}` ], actions: [], initiatedBy: [], contractAddresses: [], networks: [] },
     streamEvents: issued,
@@ -656,10 +664,11 @@ function noHistory(call: Call): object {
 }
 
 /*
- * A cursor's id is the digest of what it holds, and names no account: the
- * same page asked twice, or the first pages of two accounts without history
- * at one block, keep one cursor. KV takes one write a second to a key, and
- * the write it refuses with 429 is of the cursor it took a moment before.
+ * A cursor's id is the digest of what it holds, the account among it: the
+ * same page asked thrice, the account named in mixed case and in lowercase,
+ * keeps one cursor, and another account's first page at that block one of
+ * its own. KV takes one write a second to a key, and the write it refuses
+ * with 429 is of the cursor it took a moment before.
  */
 t.test('a page whose cursor KV has just kept is answered, though KV refuses to write it again', async t => {
   const registry = await activeRegistryDatabase();
@@ -681,13 +690,14 @@ t.test('a page whose cursor KV has just kept is answered, though KV refuses to w
   const account = '0x420f253087044b8BCf028dd89F8fe83Ba6275E84';
   const another = '0x2000000000000000000000000000000000000002';
   const cursors: string[] = [];
-  for (const asking of [ account, account, another ]) {
+  for (const asking of [ account, account, account.toLowerCase(), another ]) {
     const { response } = await answering(noHistory, () => get(env, `/account/${asking}/transaction_history`));
     t.equal(response.status, 200, `a first page of ${asking} is answered`);
     cursors.push((await response.json() as { cursor: string }).cursor);
   }
-  const [ cursor ] = cursors;
-  t.same(cursors, [ cursor, cursor, cursor ], 'with the one cursor every page of them is at');
+  const [ cursor, , , elsewhere ] = cursors;
+  t.same(cursors.slice(0, 3), [ cursor, cursor, cursor ], 'with the one cursor every page of the account is at, in either case');
+  t.not(elsewhere, cursor, 'and another account\'s first page with one of its own');
   t.ok(await kv.get(cursor!), 'which KV keeps');
   t.same(warnings, [ 1, 2 ].map(() => `history cursor written twice in a second: KV PUT failed: 429 Too Many Requests: ${cursor}`),
     'and the log says each time KV refused to write it again');

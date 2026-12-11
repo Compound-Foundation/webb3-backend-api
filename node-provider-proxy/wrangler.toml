@@ -40,6 +40,7 @@ quicknodeEthMainnetSubdomain = 'QUICK_NODE_XXX'
 maskUpstreamErrors                    = false # show errors for debugging
 retryWithActiveFallback               = false # do not retry for clients
 retryIndividualFailedRpcs             = false # do not retry single rpcs
+reportResponseTooLarge                = true  # as production-v3-api, for c3-api
 defaultFallbackExpirationTtlSeconds   = 60    # 60s = 1m fallback TTL
 defaultRetryAfterUpstreamErrorSeconds = 5     #  5s backoff Retry-After
 
@@ -51,6 +52,7 @@ allowedHosts = ["v2-app.compound.xyz", "v2-pinata-host.compound.xyz"]
 maskUpstreamErrors                    = true  # obscure upstream errors
 retryWithActiveFallback               = false # do not retry for clients
 retryIndividualFailedRpcs             = true  # retry single failed rpcs
+reportResponseTooLarge                = false # retry and mask them as any error
 defaultFallbackExpirationTtlSeconds   = 600   # 10 * 60s = 10m
 defaultRetryAfterUpstreamErrorSeconds = 10    # 30s backoff Retry-After
 
@@ -72,6 +74,7 @@ SENTRY_ENVIRONMENT = 'production-v3-app'
 maskUpstreamErrors                    = true  # obscure upstream errors
 retryWithActiveFallback               = false # do not retry for clients
 retryIndividualFailedRpcs             = true  # retry single failed rpcs
+reportResponseTooLarge                = false # retry and mask them as any error
 defaultFallbackExpirationTtlSeconds   = 600   # 10 * 60s = 10m
 defaultRetryAfterUpstreamErrorSeconds = 10    # 30s backoff Retry-After
 
@@ -97,6 +100,7 @@ SENTRY_ENVIRONMENT = 'production-v3-api'
 maskUpstreamErrors                    = true  # obscure upstream errors
 retryWithActiveFallback               = false # do not retry for clients
 retryIndividualFailedRpcs             = true  # retry single failed rpcs
+reportResponseTooLarge                = true  # c3-api reads such logs in parts
 defaultFallbackExpirationTtlSeconds   = 600   # 10 * 60s = 10m
 defaultRetryAfterUpstreamErrorSeconds = 10    # 30s backoff Retry-After
 

@@ -73,7 +73,17 @@ Outside the registry, a request a node provider did not serve is a `503`
 with the code `UPSTREAM_UNAVAILABLE`: the node provider proxy failed it or
 could not be reached, or answered a call with an error that is not a revert,
 such as a rate limit. It can succeed later — after the seconds `Retry-After`
-names, when the proxy said, which a browser can read. A call the contract
+names, when the proxy said, which a browser can read. The transaction
+history reads a range of logs again in finer ranges, down to ranges of one
+block (two on Polygon), when the provider that serves the network refuses it
+because its logs do not fit a single answer or, while that is the fallback
+provider, it spans more blocks than that provider reads at once, or when
+its answer is longer than 256 KiB, and fails the
+request only when one of those fails so too, which asking again does not
+change; a cursor that stopped in such a range goes on in the finer range
+that holds the item it stopped at (see the transaction history's cursor).
+Other routes fail at such a refusal, and every route at any other
+error, at once. A call the contract
 reverted is its answer instead: a price read reports it as a
 [status](#market-status), and any other call that reverts fails the request
 with a `500`. The registry's endpoints say how they answer either under
@@ -864,21 +874,47 @@ Query parameters:
 A cursor holds a position in the logs of every market whose history its
 version serves, whatever `markets[]` keeps. Markets that share a rewards
 contract are read together, in ranges of blocks counted from the earliest
-creation block among them. A cursor stays valid across registry versions that
-read the same markets from the same blocks — a rollback, a new import of the
-same source, a market given a new label — and each page names the version
-that answered it. A version that reads other markets ends it, and so does one
-that counts their ranges from another block, as a corrected creation block
-can; every version ends a cursor issued before the registry, whatever that
-one reads. The request answers `409`, and the client restarts pagination
-without a cursor. `markets[]` is checked first as far as it can be without
-the registry, so a testnet market is refused as above, cursor or not. The
-cursor is then judged before the filter's markets are resolved against the
-active version: a version that no longer serves the history of a market the
-filter names ends the cursor with this `409` too, and the first page of the
-new pagination refuses that market. `cursorRegistryVersionId` names the
-version the cursor was issued against, and is `null` for a cursor issued
-before the registry:
+creation block among them: 1,000,000 blocks on Ethereum and Optimism,
+2,000,000 on Polygon, and 10,000,000 on Arbitrum and Base, the networks whose
+history is served. A cursor holds those sizes. It stays valid across registry
+versions that read the same markets from the same blocks — a rollback, a new
+import of the same source, a market given a new label — and each page names
+the version that answered it. A version that reads other markets ends it, and
+so does one that counts their ranges from another block, as a corrected
+creation block can; every version ends a cursor issued before the registry,
+whatever that one reads. A cursor that holds other sizes, or none, is ended
+by every version, its own included, so every cursor issued before ranges were
+sized by time is ended once, and so is one that names no account, whichever
+account it is sent for. A cursor that stopped in a range the node
+answered whole then and now answers only in finer ranges goes on in the finer
+range that holds the item it stopped at, which it names by its block; one
+that stops at an item without naming its block is ended, whatever the node
+answers. A cursor whose item a reorg near the head has dropped from its
+range, or moved into a block of another hash, is ended too, and so is any
+cursor once a reorg has replaced the block its pagination started from on a
+network it reads, the head its first page read there, which every page reads
+again from the node once it has read, even on a network it has read to the
+first block: which items the client has, and which it still needs, can no
+longer be told. A first page read across a reorg that still stands once it
+has read answers the same way. The request
+answers `409`, and the client
+restarts pagination without a cursor. A reorg that breaks one of a page's
+reads, as an item's block that no longer holds its transaction, fails the
+page instead, with `500` or `503`; asked again, it answers `409`, or,
+without a cursor, the chain as it is now. A page whose node has no block at
+the head its pagination started from, a first page too, fails with `503`,
+worth asking again. Where the cursor keeps no hash of that head, the head is
+not read again, and where it keeps none of its item's block, that block's
+hash is not compared. `markets[]` is checked first as far as
+it can be without the registry, so a testnet market is refused as above,
+cursor or not. The cursor is then judged before the filter's markets are
+resolved against the active version: a version that no longer serves the
+history of a market the filter names ends the cursor with this `409` too, and
+the first page of the new pagination refuses that market.
+`cursorRegistryVersionId` names the version the cursor was issued against,
+and is `null` for a cursor issued before the registry; for a first page,
+asked without a cursor, it names the version that answered, as
+`registryVersionId` does:
 
 ```json
 {
@@ -896,6 +932,19 @@ before the registry:
 
 A value that is not a cursor this API handed out is a `400` with the text
 `Cursor is invalid`.
+A cursor that names its account is for that account, whatever the case of the
+address: sent for another account, whose history its positions say nothing
+of, it is a `400` with the text `Cursor is for another account`.
+
+A page reads a bounded number of ranges of blocks and enriches a bounded
+number of items, so it can hold fewer items than `limit`, or none, while
+`done` is `false`: ask again with its `cursor` until `done` is `true`. Only
+then has the history of every market `markets[]` keeps been read back to its
+creation block.
+Items come newest first across networks. When a page spends its budget before
+every network has been read back to its next item, the items it has read are
+answered first, and a later page can hold an item newer than some that were
+answered before it.
 
 ```sh
 $ curl 'localhost:8787/account/0xcfc50541c3dEaf725ce738EF87Ace2Ad778Ba0C5/transaction_history?limit=30&actions[]=Borrow&markets[]=1_0xc3d688B66703497DAA19211EEdff47f25384cdc3'
