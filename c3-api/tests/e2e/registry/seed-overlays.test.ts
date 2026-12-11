@@ -1,17 +1,14 @@
 import t from 'tap';
 
-import { createTestHarness } from 'wrangler';
-
-import type { Env } from '../../../entrypoint.js';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 import { marketKey } from '../../../lib/model/comet-registry.js';
 import type { MarketOverlay } from '../../../src/registry/overlay.js';
 import { readSnapshot, readUnreviewed } from '../../../src/registry/repository.js';
 
-import { applyMigrations } from '../../util/d1.js';
-import { loadRegistrySnapshotFixture, seedCandidate, sha256Hex, snapshotChecksumOf } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
+import { registryHarness } from '../../util/registry-harness.js';
 import { bodyFor, readSeed, readSeedComets, readSeedText } from '../../util/registry-seed.js';
-import { registryWorker } from '../../util/registry-worker.js';
+import { ADMIN_TOKEN, APPROVER_TOKEN } from '../../util/test-env.js';
 
 /*
  * An environment's first review as an operator sends it: the seed file, to
@@ -21,33 +18,19 @@ import { registryWorker } from '../../util/registry-worker.js';
  * names, so the PUT reads nothing from the chain: that is the preflight's to
  * check, against a real node (REGISTRY_RUNBOOK.md).
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
-
-// bob's, an admin of another name, the second person a version is switched on by
-const BOB = 'registry-bob-token-for-tests';
-
-const server = createTestHarness({
-  workers: [ registryWorker({
-    COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([
-      { name: 'test-admin', sha256: sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null },
-      { name: 'bob',        sha256: sha256Hex(BOB),         role: 'admin', notAfter: null },
-    ]),
-  }) ],
-});
-
-t.before(async () => {
-  await server.listen();
-});
-t.teardown(() => server.close());
+/*
+ * The worker lists the tokens of test-admin, which most requests send, and of
+ * test-approver, an admin of another name: the second person a version is
+ * switched on by.
+ */
+const { server, freshDatabase } = await registryHarness({ admin: true });
 
 // a deployment the source has and the seed does not describe
 const UNDESCRIBED = '0x5555555555555555555555555555555555555555';
 
 // a candidate as the first import of an environment leaves it: every market written, none reviewed
 async function unreviewedCandidate(): Promise<{ db: D1Database, versionId: string, snapshot: RegistrySnapshotV1 }> {
-  await server.reset();
-  const { APP_DB: db } = await server.getWorker<Env>().getEnv();
-  await applyMigrations(db);
+  const db = await freshDatabase();
 
   const snapshot = loadRegistrySnapshotFixture();
   const mainnet  = snapshot.networks.find(network => network.chainId === 1)!;
@@ -153,7 +136,7 @@ t.test('the seed, cut to what the draft holds, reviews a first import once', asy
 
   const approved = await post(`/registry/v1/admin/versions/${versionId}/approve`, {
     reason: 'read the seed', expectedActiveVersionId: null, expectedSnapshotChecksum: await snapshotChecksumOf(db, versionId),
-  }, BOB);
+  }, APPROVER_TOKEN);
   t.equal(approved.status, 200, 'one admin approves it');
   const activated = await post(`/registry/v1/admin/versions/${versionId}/activate`, { reason: 'first registry version', expectedActiveVersionId: null });
   t.equal(activated.status, 200, 'and another switches it on');
