@@ -1,3 +1,5 @@
+import { getTraceData } from '@sentry/cloudflare';
+
 import * as Quota    from './quota.js';
 import * as Debug    from './debug-log.js';
 import * as Fallible from './fallible/fallible.js';
@@ -44,7 +46,7 @@ const fetch: RequestCountingFetch = Object.assign(
       }
       // otherwise, we forward the request to the service binding worker
       fetch.debug.log(`service binding override triggered`, override);
-      return fetch.services[override.binding]!.fetch(request);
+      return fetch.services[override.binding]!.fetch(withTraceHeaders(request));
     } else {
       if (fetch.quota.has({ subrequests: 1 })) {
         // this is a normal fetch: no service binding url override requested
@@ -88,6 +90,26 @@ const fetch: RequestCountingFetch = Object.assign(
     },
   },
 );
+
+/*
+ * Sentry adds sentry-trace and baggage headers by patching the global fetch,
+ * which service-binding calls bypass. Add them here so the trace continues
+ * into the bound worker. Service bindings reach only our own workers, so the
+ * headers never go to a third party. Without an active Sentry client,
+ * getTraceData returns nothing and the request is passed on unchanged.
+ */
+function withTraceHeaders(request: Request): Request {
+  const traceData = Object.entries(getTraceData())
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+  if (traceData.length === 0) {
+    return request;
+  }
+  const traced = new Request(request);
+  for (const [name, value] of traceData) {
+    traced.headers.set(name, value);
+  }
+  return traced;
+}
 
 /*
  * Quota resources and failures
