@@ -645,7 +645,7 @@ The worker reports errors and traces to the Sentry project
 [`lib/sentry.ts`](./lib/sentry.ts) holds the SDK options. Deployed, it samples
 10% of traces. It leaves out client IP addresses, cookies, HTTP bodies, console
 output and every request header except `user-agent`, `content-type` and
-`origin`. It replaces the node-proxy, Tally and Blocknative keys, and the
+`origin`. It replaces the node-proxy and Tally keys, and the
 registry's GitHub token and webhook URL, with `[Filtered]` in everything it
 sends. Only requests to the node-provider proxy
 carry Sentry trace headers, so traces continue into the proxy. In `stage` and
