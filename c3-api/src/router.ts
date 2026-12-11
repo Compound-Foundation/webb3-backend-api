@@ -1,3 +1,5 @@
+import * as Sentry from '@sentry/cloudflare';
+
 import * as Eth      from '../lib/eth-constants.js';
 import * as Fallible from '../lib/fallible/fallible.js';
 import * as jsonRpc  from '../lib/json-rpc.js';
@@ -198,6 +200,12 @@ async function route(
         : isRegistryUnavailable(e) ? unavailableError(e)
         : jsonRpc.isNotServed(e) ? nodeUnavailable(e)
         : null;
+      // A failure nothing anticipated is the one somebody has to look at, so
+      // it is reported as unhandled. One a handler already reported, such as
+      // Tally's, Sentry knows, and does not report again.
+      if (said === null) {
+        Sentry.captureException(e, { mechanism: { handled: false, type: 'c3-api.router' } });
+      }
       return failureResponse(said, e, {
         requestId,
         pathname: new URL(request.url).pathname,

@@ -1,3 +1,5 @@
+import * as Sentry from '@sentry/cloudflare';
+
 import * as Eth         from '../../lib/eth-constants.js';
 import * as Fallible    from '../../lib/fallible/fallible.js';
 import { BigFixnum    } from '../../lib/bigfixnum.js';
@@ -13,6 +15,16 @@ import * as KnownNetwork from '../../lib/well-known/networks/network.js';
 import { AllContracts, GovernanceRouteData } from '../router.js';
 
 import { Context } from './handlers.js';
+
+/*
+ * A failed Tally query is reported here, as unhandled and as Tally's, then
+ * thrown on to the router, which answers it as it answers any failure. Sentry
+ * marks the error as reported, so the router's own report of it is dropped.
+ */
+function reportTallyError(error: unknown): never {
+  Sentry.captureException(error, { mechanism: { handled: false, type: 'c3-api.tally' } });
+  throw error;
+}
 
 function parseBigFixnum(value: BigNumberish) {
   return BigFixnum.from({ value, decimals: 18 });
@@ -90,7 +102,7 @@ async function getAccounts(
     const results = await TallyApi.AccountProfiles.query(
       context.env.TALLY_API_KEY,
       { accountIds, governanceIds: [ bravoId ] }
-    );
+    ).catch(reportTallyError);
 
     if ('errors' in results) {
       throw new Error(results.errors[0]?.message);
@@ -108,7 +120,7 @@ async function getAccounts(
       governanceId: bravoId,
       // cursor: ...
     }
-  );
+  ).catch(reportTallyError);
 
   if ('errors' in results) {
     throw new Error(results.errors[0]?.message);
