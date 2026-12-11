@@ -10,11 +10,13 @@
   "dependencies": {
     "@compound-finance/sleuth": "^1.0.1-alpha4",
     "@ethersproject/abi": "5.6",
+    "@sentry/cloudflare": "^11.12.0",
     "js-sha3": "0.8.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20240314.0",
     "@ethersproject/hash": "5.6",
+    "@sentry/cli": "^3.8.2",
     "@types/node": "^22",
     "miniflare": "^4.20260625.0",
     "tap": "^21",
@@ -30,14 +32,15 @@
     "ws": "^8.23.0",
     "tar": "^8.0.2",
     "lodash": "^4.17.23",
-    "minimatch": "^9.0.7",
+    "minimatch": "^11.0.8",
+    "glob": "^14.0.6",
     "picomatch": "^2.3.2",
     "tmp": "^0.2.6",
     "braces": "^3.0.3",
-    "cross-spawn": "^7.0.5",
+    "cross-spawn": "^7.1.2",
     "path-to-regexp": "^8.2.0",
     "bn.js": "^5.2.3",
-    "brace-expansion": "^2.0.2",
+    "brace-expansion": "^5.0.12",
     "js-yaml": "^4.1.1",
     "@babel/helpers": "^7.26.10",
     "@babel/core": "^7.29.6",
@@ -69,7 +72,7 @@
     "d1:migrate:local": "npx wrangler d1 migrations apply APP_DB --local",
     "d1:migrate:stage": "npx wrangler d1 migrations apply APP_DB --env stage --remote",
     "d1:migrate:production": "npx wrangler d1 migrations apply APP_DB --env production --remote",
-    "deploy:stage": "npx wrangler deploy --env stage",
-    "deploy:production": "npx wrangler deploy --env production"
+    "deploy:stage": "../scripts/deploy-with-sentry.sh webb3-c3-api-server --env stage",
+    "deploy:production": "../scripts/deploy-with-sentry.sh webb3-c3-api-server --env production"
   }
 }
