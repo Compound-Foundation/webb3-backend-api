@@ -48,6 +48,14 @@ async function envWith(registry: RegistryDatabase, overrides: Partial<Env> = {})
   });
 }
 
+/*
+ * The entry point is wrapped by Sentry (lib/sentry.ts), which hands every
+ * invocation one task of its own, the flush of what it recorded, whether a
+ * DSN is set or not. What the registry leaves to the invocation is counted
+ * beyond it.
+ */
+const SENTRY_FLUSH_TASKS = 1;
+
 // an invocation context that keeps what it is asked to see through
 function invocation(): { execution: ExecutionContext, tasks: Array<Promise<unknown>> } {
   const tasks: Array<Promise<unknown>> = [];
@@ -179,7 +187,7 @@ t.test('an activation answers without waiting for the webhook, and is then poste
   }
   t.equal(answer.status, 200, 'the activation answers while the webhook has not');
   const result = await answer.json() as ActivationResultV1;
-  t.equal(tasks.length, 1, 'and leaves one task to the invocation');
+  t.equal(tasks.length - SENTRY_FLUSH_TASKS, 1, 'and leaves one task to the invocation');
 
   release();
   await Promise.all(tasks);
@@ -299,7 +307,7 @@ t.test('a move that changed nothing, or was refused, is not announced', async t 
     const { execution, tasks } = invocation();
     const answer = await post(env, path, body, execution);
     t.equal(answer.status, status, `${what} answers ${status}`);
-    t.equal(tasks.length, 0, 'and leaves nothing to announce');
+    t.equal(tasks.length - SENTRY_FLUSH_TASKS, 0, 'and leaves nothing to announce');
   }
   t.same(posted, [], 'nothing is posted');
   t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
@@ -387,7 +395,7 @@ t.test('an approval is announced once it is given, and the activation names it',
   }, given.execution, APPROVER);
   t.equal(answer.status, 200, 'bob approves the next version');
   const { approval } = await answer.json() as { approval: { id: string, createdAt: string, expiresAt: string } };
-  t.equal(given.tasks.length, 1, 'which leaves one task to the invocation');
+  t.equal(given.tasks.length - SENTRY_FLUSH_TASKS, 1, 'which leaves one task to the invocation');
   await Promise.all(given.tasks);
 
   t.equal(posted.length, 1, 'that posts one message');
