@@ -9,6 +9,7 @@ import { maintainRegistryCache } from '../../../src/registry/scheduled.js';
 
 import { consoleLines } from '../../util/console.js';
 import { executionContext, settledWithin } from '../../util/execution-context.js';
+import type { Handed } from '../../util/execution-context.js';
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import { seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
@@ -268,7 +269,14 @@ t.test('a namespace slow to take a write holds no answer: the records an outage 
   const market   = await request(`/market/${MAINNET}/${UNKNOWN}/summary`);
   t.ok(await settledWithin(Promise.all([ active.answer, networks.answer, market.answer ]), 5000),
     'the registry routes and a market route answer while those writes are held');
-  t.same([ active.handed, networks.handed, market.handed ].map(handed => handed.map(entry => entry.settled)), [ [ false, false, false ], [ false ], [ false ] ],
+  /*
+   * Sentry's wrapper of the entry point may hand the invocation a flush of its
+   * own as well, which settles at once. What a request handed over that is
+   * still running half a second on is a write the namespace holds back.
+   */
+  const running = async (handed: Handed[]) =>
+    (await Promise.all(handed.map(entry => settledWithin(entry.work, 500)))).filter(settled => !settled).length;
+  t.same(await Promise.all([ active.handed, networks.handed, market.handed ].map(running)), [ 3, 1, 1 ],
     'each having handed its writes to waitUntil, where they are held: the pointer record, and on /active the record of either kind of decision');
   t.same([ await store.get(POINTER_KEY), await store.get(DEPRECATED_KEY), await store.get(HIDDEN_KEY) ], [ null, null, null ],
     'none of which has landed');
