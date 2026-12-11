@@ -1,20 +1,16 @@
 import * as Sentry from '@sentry/cloudflare';
 
 import * as Eth      from '../lib/eth-constants.js';
-import * as Fallible from '../lib/fallible/fallible.js';
 import * as jsonRpc  from '../lib/json-rpc.js';
 import { ROUTE_EVALUATOR_FLAGS } from '../lib/flags.js';
 
 import * as KnownNetwork  from '../lib/well-known/networks/network.js';
-import * as ContractUtils from '../lib/well-known/contracts/utils.js';
 
 import * as v2Handlers                from './v2-handlers/handlers.js';
 import * as marketHandlers            from './market.js';
 import * as accountHandlers           from './account-handlers/handlers.js';
-import * as governanceHandlers        from './governance-handlers/handlers.js';
 import * as transactionHistoryHandler from './transaction-history-handler/transaction-history-items-handler.js';
 
-import type { Contract } from '../lib/well-known/contracts/types.js';
 import type { RegistryComet } from '../lib/model/comet-registry.js';
 
 import { ApiError, failureResponse, isApiError, nodeUnavailable } from './http/errors.js';
@@ -38,7 +34,6 @@ type Scope = (
   | v2Handlers.Dependencies
   | marketHandlers.Dependencies
   | accountHandlers.Dependencies
-  | governanceHandlers.Dependencies
   | transactionHistoryHandler.Dependencies
 );
 
@@ -54,29 +49,15 @@ interface Context extends Evaluator.Context {
 }
 
 /*
- * Specifier keyword for aggregating across all relevant contracts for a
- * computation. For example, when aggregating proposals over multiple
- * governor contracts (like alpha + bravo). It's not otherwise possible to
- * give both addresses, so this is a feature rather than convenience.
+ * Specifier keyword for every market of a network, in place of one market's
+ * address; a path gives it as `all` or `all-contracts`.
  *
  * e.g.
- *  governance/mainnet/all-contracts/proposals
- *
+ *  market/mainnet/all/summary
  */
 const AllContracts = 'all-contracts' as const;
 
 const AllNetworks = 'all-networks' as const;
-
-/*
- * Specifier keyword for referring to the default COMP contract for a
- * network where relevant for a computation. For example, when selecting
- * the COMP contract for which to compute vote-holding accounts, in place
- * of the contract address of the default.
- *
- * e.g.
- *  governance/mainnet/comp/accounts
- */
-const DefaultCompContract = 'comp' as const;
 
 interface MarketRouteData {
   apiHost: string;
@@ -88,23 +69,6 @@ interface MarketRouteData {
   queryParams: URL['searchParams'];
   // the one registry version that answers this request
   catalog: Catalog;
-}
-
-interface GovernanceRouteData {
-  apiHost: string;
-  nodeHost: string;
-  nodeKey: string;
-  network: Extract<KnownNetwork.Name, `ethereum-${'mainnet'}`>;
-  contract: Contract | typeof AllContracts;
-  queryParams: URL['searchParams'];
-  /*
-   * The registry, not loaded. Governance resolves its own contracts
-   * statically, and names markets from the registry alone: the proposal
-   * list, and the vote receipts with their proposals, describe the actions
-   * of the page they answer again with its markets, so only a page with no
-   * action never reads D1.
-   */
-  registry: RequestCatalog;
 }
 
 interface V2RouteData {
@@ -147,13 +111,6 @@ const handlerMappings = {
     'historical/summary': marketHandlers.historicalSummary,
     'rewards/summary': marketHandlers.latestRewardsSummary,
     'rewards/dapp-data': marketHandlers.rewardsDappData,
-  },
-  'governance': {
-    'proposals': governanceHandlers.getProposals,
-    'proposal_vote_receipts': governanceHandlers.getProposalVoteReceipts,
-    'accounts': governanceHandlers.getAccounts,
-    'history': governanceHandlers.getHistory,
-    'distribution': governanceHandlers.getCompDistribution,
   },
 } as const;
 
@@ -199,8 +156,7 @@ async function route(
         : jsonRpc.isNotServed(e) ? nodeUnavailable(e)
         : null;
       // A failure nothing anticipated is the one somebody has to look at, so
-      // it is reported as unhandled. One a handler already reported, such as
-      // Tally's, Sentry knows, and does not report again.
+      // it is reported as unhandled.
       if (said === null) {
         Sentry.captureException(e, { mechanism: { handled: false, type: 'c3-api.router' } });
       }
@@ -232,7 +188,7 @@ async function unsafeRoute(
   let route = url.pathname;
 
   // A URL path is generally split into 4 major parts:
-  // 1. the resource API, e.g. 'market' or 'governance'
+  // 1. the resource API, e.g. 'market'
   // 2. the network that this request is interested in
   // 3. the contract that this request will fetch data on (or sometimes, 'all' for all relevant contracts)
   // 4. the endpoint suffix that maps to the resource-specific handler, e.g. 'historical/summary/'
@@ -372,34 +328,23 @@ async function unsafeRoute(
   }
 
   /*
-   * Which storage the evaluation reads and writes: testnet data is kept apart
-   * from mainnet data. No market route reaches a testnet — one that names a
-   * testnet, or asks for every network with them, is refused below — so only
-   * a governance route evaluates in the testnet storage, for the testnet it
-   * names, and no query string moves a request off the cache every other
-   * request fills.
+   * The market API is the only resource left on this pattern. Any other first
+   * segment, the governance paths this API no longer serves among them, is
+   * refused before the contract is read.
    */
-  const networkEnvironment = (
-    networkAlias !== AllNetworks && KnownNetwork.isNameOfTestnet(networkAlias) ? 'testnet' : 'mainnet'
-  );
+  if (!isValidResourceAPI(resourceApi)) {
+    return new Response(`Error: Not a valid resource API`, { status: 400 });
+  }
 
   const contractSpecifier = rawContractSpecifier === 'all' ? AllContracts : rawContractSpecifier;
 
-  // Validate the contract specifier is a known contract address or special keyword
-  if (!(false
-    || Eth.parseAddress(contractSpecifier)
-    || contractSpecifier === AllContracts
-    || contractSpecifier === DefaultCompContract
-  )) {
+  // Validate the contract specifier is a contract address or the keyword for every market
+  if (!(Eth.parseAddress(contractSpecifier) || contractSpecifier === AllContracts)) {
     return new Response(`Error: Bad contract address: ${contractSpecifier}`, { status: 400 });
   }
 
   if (networkAlias === AllNetworks && contractSpecifier !== AllContracts) {
     return new Response(`Error: Cannot specify a contract when querying all networks`, { status: 400 });
-  }
-
-  if (!isValidResourceAPI(resourceApi)) {
-    return new Response(`Error: Not a valid resource API`, { status: 400 });
   }
 
   /*
@@ -410,91 +355,44 @@ async function unsafeRoute(
    * asks for every network with them, is refused before the registry is
    * read, which has none to answer with.
    *
-   * A market address is resolved through the registry, and a governance one
-   * through the static constants.
-   *
-   * The two resolve differently because they answer different questions: a
-   * market is whatever the activated version says is a market, while the
-   * governors, COMP, and the V2 contracts are part of the protocol this API
-   * is built against and do not change with an import. So a market route is
-   * handed a Comet the version materialized, and never a contract of the
-   * constants.
+   * A market address is resolved through the registry: a market is whatever
+   * the activated version says is a market, so a market route is handed a
+   * Comet the version materialized, and never a contract of the constants.
    */
-  if (resourceApi === 'market') {
-    if (!isValidMarketEndpointSuffix(strippedEndpointSuffix)) {
-      return new Response(`Error: Not a valid market API endpoint`, { status: 400 });
-    }
-    if (networkAlias === AllNetworks) {
-      refuseTestnetsParameter(url.searchParams);
-    } else {
-      refuseTestnet(networkAlias);
-    }
-
-    const catalog  = await registry.load();
-    // If we specify all networks, we must also be querying all contracts
-    const contract = contractSpecifier === AllContracts || networkAlias === AllNetworks
-      ? AllContracts
-      : catalog.marketAt(networkAlias, contractSpecifier as Eth.Address)?.comet ?? null;
-    if (contract === null) {
-      return new Response(`Error: Contract address not known`, { status: 400 });
-    }
-    const data: MarketRouteData = {
-      apiHost: context.env.V3_API_HOST,
-      nodeHost: context.env.NODE_PROXY_HOST,
-      nodeKey: context.env.NODE_PROXY_KEY,
-      network: networkAlias,
-      contract,
-      queryParams: url.searchParams,
-      catalog,
-    };
-    /*
-     * One evaluator for whichever market route answers: in the mainnet
-     * storage, as no market route reaches a testnet, and with
-     * ROUTE_EVALUATOR_FLAGS, whatever the environment sets.
-     */
-    const evaluator = instantiateEvaluator('mainnet', { flags: { ...context.flags, ...ROUTE_EVALUATOR_FLAGS } });
-    const handler   = handlerMappings[resourceApi][strippedEndpointSuffix];
-    return handler(data, { ...context, evaluator });
+  if (!isValidMarketEndpointSuffix(strippedEndpointSuffix)) {
+    return new Response(`Error: Not a valid market API endpoint`, { status: 400 });
+  }
+  if (networkAlias === AllNetworks) {
+    refuseTestnetsParameter(url.searchParams);
+  } else {
+    refuseTestnet(networkAlias);
   }
 
-  const maybeWellKnownContract = (() => {
-    // If we specify all networks, we must also be querying all contracts
-    if (contractSpecifier === AllContracts || networkAlias === AllNetworks) {
-      return AllContracts;
-    }
-    if (contractSpecifier === DefaultCompContract) {
-      return (Eth.wellKnownContractsByNetwork[networkAlias] as any)['COMP']['default'];
-    }
-    return ContractUtils.lookupInWellKnown(
-      { network: networkAlias, address: contractSpecifier },
-      Eth.wellKnownContractsByNetwork
-    );
-  })();
-
-  if (Fallible.isFailure(maybeWellKnownContract)) {
+  const catalog  = await registry.load();
+  // If we specify all networks, we must also be querying all contracts
+  const contract = contractSpecifier === AllContracts || networkAlias === AllNetworks
+    ? AllContracts
+    : catalog.marketAt(networkAlias, contractSpecifier as Eth.Address)?.comet ?? null;
+  if (contract === null) {
     return new Response(`Error: Contract address not known`, { status: 400 });
   }
-
-  if (!(networkAlias.startsWith('ethereum'))) {
-    return new Response(`Error: Must choose either Ethereum mainnet for governance`, { status: 400 });
-  }
-  // Resource API is 'governance' (enforced by typing).
-  if (isValidGovernanceEndpointSuffix(strippedEndpointSuffix)) {
-    const handler = handlerMappings[resourceApi][strippedEndpointSuffix];
-    return handler({
-      apiHost: context.env.V3_API_HOST,
-      nodeHost: context.env.NODE_PROXY_HOST,
-      nodeKey: context.env.NODE_PROXY_KEY,
-      network: networkAlias as Extract<KnownNetwork.Name, `ethereum-${'mainnet'}`>,
-      contract: maybeWellKnownContract,
-      queryParams: url.searchParams,
-      registry,
-    }, {
-      ...context,
-      evaluator: instantiateEvaluator(networkEnvironment),
-    });
-  }
-  return new Response(`Error: Not a valid governance API endpoint`, { status: 400 });
+  const data: MarketRouteData = {
+    apiHost: context.env.V3_API_HOST,
+    nodeHost: context.env.NODE_PROXY_HOST,
+    nodeKey: context.env.NODE_PROXY_KEY,
+    network: networkAlias,
+    contract,
+    queryParams: url.searchParams,
+    catalog,
+  };
+  /*
+   * One evaluator for whichever market route answers: in the mainnet
+   * storage, as no market route reaches a testnet, and with
+   * ROUTE_EVALUATOR_FLAGS, whatever the environment sets.
+   */
+  const evaluator = instantiateEvaluator('mainnet', { flags: { ...context.flags, ...ROUTE_EVALUATOR_FLAGS } });
+  const handler   = handlerMappings[resourceApi][strippedEndpointSuffix];
+  return handler(data, { ...context, evaluator });
 }
 
 function isValidResourceAPI(apiRoute: string): apiRoute is ResourceAPI {
@@ -505,15 +403,10 @@ function isValidMarketEndpointSuffix(endpointSuffix: string): endpointSuffix is 
   return Object.keys(handlerMappings['market']).includes(endpointSuffix);
 }
 
-function isValidGovernanceEndpointSuffix(endpointSuffix: string): endpointSuffix is ResourceEndpoint<'governance'> {
-  return Object.keys(handlerMappings['governance']).includes(endpointSuffix);
-}
-
 export {
   route,
   AllContracts,
   AllNetworks,
-  DefaultCompContract,
 };
 
 export type {
@@ -522,6 +415,5 @@ export type {
   V2RouteData,
   MarketRouteData,
   AccountRouteData,
-  GovernanceRouteData,
   TransactionHistoryRouteData,
 };

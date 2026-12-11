@@ -94,7 +94,7 @@ t.test(`/${route} @ block=${testBlock.number}`, async t => {
     'V3_API_HOST':         apiHost,
     'NODE_PROXY_HOST':     nodeHost,
     'NODE_PROXY_KEY':      nodeKey,
-    'MEMORY_CACHE_SEED':   'proposal-vote-receipts',
+    'MEMORY_CACHE_SEED':   'ctokens',
     'kv_testnet':  MemoryKv({ seed }),
     'kv_mainnet': MemoryKv({ seed }),
   }, process.env);

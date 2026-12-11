@@ -19,8 +19,7 @@ import { registryHeaders } from './version-headers.js';
  * duration, and the version that answered is reported back in the response
  * headers.
  *
- * Loading is lazy: V2 and gas price never pay a D1 read, and governance reads
- * it only to name the markets of proposal actions, and answers without it.
+ * Loading is lazy: V2 and gas price never pay a D1 read.
  */
 type RequestCatalog = {
   // loads the active version; throws RegistryUnavailable when there is none to serve, and a database fault as it is

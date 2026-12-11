@@ -28,7 +28,6 @@ function defaultTestEnv(): Env {
   return {
     ENVIRONMENT:       'test',
     MEMORY_CACHE_SEED: 'test',
-    TALLY_API_KEY:     'test',
     V3_API_HOST:       'test',
     NODE_PROXY_HOST:   'test',
     NODE_PROXY_KEY:    'test',

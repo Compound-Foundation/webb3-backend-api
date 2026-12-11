@@ -252,24 +252,7 @@ What that means for the endpoints:
   whatever mainnet market its `markets[]` names, and the client restarts
   pagination. So is a cursor issued before the registry, which carries no
   version, whatever it reads;
-- routes that resolve no market — V2 and gas price — never read `APP_DB`,
-  and governance reads it only to name the markets of proposal actions,
-  which the static constants do not. The proposal list, and the vote
-  receipts with their proposals (`with_proposal_data`), describe the
-  actions of the page they answer again, with the markets of the active
-  version merged in, so they read the registry once on every request that
-  answers an action. The version names the markets it serves, with their
-  base and reward tokens, and the disabled markets it holds without serving
-  them, each by its contract name, or its label where it has none, linked
-  at its address checksummed. A Comet the active version does not hold
-  shows as its address. While the registry cannot be read, so does every
-  market: the actions keep the description the proposal list computed,
-  which names no market, or the constants' name where the list cached it
-  before they stopped naming markets; the answer is given all the same. A
-  governance path that names a Comet as its contract, such as
-  `/governance/ethereum-mainnet/{comet}/proposals`, is refused with `400`
-  `Error: Contract address not known`, as any address the constants do not
-  know is.
+- routes that resolve no market — V2 and gas price — never read `APP_DB`.
 
 A commit can be imported more than once — discovery tries again after an
 attempt that did not import every root, each time later, and an operator can
@@ -645,7 +628,7 @@ The worker reports errors and traces to the Sentry project
 [`lib/sentry.ts`](./lib/sentry.ts) holds the SDK options. Deployed, it samples
 10% of traces. It leaves out client IP addresses, cookies, HTTP bodies, console
 output and every request header except `user-agent`, `content-type` and
-`origin`. It replaces the node-proxy, Tally and Blocknative keys, and the
+`origin`. It replaces the node-proxy and Blocknative keys, and the
 registry's GitHub token and webhook URL, with `[Filtered]` in everything it
 sends. Only requests to the node-provider proxy
 carry Sentry trace headers, so traces continue into the proxy. In `stage` and
@@ -770,51 +753,10 @@ registry: add the network to the allowlist in
 version, have it approved, and activate it. Nothing about a new market
 requires a Worker release.
 
-What a new network still needs here is everything the registry does not
-describe: the governance contracts, a `BridgeReceiver` corollary where
-governance is bridged, and any V2 or tooling contracts the API names.
-
-See `lib/well-known/contracts/polygon-mainnet.ts` for an example.
-
-Depending on how governance is implemented for a network, you may also
-require a corollary to the `BridgeReceiver` contract, in order to
-properly format proposal actions for governance.
-
-5. If necessary: update `describeContractCallForHumans(...)`
-
-In `lib/well-known/contracts/utils.ts`, there is a large function defined
-called `describeContractCallForHumans`. This is responsible for properly
-formatting proposal actions for governance endpoints by filtering on
-function names, payloads, networks addressed, etc. to construct speficic
-case-by-case human-readable descriptions of the actions taken by a
-proposal.
-
-If you are adding a new network with bridged governance from Ethereum
-mainnet, proposals targeting that network will not have human-readable
-actions on the proposal overview page of the governance site unless you
-update this function appropriately.
-
-Search for references to `'PolygonBridge'` and `'sendMessageToChild'` to
-identify areas of this function related to formatting proposals across
-chains between Ethereum and Polygon. Each cross-chain network can require
-its own custom logic, but this can at least provide a starting point for
-reference.
-
-If you are adding a new network on an existing already-configured chain,
-like 'ethereum' or 'polygon', you can likely skip this step. However, if
-this network belongs to a new chain, step 5. will be very important to
-ensuring that the proposal to activate the new market is readable and
-accessible for the community to review.
-
-6. Handle new network for cross-chain proposals
-
-In `lib/well-known/contracts/utils.ts`, there is a function called
-`getNetworkIfCrossChain` that needs to be modified to recognize the
-new network for cross-chain proposals targetting the network.
-
-In `src/governance-handlers/proposals.ts`, there is a function called
-`hydrateCrossChainProposalsWithMoreStates` that also needs to be modified
-to support the new network.
+What a new network still needs here is what a route outside the registry
+reads from these files: transaction history reads the network's earlier
+`Bulker` contracts, which still count as bulkers, and its
+`CompoundMigrator`. A network with neither needs nothing here.
 
 # Request Routing
 
@@ -828,8 +770,8 @@ which of two routers answers a request:
   their CORS headers;
 - every other path goes to the legacy [router](./src/router.ts) and its
   handlers: the market routes in [./src/market.ts](./src/market.ts), and the
-  governance, account, transaction history and V2 routes in their
-  directories under `./src`. The entrypoint answers their preflight itself,
+  account, transaction history and V2 routes in their directories under
+  `./src`. The entrypoint answers their preflight itself,
   and adds their CORS headers.
 
 A router either fails the request (typically with a 4xx error because the URI

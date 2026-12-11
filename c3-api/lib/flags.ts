@@ -13,7 +13,6 @@ interface FullFlags {
   testRegenerateDump:         boolean;
   testRegenerateCacheSeed:    boolean;
   testShouldLoadCacheSeed:    boolean;
-  testRegenerateTallyDumps:   boolean;
   testAllowFetchPassthrough:  boolean;
   testEstimateBlocksIntoPast: boolean;
 }
@@ -31,7 +30,6 @@ const defaults: ((_: SomeFlags) => FullFlags) = ({
   testRegenerateDump         = false,
   testRegenerateCacheSeed    = false,
   testShouldLoadCacheSeed    = true,
-  testRegenerateTallyDumps   = false,
   testAllowFetchPassthrough  = false,
   testEstimateBlocksIntoPast = false,
 }) => ({
@@ -49,7 +47,6 @@ const defaults: ((_: SomeFlags) => FullFlags) = ({
   testRegenerateDump,
   testRegenerateCacheSeed,
   testShouldLoadCacheSeed,
-  testRegenerateTallyDumps,
   testAllowFetchPassthrough,
   testEstimateBlocksIntoPast,
 });
@@ -81,7 +78,6 @@ type Env = {
   TEST_FLAGS_DISABLE_CACHE_SEED?:        string;
   TEST_FLAGS_REGENERATE_CACHE_SEED?:     string;
   TEST_FLAGS_SHOULD_LOAD_CACHE_SEED?:    string;
-  TEST_FLAGS_REGENERATE_TALLY_DUMPS?:    string;
   TEST_FLAGS_ALLOW_FETCH_PASSTHROUGH?:   string;
   TEST_FLAGS_ESTIMATE_BLOCKS_INTO_PAST?: string;
 };
@@ -124,12 +120,6 @@ const envFlagParsers: EnvParsers = {
   },
   TEST_FLAGS_SHOULD_LOAD_CACHE_SEED(value) {
     return { testShouldLoadCacheSeed: parseBooleanEnv(value) };
-  },
-  TEST_FLAGS_REGENERATE_TALLY_DUMPS(value) {
-    return {
-      testRegenerateTallyDumps: parseBooleanEnv(value),
-      testAllowFetchPassthrough: true,
-    };
   },
   TEST_FLAGS_REGENERATE_DUMP(value) {
     return { testRegenerateDump: parseBooleanEnv(value) };

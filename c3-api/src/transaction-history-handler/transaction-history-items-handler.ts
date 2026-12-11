@@ -12,7 +12,7 @@ import { ApiError } from '../http/errors.js';
 import type { Catalog } from '../registry/catalog.js';
 import { refuseTestnet } from '../testnets.js';
 
-import * as governanceModel from '../../lib/model/governance.js';
+import * as profileModel from '../../lib/model/profile.js';
 
 import {
   TransactionHistoryItem,
@@ -105,7 +105,7 @@ type CursorPayload = {
    * same first blocks, which are what the version's markets define.
    */
   registryVersionId: string;
-  profilesByAddress: { [key: Eth.Address]: governanceModel.Profile };
+  profilesByAddress: { [key: Eth.Address]: profileModel.Profile };
   filter: {
     markets: string[];
     actions: string[];
@@ -696,10 +696,10 @@ async function getTransactionHistory(
   }
 
   function populateDefiSaverProxyProfiles(
-    governanceProfiles: { [key: `0x${string}`]: governanceModel.Profile; },
+    profiles: { [key: `0x${string}`]: profileModel.Profile; },
     proxyAddresses: `0x${string}`[]
   ) {
-    const profilesWithDefiSaverProxy = Object.assign({}, governanceProfiles);
+    const profilesWithDefiSaverProxy = Object.assign({}, profiles);
     for (const proxyAddress of proxyAddresses) {
       const proxyAddressKey = proxyAddress.toLowerCase() as `0x${string}`;
       if (profilesWithDefiSaverProxy[proxyAddressKey] === undefined) {
@@ -883,7 +883,7 @@ async function getTransactionHistory(
   }
 
   if (resumed === null) {
-    let profilesByAddress: { [_ in Eth.Address]: governanceModel.Profile } = {};
+    let profilesByAddress: { [_ in Eth.Address]: profileModel.Profile } = {};
     // No cursor provided, use provided filters
     // Iterate over all markets and get transaction history items
     // Initializing cursor

@@ -1,6 +1,6 @@
 import { BigFixnum } from '../../bigfixnum.js';
 import * as Eth from '../../eth-constants.js';
-import * as governanceModel from '../governance.js';
+import * as profileModel from '../profile.js';
 
 const ActionTypes = <const>({
   // rewards actions
@@ -94,7 +94,7 @@ function formatTransactionHistoryAction
   (
     action: TransactionHistoryAction, 
     profilesAcrossNetworks: {
-      [ key: string ]: governanceModel.Profile;
+      [ key: string ]: profileModel.Profile;
     }
   )
   : FormattedTransactionHistoryAction
@@ -106,7 +106,7 @@ function formatTransactionHistoryAction
     contract:    action.contract,
     token:       action.token,
     amount:      action.amount.toString(),
-    account:     profilesAcrossNetworks[lookupKey] ?? governanceModel.defaultProfile(action.account.address),
+    account:     profilesAcrossNetworks[lookupKey] ?? profileModel.defaultProfile(action.account.address),
   };
 }
 
