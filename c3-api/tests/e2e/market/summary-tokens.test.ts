@@ -955,11 +955,18 @@ t.test('a summary leaves the records an outage reads to waitUntil, the record of
   const { context, handed } = executionContext();
   const answer = get(`/market/ethereum-mainnet/${cometOf('usdt')}/summary`, { kv_registry: held }, context);
   t.ok(await settledWithin(answer, 5000), 'the summary of a known market answers while the namespace holds those writes');
-  t.equal((await answer).status, 200);
-  t.equal(handed.length, 4, 'having handed four to waitUntil: the pointer record, and the check of the record of each kind of decision');
+  /*
+   * Counted as ../registry/kv-outage.test.ts counts them: Sentry's wrapper of
+   * the entry point may hand a flush of its own as well, which settles at once,
+   * so what is still running half a second on is a write the namespace holds.
+   */
+  const running = (await Promise.all(handed.map(entry => settledWithin(entry.work, 500)))).filter(settled => !settled).length;
+  t.equal(running, 4, 'having handed four to waitUntil, where they are held: the pointer record, and the check of the record of each kind of decision');
   t.same(await Promise.all(records.map(key => store.get(key))), [ null, null, null, null ], 'none of which has landed');
 
+  // released before the answer is awaited, so that a summary waiting for one of those writes fails the test rather than hanging it
   release();
+  t.equal((await answer).status, 200);
   await Promise.all(handed.map(entry => entry.work));
   t.ok((await Promise.all(records.map(key => store.get(key)))).every(value => value !== null), 'and each lands once the namespace takes it');
 });

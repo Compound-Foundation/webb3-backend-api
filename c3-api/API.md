@@ -1726,8 +1726,9 @@ be deprecated in one market and current in another. It is not the market's
 `status`: a market whose status is `deprecated` is itself no longer offered,
 while `isDeprecated` says so of one collateral of a market. Nor is the
 market's `status` how a market the app no longer takes new deposits or loans
-in is told apart: such a market stays `enabled` and is marked inactive, which
-only `/summary` answers ([`is_inactive`](#inactive-markets)):
+in is told apart: such a market keeps its status — `enabled` as a rule,
+`deprecated` where a version says so — and is marked inactive, which only
+`/summary` answers ([`is_inactive`](#inactive-markets)):
 
 ```json
 {
