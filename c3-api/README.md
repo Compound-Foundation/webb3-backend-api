@@ -743,9 +743,6 @@ overall accuracy of estimated timestamps for that network. Grossly
 inaccurate estimates can result in the API computing answers affected by
 time skew, which can present as user-facing bugs in some circumstances.
 
-You should add test-cases to `./tests/lib/timestamp-estimate.test.ts` for
-your new network to ensure that estimations don't error too widely.
-
 The historical market summary does not rely on them: it finds the first
 block of each UTC day from the blocks' own timestamps
 (`lib/computations/market/day-opening-block.ts`), and takes the estimate only
@@ -755,8 +752,8 @@ The accuracy of `Eth.estimateBlockTimestampRelative(..)` should not error
 more than 1hr (3,600s) for a new network when performing estimates
 relative to the 'latest' block
 
-The epsilon accuracy of `Eth.estimateBlockTimestamp(..)` is configurable
-per-network, but in general should not exceed ~3hrs (10,800s).
+The accuracy of `Eth.estimateBlockTimestamp(..)` should in general not
+exceed ~3hrs (10,800s).
 
 4. Add well-known contracts
 
