@@ -73,6 +73,8 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+# Sentry stays off locally: SENTRY_DSN is set only for stage and production.
+# To try it locally, put SENTRY_DSN in .dev.vars (gitignored).
 
 [[vars.URL_SERVICE_BINDING_OVERRIDES]]
 # we don't need to map any URLs to service bindings, there are none [1]
@@ -90,6 +92,7 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+SENTRY_DSN = "https://bd18d24a035a933dd276b6b667ee5d1d@o4512414468669440.ingest.us.sentry.io/4512421119524864"
 
 [[env.stage.vars.URL_SERVICE_BINDING_OVERRIDES]]
 host    = "node-provider-v3-api.compound.xyz"
@@ -120,6 +123,9 @@ services = [
 
 [env.stage.triggers]
 crons = ["0 * * * *"]
+# Sentry reads the release from this binding
+[env.stage.version_metadata]
+binding = "CF_VERSION_METADATA"
 
 [env.production.vars]
 DEBUG = ""
@@ -134,6 +140,7 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+SENTRY_DSN = "https://bd18d24a035a933dd276b6b667ee5d1d@o4512414468669440.ingest.us.sentry.io/4512421119524864"
 
 [[env.production.vars.URL_SERVICE_BINDING_OVERRIDES]]
 host    = "node-provider-v3-api.compound.xyz"
@@ -164,3 +171,6 @@ services = [
 
 [env.production.triggers]
 crons = ["0 * * * *"]
+# Sentry reads the release from this binding
+[env.production.version_metadata]
+binding = "CF_VERSION_METADATA"

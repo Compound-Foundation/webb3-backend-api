@@ -52,14 +52,21 @@ t.test(`GET ${PATH} answers 410 Gone, and reads nothing`, async t => {
     asked.push(`${binding}.${method} ${JSON.stringify(key)}`);
     return true;
   });
-  // the database or a rate limiter, which throws on any use, as in every Node test, and records it first
+  /*
+   * the database or a rate limiter, which throws when it is called, as in every
+   * Node test, and records the call first. Only a call counts: Sentry's wrapper
+   * of the entry point reads a binding's members to tell what kind of binding
+   * it is.
+   */
   const throwing = <T extends object>(binding: string) => new Proxy({} as T, {
     get(_target, property) {
       if (typeof property === 'symbol' || property === 'then') {
         return undefined;
       }
-      asked.push(`${binding}.${property}`);
-      throw new Error(`${binding}.${property} is refused`);
+      return () => {
+        asked.push(`${binding}.${property}`);
+        throw new Error(`${binding}.${property} is refused`);
+      };
     },
   });
   const env      = makeTestEnv({
