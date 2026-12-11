@@ -1608,8 +1608,10 @@ draft changes. The new market is under `added`, now with `"reviewed": true`.
 ## A market that stopped answering
 
 A market whose price feed reverts is reported with `"status": "partially"`
-(a collateral's feed) or `"status": "error"` (its base or reward feed) until
-a version says how to price what broke — see
+(a collateral's feed) or `"status": "error"` (its reward feed, the USD feed
+of a market quoted in its base asset, or its base feed where the feed its
+Comet names reverts too) until a version says how to price what broke, or,
+for the base feed, until its Comet names one that answers — see
 [Market status](./API.md#market-status). Almost always it is a feed Chainlink
 retired: the Comet reads it through `getPrice`, which reverts with it.
 
@@ -1883,12 +1885,12 @@ finds the version agrees with the chain. Switching back to a version that
 stores what drifted keeps it raised.
 
 A version that changes a market's base feed prices the market's whole
-history through the new feed, whatever its quote, and a day sampled before
-that feed existed through the feed the Comet named that day. Such a day's
-base price fails only where neither feed answered. A market quoted in its
-base asset also converts that price to USD through its USD feed, which its
-Comet does not name, so a day where that feed did not answer is `error` too,
-whichever base feed answered.
+history through the new feed, whatever the market's quote, and a day sampled
+before that feed existed through the feed the Comet named that day. Such a
+day's base price fails only where neither feed answered. A market quoted in
+its base asset also converts that price to USD through its USD feed, which
+its Comet does not name, so a day where that feed did not answer is `error`
+too, whichever base feed answered.
 
 ## Switching back
 

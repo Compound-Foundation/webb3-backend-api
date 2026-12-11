@@ -406,8 +406,9 @@ async function startImport(
  * A market no version has reviewed is imported all the same, with the
  * provisional overlay: disabled, every capability off, marked unreviewed. Its
  * rows are what an operator reviews in place, and until then it changes
- * nothing the API serves. Refusing it instead would fail the whole commit
- * over one deployment nobody has looked at yet.
+ * nothing the API serves but the descriptions of proposal actions that name
+ * its Comet, its tokens or its feeds. Refusing it instead would fail the
+ * whole commit over one deployment nobody has looked at yet.
  *
  * The decisions under a deployment key were made for the Comet the key named
  * then. A key the source has since given another Comet does not hand it
