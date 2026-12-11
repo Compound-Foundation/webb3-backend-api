@@ -2,10 +2,12 @@ import type { Env } from '../../entrypoint.js';
 import { MemoryKv } from './kv.js';
 
 /*
- * Stands in for a binding that only exists inside workerd. Any use throws, so
+ * Stands in for a binding that only exists inside workerd. Any call throws, so
  * a Node-side test that reaches D1 or the rate limiter fails loudly instead of
- * passing against a fake. Symbol keys and `then` stay undefined so the double
- * can be inspected, copied, and awaited-through without throwing.
+ * passing against a fake. Reading a member does not throw, only calling it:
+ * Sentry's wrapper of the entry point (lib/sentry.ts) reads a binding's
+ * members to tell what kind of binding it is. Symbol keys and `then` stay
+ * undefined so the double can be inspected, copied, and awaited-through.
  */
 function workerdOnlyBinding<T extends object>(binding: string): T {
   return new Proxy({} as T, {
@@ -13,9 +15,11 @@ function workerdOnlyBinding<T extends object>(binding: string): T {
       if (typeof property === 'symbol' || property === 'then') {
         return undefined;
       }
-      throw new Error(
-        `${binding}.${property} is not available in Node tests; use the workerd harness (npm run test:worker)`
-      );
+      return () => {
+        throw new Error(
+          `${binding}.${property} is not available in Node tests; use the workerd harness (npm run test:worker)`
+        );
+      };
     },
   });
 }
