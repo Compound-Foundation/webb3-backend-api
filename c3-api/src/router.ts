@@ -1,3 +1,5 @@
+import * as Sentry from '@sentry/cloudflare';
+
 import * as Eth      from '../lib/eth-constants.js';
 import * as Fallible from '../lib/fallible/fallible.js';
 
@@ -197,7 +199,14 @@ async function route(
        * API keeps working. Anything else is a 500 that tells the client
        * nothing but the id, while the log gets the whole of it.
        */
-      return failureResponse(knownFailure(e), e, {
+      const said = knownFailure(e);
+      // A failure nothing anticipated is the one somebody has to look at, so
+      // it is reported as unhandled. One a handler already reported, such as
+      // Tally's, Sentry knows, and does not report again.
+      if (said === null) {
+        Sentry.captureException(e, { mechanism: { handled: false, type: 'c3-api.router' } });
+      }
+      return failureResponse(said, e, {
         requestId,
         pathname: new URL(request.url).pathname,
         debug:    context.debug,

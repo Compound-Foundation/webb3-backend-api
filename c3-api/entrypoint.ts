@@ -1,7 +1,10 @@
+import * as Sentry from '@sentry/cloudflare';
+
 import fetch      from './lib/request-counting-fetch.js';
 import Quota      from './lib/quota.js';
 import * as Flags from './lib/flags.js';
 import * as Debug from './lib/debug-log.js';
+import { sentryOptions } from './lib/sentry.js';
 
 import { route }      from './src/router.js';
 import * as Evaluator from './src/evaluator.js';
@@ -64,6 +67,8 @@ interface Env extends Flags.Env, ServiceBindings {
   V3_API_HOST: string,
   NODE_PROXY_HOST: string,
   NODE_PROXY_KEY: string,
+  // error and trace reporting; Sentry stays disabled when unset
+  SENTRY_DSN?: string,
 
   /*
    * comet registry source, sync, and cache settings; numeric values are
@@ -218,7 +223,7 @@ async function answer(request: Request, env: Env, waitUntil: (work: Promise<unkn
   return secured(response, corsHeaders('legacy'));
 }
 
-export default {
+const handler = {
   /*
    * The runtime always gives an execution context. A call without one, as a
    * test makes, is answered once everything the request handed to waitUntil
@@ -274,3 +279,5 @@ export default {
     await runRegistrySync(env);
   },
 };
+
+export default Sentry.withSentry(sentryOptions, handler);
