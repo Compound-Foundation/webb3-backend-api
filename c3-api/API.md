@@ -1785,12 +1785,12 @@ tag their own part of the version the same way.
 
 When the database cannot be reached, the flags are the decisions the API last
 recorded, in a record of each kind. Every change records its kind's once it
-has committed, and `/active`, the market reads and `/summary` keep both
-records in step: they check each against the decisions they read, and write
-those where it differs, whenever they find the decisions changed and at least
-every five minutes besides. A read that began before a decision can still
-write after it and put back the decisions before it; the next check puts that
-right, within about five minutes while any of them is read. Recorded
+has committed, as best it can, and `/active`, the market reads and `/summary`
+keep both records in step: they check each against the decisions they read,
+and write those where it differs, whenever they find the decisions changed and
+at least every five minutes besides. A read that began before a decision can
+still write after it and put back the decisions before it; the next check puts
+that right, within about five minutes while any of them is read. Recorded
 flags of either kind are answered only beside the version the database last
 named, and so only within the fallback window after it named it, with that
 version's `X-Registry-Stale` and `no-store`, as every answer from the cache
@@ -3151,9 +3151,11 @@ A change is committed with its audit event before it is answered, and the
 answer names the version it was checked against, in the body and in
 `X-Registry-Version`. If a version without the collateral is activated while
 the change is being written, the write is rolled back, event and all, and the
-request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed
-a change, the command records the decisions in force for the active reads to
-answer with while the database cannot be reached.
+request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed a
+change, the command records the decisions in force for the active reads to
+answer with while the database cannot be reached, as best it can: where it
+cannot, it logs why, and the record holds the decisions as they were until a
+later read records them.
 
 ```sh
 $ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840/collaterals/0xd5F7838F5C461fefF7FE49ea5ebaF7728bB0ADfa/deprecated' \
@@ -3322,7 +3324,7 @@ changes nothing while its decisions hold. After an answer that was lost,
 review the list again rather than apply it: rows the apply wrote show as
 unchanged, and for a row still shown as a change, its decision's `GET` tells
 whether someone decided it since. Once it has committed a change, the command
-records the decisions in force, as a single change does.
+records the decisions in force as a single change does, as best it can.
 
 ```json
 {
@@ -3443,10 +3445,12 @@ A change is committed with its audit event before it is answered, and the
 answer names the version it was checked against, in the body and in
 `X-Registry-Version`. If a version without the collateral is activated while
 the change is being written, the write is rolled back, event and all, and the
-request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed
-a change, the command records the hidden decisions in force, apart from the
-deprecated ones, for `/active`, the market reads and `/summary` to answer
-with while the database cannot be reached.
+request answers `409` with `COLLATERAL_LEFT_REGISTRY`. Once it has committed a
+change, the command records the hidden decisions in force, apart from the
+deprecated ones, for `/active`, the market reads and `/summary` to answer with
+while the database cannot be reached, as best it can: where it cannot, it logs
+why, and the record holds the decisions as they were until a later read
+records them.
 
 ```sh
 $ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/1/markets/0xc3d688B66703497DAA19211EEdff47f25384cdc3/collaterals/0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee/hidden' \
@@ -3613,7 +3617,7 @@ changes nothing while its decisions hold. After an answer that was lost,
 review the list again rather than apply it: rows the apply wrote show as
 unchanged, and for a row still shown as a change, its decision's `GET` tells
 whether someone decided it since. Once it has committed a change, the command
-records the hidden decisions in force, as a single change does.
+records the hidden decisions in force as a single change does, as best it can.
 
 ```json
 {
@@ -3726,7 +3730,9 @@ answer names the version it was checked against, in the body and in
 change is being written, the write is rolled back, event and all, and the
 request answers `409` with `MARKET_LEFT_REGISTRY`. Once it has committed a
 change, the command records the inactive markets in force, every chain's, for
-`/summary` to answer with while the database cannot be reached.
+`/summary` to answer with while the database cannot be reached, as best it
+can: where it cannot, it logs why, and the record holds the markets as they
+were until a later read records them.
 
 It answers, besides:
 
@@ -3904,8 +3910,8 @@ nothing while its decisions hold. After an answer that was lost, review the
 list again rather than apply it: rows the apply wrote show as unchanged, and
 for a row still shown as a change, its decision's `GET` tells whether someone
 decided it since. Once it has committed a change, the command records the
-inactive markets in force, as a single change does. It spends the `policy`
-budget, as every decision command does.
+inactive markets in force as a single change does, as best it can. It spends
+the `policy` budget, as every decision command does.
 
 ```json
 {

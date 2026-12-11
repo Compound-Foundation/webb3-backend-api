@@ -426,7 +426,9 @@ answers without `0009` with every market active, and logs why.
 During an outage `/active` and the market reads mark deprecated and hidden
 collaterals by the decisions the worker last recorded in `kv_registry`, in a
 record of each kind. Every command that changes a collateral decision records
-its kind's once it has committed. An isolate checks a record against the
+its kind's once it has committed, as best it can: where it cannot, it logs
+why, and the record holds the decisions as they were until a read records
+them. An isolate checks a record against the
 decisions it reads whenever they are not the ones it last found there or
 wrote, and every five minutes besides, and writes them only where the record
 differs: KV takes one write a second to a key, and the isolates of a deploy,
@@ -440,9 +442,9 @@ could read the version but not the decisions, of one kind or both, is
 `503 UPSTREAM_UNAVAILABLE`, as is one with either kind not recorded to answer
 with. `/summary` answers whether each market is inactive from the record of
 the inactive markets in the same way, which every command that changes a
-market's decision keeps; where that record cannot answer, it answers every
-market active rather than `503`. With the window at `0` nothing is recorded,
-and nothing is answered from the records.
+market's decision keeps as best it can; where that record cannot answer, it
+answers every market active rather than `503`. With the window at `0` nothing
+is recorded, and nothing is answered from the records.
 
 An operator changes what the API serves by importing, reviewing, validating,
 approving and activating a version; see the admin routes in
@@ -807,8 +809,8 @@ curl --disable -X POST .../registry/v1/admin/hidden-collaterals/apply -H "Author
 The runbook has the steps
 ([Hiding a collateral](./REGISTRY_RUNBOOK.md#hiding-a-collateral)). Every
 change records the hidden decisions in force in `kv_registry` once it has
-committed, apart from the deprecated ones, and `/active`, the market reads and
-`/summary` answer with that record while D1 cannot be reached
+committed, apart from the deprecated ones, as best it can, and `/active`, the
+market reads and `/summary` answer with that record while D1 cannot be reached
 ([What a request reads](#what-a-request-reads)). Nothing is hidden when an
 environment is brought up: there is no list to seed.
 
@@ -882,8 +884,8 @@ curl --disable -X POST .../registry/v1/admin/inactive-markets/apply -H "Authoriz
 The runbook has the steps
 ([Marking a market inactive](./REGISTRY_RUNBOOK.md#marking-a-market-inactive)).
 Every change records the inactive markets in force in `kv_registry` once it
-has committed, and `/summary` answers with that record while D1 cannot be
-reached, beside the version it last named
+has committed, as best it can, and `/summary` answers with that record while
+D1 cannot be reached, beside the version it last named
 ([What a request reads](#what-a-request-reads)).
 
 The frontend's list of chains is not seeded by a migration, for the reason
@@ -939,9 +941,12 @@ The words of the rule, as these sections, API.md and the code use them:
   Comet's decision;
 - an _inactive_ market is one an administrator marked so, which the app
   takes no new deposits or loans in: in the words above it is still served,
-  and still takes, offers and leaves to discovery what it did. It is neither
-  a market whose status is `deprecated` nor one the active version does not
-  hold (`inActiveVersion: false` on the administrative reads).
+  and still takes, offers and leaves to discovery what it did. Being inactive
+  is neither its status nor whether the active version holds it: a market
+  whose status is `deprecated` can be marked inactive and keeps that status,
+  and a decision kept while the active version does not hold the market
+  (`inActiveVersion: false` on the administrative reads) applies again once a
+  version that holds it is activated and serves it.
 
 A market's collateral is valued with the rest of its summary, from the same
 reads: what the Comet holds of each collateral and its price, at the market's
