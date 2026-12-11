@@ -832,7 +832,7 @@ version, so changing one takes a new version, and it means something else: a
 `deprecated` market no longer counts toward a token's `is_network_deprecated`
 and cannot be the default, and a `disabled` one is not served at all, which
 would cut off those who hold positions in it. A market the app lists apart
-stays `enabled` and is marked inactive.
+keeps its status, `enabled` as a rule, and is marked inactive.
 
 A decision belongs to the market as the chain knows it — a chain id and the
 Comet's address — and not to a registry version, as a decision about a

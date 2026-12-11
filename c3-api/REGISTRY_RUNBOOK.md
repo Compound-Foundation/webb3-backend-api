@@ -1565,11 +1565,14 @@ lose, and every field that differs on the others.
   nobody has reviewed, switched off, with none of the old one's decisions.
   While a validated version would drop any, the status raises
   `candidate-drops-markets`.
-- A market under `added` on a chain whose markets are inactive
-  (`GET $API/registry/v1/admin/inactive-markets` lists the decisions), or a
-  key's new Comet there, is not inactive: a decision belongs to one Comet, so
-  once it is on, `/summary` answers it `"is_inactive": false`. If the app
-  should list it apart with the others, mark it
+- A market under `added`, or a key's new Comet, is inactive once the version
+  is on only if a decision is kept for its Comet on its chain, whatever the
+  chain's other markets are: a decision belongs to one Comet, and without one
+  `/summary` answers it `"is_inactive": false`. Look the Comet up in the
+  export (`GET $API/registry/v1/admin/inactive-markets`): for one the version
+  that is on does not hold, a decision kept is under `retained`, and comes
+  back with it. If the app should list the market apart with the others, or
+  no longer, mark it or take the decision back
   ([Marking a market inactive](#marking-a-market-inactive)) right after
   switching the version on — or before, where the version that is on already
   holds it, switched off.
@@ -1577,16 +1580,16 @@ lose, and every field that differs on the others.
   served once a version without it is on, and nothing keeps it served —
   `deprecated` is for a market the version still holds. Nor is a status how a
   market the app lists apart is kept: one that takes no new deposits or loans
-  while its holders withdraw and repay stays `enabled`, and is marked inactive
-  ([Marking a market inactive](#marking-a-market-inactive)), never
+  while its holders withdraw and repay keeps its status, `enabled` as a rule,
+  and is marked inactive
+  ([Marking a market inactive](#marking-a-market-inactive)), rather than made
   `deprecated`, which changes how discovery counts the market and whether it
-  can be the default, and never `disabled`, which stops serving it to those
-  who hold positions in it. Nothing holds such a
-  draft back either: switching it on is the decision, so confirm every market
-  under `unserved` with a developer first. One the source renamed is served
-  again once it is described under its new key
-  ([Describing a new market](#describing-a-new-market)), starting from the
-  overlay its old key has in the version that is on:
+  can be the default, or `disabled`, which stops serving it to those who hold
+  positions in it. Nothing holds such a draft back either: switching it on is
+  the decision, so confirm every market under `unserved` with a developer
+  first. One the source renamed is served again once it is described under its
+  new key ([Describing a new market](#describing-a-new-market)), starting from
+  the overlay its old key has in the version that is on:
   `…/versions/<comparedWith>/markets/<chainId>/<old key>/overlay`.
 - A changed feed, contract, token or collateral on a market that stays is the
   commit changing that market. If nobody expected it, show it to a developer
@@ -1694,7 +1697,7 @@ never this one's: replace it as step 4 says, or the write is refused.
 | `slug` | The market's key in the website's links | `null`, unless another market of the network that is not switched off has the same label; then a unique lowercase key such as `usdc-institutional` |
 | `isInstitutional` | Listed in the website's institutional section | Usually `false` |
 | `contractName` | The Comet's name, shown in governance action titles | The Comet contract's `symbol()`, for example `cUSDTv3` |
-| `status` | Whether the market is served | `enabled`; `disabled` keeps it off. A market the app should list apart as inactive stays `enabled`: that is a decision of its own ([Marking a market inactive](#marking-a-market-inactive)) |
+| `status` | Whether the market is served | `enabled`; `disabled` keeps it off. A market the app should list apart as inactive keeps its status, `enabled` as a rule: that is a decision of its own ([Marking a market inactive](#marking-a-market-inactive)) |
 | `isDefault` | The market the website opens first | `false` — exactly one market in the whole registry is the default |
 | `creationBlock` | Where the market's history and indexes start | The block the Comet proxy was deployed in (the explorer's "Contract Creation"). Must be above `0` for a market that is served. The write holds it against the chain — the Comet has code at that block and none at the block before it — and refuses one the chain contradicts with `422` `OVERLAY_CREATION_BLOCK_WRONG`, saying whether it is before the deployment, after it, or past the latest block. Markets whose history is served and that share a rewards contract are read together, from the earliest of their blocks: a version that moves it ends the history cursors clients hold, and each starts over once (`409`) |
 | `collateralValueQuote` | The unit the market's own price feeds answer in | Call `description()` on the base token's price feed from step 2. `X / USD` → `usd`. `Constant price feed` (WETH, wstETH) or `WBTC / BTC` → `base` |
@@ -1765,8 +1768,9 @@ has reviewed, so a description somebody else sent first is not overwritten:
 
 Then steps 4 to 7 of the first bring-up, and step 2 above for what the
 draft changes. The new market is under `added`, now with `"reviewed": true`.
-It is not inactive, whatever its chain: a decision belongs to one Comet, so if
-the app should list it apart, mark it once its version is on
+Its chain alone does not make it inactive: a decision belongs to one Comet,
+and step 2 shows whether one is kept for this one. If the app should list it
+apart, mark it once its version is on
 ([Marking a market inactive](#marking-a-market-inactive)).
 
 ## A market that stopped answering
@@ -2383,12 +2387,13 @@ someone gave the list's decision meanwhile is left as it is. Apply does not
 touch a token `reviewed.json` does not name, whoever decided it after your
 review; only a token of the list that someone changed and changed back since
 is written as the review showed. The list is written in one go: nothing is
-written if any row cannot be applied (`422`, naming the rows), or if, while it
-is being written, a version without one of its tokens is switched on (`409`,
-`TOKEN_LEFT_REGISTRY`) or someone changes a decision apply found already as
-the list says, and so only checks (`409`, `DECISION_CHANGED`). A version that
-holds every token of the list does not stop it. Applying `reviewed.json` again
-changes nothing while its decisions hold. If the answer was lost, review the
+written if any row cannot be applied (`422`, naming the rows), if a version
+without one of its tokens is switched on while it is being written (`409`,
+`TOKEN_LEFT_REGISTRY`), or if a decision apply found already as the list says,
+and so only checks, is no longer so when the list is written (`409`,
+`DECISION_CHANGED`). A version that holds every token of the list does not
+stop it. Applying `reviewed.json` again changes nothing while its decisions
+hold. If the answer was lost, review the
 file again rather than apply it: rows the apply wrote show as unchanged, and
 for a row still shown as a change, its decision's `GET` tells whether someone
 decided it since.
@@ -2625,15 +2630,15 @@ does not touch a collateral `reviewed.json` does not name, whoever decided it
 after your review; only a collateral of the list that someone changed and
 changed back since is written as the review showed. The list is written in one
 go, as a list of strategic tokens is: nothing is written if any row cannot be
-applied (`422`, naming the rows), or if, while it is being written, a version
-whose market does not take one of its collaterals is switched on (`409`,
-`COLLATERAL_LEFT_REGISTRY`) or someone changes a decision apply found already
-as the list says, and so only checks (`409`, `DECISION_CHANGED`). A version
-whose markets take every collateral of the list does not stop it. Applying
-`reviewed.json` again changes nothing while its decisions hold. If the answer
-was lost, review the file again rather than apply it: rows the apply wrote
-show as unchanged, and for a row still shown as a change, its decision's `GET`
-tells whether someone decided it since.
+applied (`422`, naming the rows), if a version whose market does not take one
+of its collaterals is switched on while it is being written (`409`,
+`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the list
+says, and so only checks, is no longer so when the list is written (`409`,
+`DECISION_CHANGED`). A version whose markets take every collateral of the list
+does not stop it. Applying `reviewed.json` again changes nothing while its
+decisions hold. If the answer was lost, review the file again rather than
+apply it: rows the apply wrote show as unchanged, and for a row still shown as
+a change, its decision's `GET` tells whether someone decided it since.
 
 ### The initial list of deprecated collaterals
 
@@ -2907,15 +2912,15 @@ runs, as it does for a list of deprecated collaterals: if the number is
 lower, someone decided one of its collaterals after your review, and the
 answer's rows show which. Apply does not touch a collateral `reviewed.json`
 does not name. The list is written in one go: nothing is written if any row
-cannot be applied (`422`, naming the rows), or if, while it is being written,
-a version whose market does not take one of its collaterals is switched on
-(`409`, `COLLATERAL_LEFT_REGISTRY`) or someone changes a decision apply found
-already as the list says, and so only checks (`409`, `DECISION_CHANGED`). A
-version whose markets take every collateral of the list does not stop it.
-Applying `reviewed.json` again changes nothing while its decisions hold. If
-the answer was lost, review the file again rather than apply it: rows the
-apply wrote show as unchanged, and for a row still shown as a change, its
-decision's `GET` tells whether someone decided it since.
+cannot be applied (`422`, naming the rows), if a version whose market does not
+take one of its collaterals is switched on while it is being written (`409`,
+`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the list
+says, and so only checks, is no longer so when the list is written (`409`,
+`DECISION_CHANGED`). A version whose markets take every collateral of the list
+does not stop it. Applying `reviewed.json` again changes nothing while its
+decisions hold. If the answer was lost, review the file again rather than
+apply it: rows the apply wrote show as unchanged, and for a row still shown as
+a change, its decision's `GET` tells whether someone decided it since.
 
 To use the list in another environment, take the edited file, not
 `reviewed.json`, which holds only what changes here, and keep only the rows
@@ -2932,14 +2937,16 @@ Comet — and of the public reads only `/summary` carries it, as
 `"is_inactive": true` on that market in all three forms. Nothing else the
 API serves changes: no public `/registry/v1` read says it — only the routes
 below answer it, as `"isInactive"` — and the market's collaterals are shown
-or not by discovery as in any market. It is not the market's status: an
-inactive market stays `enabled`, and is neither `deprecated` nor `disabled`
+or not by discovery as in any market. It is not the market's status: a market
+marked inactive keeps its status — `enabled` as a rule, `deprecated` where a
+version says so — and one the app lists apart is marked inactive rather than
+made `deprecated` or `disabled`
 ([See what switching it on would change](#2-see-what-switching-it-on-would-change)).
 
 The API takes one market at a time. It does not hold a chain's markets
 together: the initial list marks every market of six chains because the app
-listed whole chains, and a market the source adds there later is not inactive
-until you mark it. Nor does it refuse the default market, which the app opens
+listed whole chains, and a Comet deployed there later is not inactive until
+you mark it. Nor does it refuse the default market, which the app opens
 first: whether the default may be inactive is for you and the frontend's
 maintainers to decide.
 
@@ -3125,14 +3132,15 @@ runs, as it does for a list of hidden collaterals: if the number is lower,
 someone decided one of its markets after your review, and the answer's rows
 show which. Apply does not touch a market `reviewed.json` does not name. The
 list is written in one go: nothing is written if any row cannot be applied
-(`422`, naming the rows), or if, while it is being written, a version without
-one of its markets is switched on (`409`, `MARKET_LEFT_REGISTRY`) or someone
-changes a decision apply found already as the list says, and so only checks
-(`409`, `DECISION_CHANGED`). A version that holds every market of the list
-does not stop it. Applying `reviewed.json` again changes nothing while its
-decisions hold. If the answer was lost, review the file again rather than
-apply it: rows the apply wrote show as unchanged, and for a row still shown as
-a change, its decision's `GET` tells whether someone decided it since.
+(`422`, naming the rows), if a version without one of its markets is switched
+on while it is being written (`409`, `MARKET_LEFT_REGISTRY`), or if a decision
+apply found already as the list says, and so only checks, is no longer so when
+the list is written (`409`, `DECISION_CHANGED`). A version that holds every
+market of the list does not stop it. Applying `reviewed.json` again changes
+nothing while its decisions hold. If the answer was lost, review the file
+again rather than apply it: rows the apply wrote show as unchanged, and for a
+row still shown as a change, its decision's `GET` tells whether someone
+decided it since.
 
 To use the list in another environment, take the edited file, not
 `reviewed.json`, which holds only what changes here, and keep only the rows
@@ -3173,9 +3181,8 @@ default market, which is Ethereum's USDC:
 The registry's test fixture holds Scroll's market alone of them, so step 9's
 review checks every row again, against the version that is on where it is
 sent, before anything is written. The list marks whole chains, as the app
-listed them, but each decision is about one market: a market the source adds
-later on one of these chains, or a new Comet it gives one of their keys, is
-not inactive until you mark it
+listed them, but each decision is about one market: a Comet deployed later on
+one of these chains, whatever its key, is not inactive until you mark it
 ([See what switching it on would change](#2-see-what-switching-it-on-would-change)).
 
 ## Keeping an eye on it
@@ -3297,7 +3304,7 @@ whose reasons are in the draft it names.
 | `409` marking a market inactive, `details.code` `MARKET_LEFT_REGISTRY` ("left the active registry on chain") | A version without that market was switched on while the change was being written; nothing was written | Check which version is on, and mark the market again if it still holds it |
 | `404` "no registry route matches …/inactive-markets", or "…/inactive" marking a market | The Worker at that address was deployed before inactive markets | Deploy the release with inactive markets first |
 | `422` applying a list | Some rows cannot be applied; `details.problems` names each with why; nothing was written | Fix those rows — review shows them in context — and apply again |
-| `409` applying a list, `details.code` `TOKEN_LEFT_REGISTRY`, `COLLATERAL_LEFT_REGISTRY`, `MARKET_LEFT_REGISTRY` or `DECISION_CHANGED` ("while it was being applied") | A version without one of the list's tokens, collaterals or markets was switched on — or, for `DECISION_CHANGED`, someone else decided one of its rows — while the list was being written; nothing was written | Review the file again, then apply it |
+| `409` applying a list, `details.code` `TOKEN_LEFT_REGISTRY`, `COLLATERAL_LEFT_REGISTRY`, `MARKET_LEFT_REGISTRY` or `DECISION_CHANGED` ("while it was being applied") | A version without one of the list's tokens, collaterals or markets was switched on while the list was being written — or, for `DECISION_CHANGED`, someone else changed a decision apply found already as the list says, and so only checks, and it was no longer so when the list was written; nothing was written | Review the file again, then apply it |
 | `503` "the database is missing tables this release needs", from a token policy, deprecated or hidden collateral or inactive market route, `/active` or the market reads | The worker was deployed before its D1 migrations: the token policy tables, `0005`, the deprecated collateral tables, `0007`, the hidden collateral tables, `0008`, or the inactive market tables, `0009`, are missing. Only the inactive market routes need `0009`: `/active` and the market reads answer without it, and `/summary` answers every market `"is_inactive": false` | Apply the migrations to this environment (`npm run d1:migrate:<env>`, or `npx wrangler d1 migrations apply APP_DB --remote -c <config>`) |
 | A collateral of `/summary` is `"collateral_value_status": "unavailable"`, and shown as `data_unavailable` | Its value in its market could not be read: its price reverted, and the collateral is `error`; the Comet holds another asset at its index, which its `message` names; on a market quoted in its base asset, the base USD price reverted, and the market is `error`; or the replacement of a remap stopped answering, and `collateral_value_exception` names the remap while the collateral is `success` | A feed that reverts — the worker logs `price feed reverted: <feed> read by <Comet>` — see [A market that stopped answering](#a-market-that-stopped-answering); for a remap, that line names its replacement, and an exception written for the feed in place of the remap ends it. Another asset at the index: the chain no longer describes the market as the version does — import again and switch the new version on. The base USD feed: change it in the market's overlay |
 | A market of `/summary` answers the values of its collaterals, but no `collateral_value_block` | The node did not give the header of the block the market was read at: a provider that does not have the block yet answers null, or the read failed. The worker logs `block header not read: block <n> on <network>` once a minute per network | Nothing, if it passes: the next minute reads another block. If it persists, the node provider proxy's providers lag behind the chain — check them |
