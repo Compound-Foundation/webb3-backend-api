@@ -37,7 +37,8 @@ import { INACTIVE_MARKETS, decisionScenarios } from './decision-scenarios.js';
  * Every request here spends from one budget of the address limiter, so what
  * a test only sets up, its version and the decisions it starts from, is
  * written through the repository. Refusals of malformed requests are in
- * inactive-market-routes.test.ts.
+ * inactive-market-routes.test.ts, and the record an outage answers /summary
+ * with in inactive-market-reads.test.ts.
  */
 const harness = await registryHarness({ admin: true });
 const admin   = adminClient(harness.server);
