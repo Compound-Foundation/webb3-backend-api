@@ -1,7 +1,10 @@
+import * as Sentry from '@sentry/cloudflare';
+
 import fetch      from './lib/request-counting-fetch.js';
 import Quota      from './lib/quota.js';
 import * as Flags from './lib/flags.js';
 import * as Debug from './lib/debug-log.js';
+import { sentryOptions } from './lib/sentry.js';
 
 import { route }      from './src/router.js';
 import * as Evaluator from './src/evaluator.js';
@@ -64,6 +67,8 @@ interface Env extends Flags.Env, ServiceBindings {
   V3_API_HOST: string,
   NODE_PROXY_HOST: string,
   NODE_PROXY_KEY: string,
+  // error and trace reporting; Sentry stays disabled when unset
+  SENTRY_DSN?: string,
 
   /*
    * comet registry source, sync, and cache settings; numeric values are
@@ -185,7 +190,7 @@ function prepare(env: Env) {
   };
 }
 
-export default {
+const handler = {
   /*
    * The runtime always passes the invocation's context; a test that calls the
    * worker with the request and the environment alone leaves what the
@@ -261,3 +266,5 @@ export default {
     }
   },
 };
+
+export default Sentry.withSentry(sentryOptions, handler);
