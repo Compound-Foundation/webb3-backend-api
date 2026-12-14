@@ -4,6 +4,8 @@ import * as Eth      from '../../lib/eth-constants.js';
 import * as Fallible from '../../lib/fallible/fallible.js';
 import * as jsonRpc  from '../../lib/json-rpc.js';
 
+import { requestIdHeader } from '../../lib/request-id.js';
+
 import type * as KnownNetwork from '../../lib/well-known/networks/network.js';
 
 import {
@@ -132,7 +134,8 @@ function call(to: Address, data: string): jsonRpc.Call {
 
 /*
  * Sends one batch of calls through the node provider proxy, the same path
- * route traffic takes.
+ * route traffic takes, with the id of the request or Cron invocation it is
+ * sent for (lib/request-id.ts), which the proxy's lines name.
  *
  * The deadline rides on the request, so it ends the answer's body as well as
  * the wait for its headers. A batch that outlived it is a node provider that
@@ -146,7 +149,7 @@ function proxyTransport(endpoint: ChainEndpoint): RpcTransport {
     const responses = await jsonRpc.postBatch({
       calls,
       endpoint: Eth.nodeEndpoint(endpoint.nodeHost, endpoint.nodeKey, endpoint.network),
-      headers:  { origin: endpoint.apiHost },
+      headers:  { origin: endpoint.apiHost, ...requestIdHeader() },
       fetch:    (request: Request) => endpoint.fetch(new Request(request, { signal: deadline })),
     }).catch((error: unknown) => {
       if (!deadline.aborted) {

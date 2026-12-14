@@ -82,7 +82,8 @@ type NodeScript = {
 
 type FakeNode = {
   fetch:    (input: string | Request, init?: RequestInit) => Promise<Response>,
-  requests: Array<{ network: string, calls: Call[] }>,
+  // each request, with the id of the request of the worker's it was made for (X-Request-Id), or null
+  requests: Array<{ network: string, calls: Call[], requestId: string | null }>,
 };
 
 const REVERTED: NodeError = { code: 3, message: 'execution reverted', data: '0x' };
@@ -158,7 +159,7 @@ function fakeNode(snapshot: RegistrySnapshotV1, latest: Block, script: NodeScrip
     const network = new URL(request.url).pathname.split('/')[1]!;
     const body = await request.json() as Call | Call[];
     const calls = body instanceof Array ? body : [ body ];
-    requests.push({ network, calls });
+    requests.push({ network, calls, requestId: request.headers.get('X-Request-Id') });
     const hold = script.hold?.({ network, calls });
     if (hold === 'forever') {
       return new Promise<Response>(() => {});

@@ -41,6 +41,47 @@ interface HandlerContext {
   allowedHosts: string[],
   // deferred asynchronous activity that we don't want to wait on
   defer: (_: Promise<any>) => void,
+  // where the request's lines go (requestLog)
+  log: RequestLog,
+}
+
+/*
+ * The lines one request writes. Each ends with the network the request
+ * names and the request's id, as in
+ * "network=ethereum-mainnet requestId=9f1c…", so it still begins with the
+ * words a search for it looks for, and a search for the id finds every line
+ * of the request. The network is "unknown" until the handler has checked
+ * that the request names one.
+ */
+interface RequestLog {
+  network: string,
+  log:   (...parts: unknown[]) => void,
+  warn:  (...parts: unknown[]) => void,
+  error: (...parts: unknown[]) => void,
+}
+
+// an id the proxy writes into its lines as the caller sent it
+const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/*
+ * The log of a request, under the id its caller sent in X-Request-Id, as
+ * c3-api sends its own request's: an id of at most 64 letters, digits, "-"
+ * and "_". Anything else, which could put text of the caller's into the
+ * lines, is replaced by an id made here, as a request without one gets. The
+ * id is never sent on to a node provider: the handler builds those requests
+ * itself.
+ */
+export function requestLog(request: Request): RequestLog {
+  const sent      = request.headers.get('X-Request-Id') ?? '';
+  const requestId = REQUEST_ID.test(sent) ? sent : crypto.randomUUID();
+  const tail = () => `network=${log.network} requestId=${requestId}`;
+  const log: RequestLog = {
+    network: 'unknown',
+    log:   (...parts) => console.log(...parts, tail()),
+    warn:  (...parts) => console.warn(...parts, tail()),
+    error: (...parts) => console.error(...parts, tail()),
+  };
+  return log;
 }
 
 /*
@@ -51,7 +92,7 @@ export async function handleRequest(
   request: Request,
   context: HandlerContext,
 ): Promise<Response> {
-  const { kv, settings, endpoints, allowedAppKey, allowedHosts } = context;
+  const { kv, settings, endpoints, allowedAppKey, allowedHosts, log } = context;
 
   // requests to EVM-compatible JSON-RPC nodes must be POST requests.
   if (request.method !== 'POST') { // 405: Method Not Allowed
@@ -79,6 +120,8 @@ export async function handleRequest(
   if (Fallible.isFailure(network)) { // 404: Not Found
     return new Response(`unrecognized network`, { status: 404 });
   }
+  // every line from here on names it
+  log.network = KnownNetwork.canonicalNameOf(network);
 
   /*
    * extract the application key and validate that it is well-formed.
@@ -190,9 +233,9 @@ export async function handleRequest(
     if (selected != null) {
       nodeEndpoint = selected;
     } else { // otherwise, deactivate the invalid active-fallback
-      console.log(`performing deferred delete: ${prefix}:active-fallback`);
+      log.log(`performing deferred delete: ${prefix}:active-fallback`);
       context.defer(kv.delete(`${prefix}:active-fallback`).catch(error => {
-        console.error(`deferred delete failed: ${prefix}:active-fallback: ${(error as Error).message}`);
+        log.error(`deferred delete failed: ${prefix}:active-fallback: ${(error as Error).message}`);
       }));
     }
   }
@@ -269,11 +312,11 @@ export async function handleRequest(
     try {
       const responses = await performRpcs(rpcs, nodeEndpoint);
       const latency = timeSince(upstream_markStart);
-      console.log(`${nodeEndpoint.provider} responded in ${latency}ms`);
+      log.log(`${nodeEndpoint.provider} responded in ${latency}ms`);
       return responses;
     } catch (error) {
       const latency = timeSince(upstream_markStart);
-      console.log(`${nodeEndpoint.provider} failed in ${latency}ms`);
+      log.log(`${nodeEndpoint.provider} failed in ${latency}ms`);
       throw error;
     }
   }
@@ -283,7 +326,7 @@ export async function handleRequest(
   try {
     responses.push(...await performRpcs_reportLatency(rpcs, nodeEndpoint));
   } catch (error) { // 503: Service Unavailable (please retry)
-    console.error(`upstream error: ${(error as Error).message}`);
+    log.error(`upstream error: ${(error as Error).message}`);
     /*
      * It's possible a request can fail upstream, even though we validated
      * our JSON-RPC payloads. In that case:
@@ -312,8 +355,8 @@ export async function handleRequest(
       const retryAfter = settings.defaultRetryAfterUpstreamErrorSeconds;
       return retryResponse({ retryAfter });
     }
-    logFallback(nodeEndpoint, fallback, { expirationTtl });
-    activateFallback(fallback, { kv, prefix, expirationTtl, defer: context.defer });
+    logFallback(log, nodeEndpoint, fallback, { expirationTtl });
+    activateFallback(fallback, { kv, prefix, expirationTtl, defer: context.defer, log });
     /*
      * A batch the endpoint answered in part keeps those answers, whichever
      * setting retries it. Only the calls of the failed pieces are asked of
@@ -331,7 +374,7 @@ export async function handleRequest(
       try {
         responses.push(...answered, ...await performRpcs_reportLatency(failedCalls, fallback));
       } catch (error) {
-        console.error(`fallback-retry-all error: ${(error as Error).message}`);
+        log.error(`fallback-retry-all error: ${(error as Error).message}`);
         // respond 503 with Retry-After to encourage clients to retry.
         // TODO: per-app-key configurable settings.
         const retryAfter = settings.defaultRetryAfterUpstreamErrorSeconds;
@@ -361,7 +404,7 @@ export async function handleRequest(
     }
     const rpc = rpcs.find(({ id }) => id === response.id)!;
     erroredRpcs.push(rpc);
-    logRpcError({
+    logRpcError(log, {
       app,
       rpc,
       error: response.error,
@@ -381,12 +424,12 @@ export async function handleRequest(
     // const expirationTtl = settings.defaultFallbackExpirationTtlSeconds;
     const fallback = findNewProvider(nodeEndpoint, availableEndpoints);
     if (fallback != null) {
-      logFallback(nodeEndpoint, fallback, { expirationTtl: 0 });
+      logFallback(log, nodeEndpoint, fallback, { expirationTtl: 0 });
       // activateFallback(fallback, { kv, prefix, expirationTtl, defer: context.defer });
       try {
         retried.push(...await performRpcs_reportLatency(retrying, fallback));
       } catch (error) {
-        console.error(`fallback-retry-only-failed error: ${(error as Error).message}`);
+        log.error(`fallback-retry-only-failed error: ${(error as Error).message}`);
         if (error instanceof PartlyAnswered) {
           retried.push(...error.answered);
         }
@@ -412,7 +455,7 @@ export async function handleRequest(
           continue;
         }
         erroredResponses.push(response);
-        logRpcError({
+        logRpcError(log, {
           app,
           rpc,
           error: response.error,
@@ -490,11 +533,12 @@ function findNewProvider(
 }
 
 function logFallback(
+  log: RequestLog,
   failedEndpoint: ProviderEndpoint,
   fallback: ProviderEndpoint,
   { expirationTtl }: { expirationTtl: number }
 ) {
-  console.log(
+  log.log(
     `!! ${failedEndpoint.provider} failed,`
     + ` falling back on ${fallback.provider}`
     + ` for ${expirationTtl}s start [${(new Date()).toISOString()}]`
@@ -509,6 +553,7 @@ function activateFallback(
     // runtime bindings
     kv:    HandlerContext['kv'],
     defer: HandlerContext['defer'],
+    log:   HandlerContext['log'],
   }
 ) {
   /*
@@ -516,13 +561,13 @@ function activateFallback(
    * write itself, so the runtime keeps the invocation alive until it settles;
    * nothing waits on its outcome, so a write that fails is logged here.
    */
-  console.log(`performing deferred write: ${prefix}:active-fallback`);
+  context.log.log(`performing deferred write: ${prefix}:active-fallback`);
   context.defer(kv.put(
     `${prefix}:active-fallback`,
     JSON.stringify(fallback),
     { expirationTtl },
   ).catch(error => {
-    console.error(`deferred write failed: ${prefix}:active-fallback: ${(error as Error).message}`);
+    context.log.error(`deferred write failed: ${prefix}:active-fallback: ${(error as Error).message}`);
   }));
 }
 
@@ -539,7 +584,7 @@ function retryResponse({
   });
 }
 
-function logRpcError({ app, rpc, error, network, endpoint }: {
+function logRpcError(log: RequestLog, { app, rpc, error, network, endpoint }: {
   app:      string,
   rpc:      jsonRpc.Request,
   error:    jsonRpc.Error,
@@ -547,7 +592,7 @@ function logRpcError({ app, rpc, error, network, endpoint }: {
   endpoint: ProviderEndpoint,
 }) {
     // FIXME(jordan): use a debug logger that can toggle on/off
-    console.warn(`json-rpc error:`, {
+    log.warn(`json-rpc error:`, {
       app,
       network,
       provider: endpoint.provider,

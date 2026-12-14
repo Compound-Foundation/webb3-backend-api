@@ -838,6 +838,14 @@ computation engine to produce a response. The entrypoint adds the security
 headers to every response, and what each kind of route answers a browser
 with is in [./src/http/cors.ts](./src/http/cors.ts).
 
+The entrypoint also gives every request an id first, and every response
+carries it in `X-Request-Id`. The request is answered under it
+([./lib/request-id.ts](./lib/request-id.ts)), so each call it makes to the
+node provider proxy carries the id in the same header, and the proxy's lines
+name it; no other service the worker calls is sent it. A Cron invocation
+gets an id of its own in the same way, which the lines of its import carry
+as well.
+
 Basically:
 `curl /example -> entrypoint -> router -> handler -> Response`.
 
