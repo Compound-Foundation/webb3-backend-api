@@ -219,8 +219,10 @@ A node provider bills each call of a batch, not the request that carries
 it, so the reads of one block go to the node as one call of Multicall3's
 `aggregate3`, a hundred reads at most (`lib/computations/evm/multicall.ts`).
 The subrequests above stay as they are. Every read the API makes is answered
-as the node answers it alone, a revert as a revert, except that a read the
-node could not serve fails the other reads of its call with it.
+as the node answers it alone, a revert as a revert, except that a revert's
+message is written as Geth writes it, `execution reverted` and the reason of
+an `Error(string)`, and a read the node could not serve fails the other reads
+of its call with it.
 `FLAGS_MULTICALL_ENABLED` set to `0` sends every read as a call of its own
 again.
 

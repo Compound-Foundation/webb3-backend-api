@@ -9,7 +9,7 @@ interface FullFlags {
   batchingEnabled:         boolean;
   evaluatorAlgorithm:      EvaluatorAlgorithm;
   ethComputationIndexBias: EthComputationIndexBias;
-  multicallEnabled:        boolean;
+  isMulticallEnabled:      boolean;
   // test flags
   testRegenerateDump:         boolean;
   testRegenerateCacheSeed:    boolean;
@@ -29,7 +29,7 @@ const defaults: ((_: SomeFlags) => FullFlags) = ({
   batchingEnabled    = false,
   evaluatorAlgorithm = 'recursive',
   // the reads of a block go to the node packed into Multicall3 (computations/evm/multicall.ts)
-  multicallEnabled   = true,
+  isMulticallEnabled = true,
   // test flags
   testRegenerateDump         = false,
   testRegenerateCacheSeed    = false,
@@ -43,7 +43,7 @@ const defaults: ((_: SomeFlags) => FullFlags) = ({
   // toggled flags
   batchingEnabled,
   evaluatorAlgorithm,
-  multicallEnabled,
+  isMulticallEnabled,
   ethComputationIndexBias: (ethComputationIndexBias ?? (
     [ 'test', 'local' ].includes(environment) // TODO(jordan): make test work separately from local
       ? 'Everything' // index everything in test / locally
@@ -121,7 +121,7 @@ const envFlagParsers: EnvParsers = {
     return isEvaluatorAlgorithm(value) ? { evaluatorAlgorithm: value } : {};
   },
   FLAGS_MULTICALL_ENABLED(value) {
-    return { multicallEnabled: parseBooleanEnv(value) };
+    return { isMulticallEnabled: parseBooleanEnv(value) };
   },
   // test flags
   TEST_FLAGS_ALLOW_FETCH_PASSTHROUGH(value) {

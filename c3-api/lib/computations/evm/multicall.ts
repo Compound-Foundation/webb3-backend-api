@@ -205,9 +205,9 @@ function revertOf(data: string): jsonRpc.Error {
   return { code: 3, message: reason === undefined ? 'execution reverted' : `execution reverted: ${reason}`, data };
 }
 
-// the reason of an Error(string)
+// the reason of an Error(string), whatever the case of the hex it came in
 function reasonOf(data: string): string | undefined {
-  if (!data.startsWith('0x08c379a0')) {
+  if (data.slice(0, 10).toLowerCase() !== '0x08c379a0') {
     return undefined;
   }
   const { uint, bytes } = reader(`0x${data.slice(10)}`);
@@ -235,41 +235,42 @@ function encodeAggregate3(reads: Read[]): string {
   return `${AGGREGATE3}${word(32)}${word(elements.length)}${offsets.join('')}${elements.join('')}`;
 }
 
-// what aggregate3 answered for `count` reads, or undefined for anything else
+/*
+ * What aggregate3 answered for `count` reads, or undefined for anything else.
+ * The result is read only as Solidity lays it out: the array right after its
+ * offset, the offsets of its elements after its length, each element where
+ * the one before it ends, its data right after its head and padded with zeros
+ * to whole words, and nothing after the last. Any other layout, which only a
+ * node that is wrong or did not run aggregate3 answers, is no result, so the
+ * reads fail as not served rather than with values read out of it.
+ */
 function decodeAggregate3(result: Json.Value | undefined, count: number): Array<{ success: boolean, returnData: string }> | undefined {
   if (typeof(result) !== 'string' || !BYTES.test(result)) {
     return undefined;
   }
-  const { uint, bytes } = reader(result);
-  const array = uint(0);
-  if (array === undefined || uint(array) !== count) {
+  const { size, uint, bytes } = reader(result);
+  if (uint(0) !== 32 || uint(32) !== count) {
     return undefined;
   }
-  // element `index` of the array, whose offsets follow its length and count from there
-  const element = (index: number) => {
-    const offset = uint(array + 32 + 32 * index);
-    if (offset === undefined) {
-      return undefined;
-    }
-    const at      = array + 32 + offset;
-    const success = uint(at);
-    const data    = uint(at + 32);
-    if ((success !== 0 && success !== 1) || data === undefined) {
-      return undefined;
-    }
-    const length     = uint(at + data);
-    const returnData = length === undefined ? undefined : bytes(at + data + 32, length);
-    return returnData === undefined ? undefined : { success: success === 1, returnData };
-  };
   const answers: Array<{ success: boolean, returnData: string }> = [];
+  // where the next element begins; the offsets count from the end of the array's length, at byte 64
+  let at = 64 + 32 * count;
   for (let index = 0; index < count; index++) {
-    const answer = element(index);
-    if (answer === undefined) {
+    const success = uint(at);
+    const length  = uint(at + 64);
+    if (uint(64 + 32 * index) !== at - 64 || (success !== 0 && success !== 1) || uint(at + 32) !== 64 || length === undefined) {
       return undefined;
     }
-    answers.push(answer);
+    const padded     = Math.ceil(length / 32) * 32;
+    const returnData = bytes(at + 96, length);
+    const padding    = bytes(at + 96 + length, padded - length);
+    if (returnData === undefined || padding === undefined || !/^0x(?:00)*$/.test(padding)) {
+      return undefined;
+    }
+    answers.push({ success: success === 1, returnData });
+    at += 96 + padded;
   }
-  return answers;
+  return at === size ? answers : undefined;
 }
 
 /*
@@ -281,6 +282,7 @@ function reader(hex: string) {
   const body = hex.slice(2);
   const size = body.length / 2;
   return {
+    size,
     uint(at: number): number | undefined {
       if (!Number.isSafeInteger(at) || at < 0 || at + 32 > size || !/^0{48}$/.test(body.slice(at * 2, at * 2 + 48))) {
         return undefined;

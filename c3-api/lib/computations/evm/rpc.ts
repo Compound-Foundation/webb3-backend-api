@@ -25,10 +25,10 @@ type EvmRpc = Compute.Batch.Spec<{
  * each as the node would answer it alone. evmRpcUnpacked sends every call
  * as it is: FLAGS_MULTICALL_ENABLED=0 puts it in evmRpc's place (evm.ts).
  */
-const evmRpc         = implementation({ packed: true });
-const evmRpcUnpacked = implementation({ packed: false });
+const evmRpc         = implementation({ shouldPack: true });
+const evmRpcUnpacked = implementation({ shouldPack: false });
 
-function implementation({ packed }: { packed: boolean }) {
+function implementation({ shouldPack }: { shouldPack: boolean }) {
   return Compute.Batch.Functor<EvmRpc>({}).implement({
     version: 1,
     async key(name, { items, ...context }) {
@@ -43,7 +43,7 @@ function implementation({ packed }: { packed: boolean }) {
         endpoint: Eth.nodeEndpoint(frame.nodeHost, frame.nodeKey, frame.network),
         headers: { origin: frame.apiHost },
       });
-      const packing = packed ? Multicall.pack(frame.network, items) : undefined;
+      const packing = shouldPack ? Multicall.pack(frame.network, items) : undefined;
       if (packing === undefined) {
         return post(items);
       }

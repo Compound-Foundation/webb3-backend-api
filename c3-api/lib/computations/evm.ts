@@ -41,11 +41,11 @@ import type * as Evaluator from '../symbolic/evaluator.js';
  * FLAGS_MULTICALL_ENABLED is 0.
  */
 export function applyFlags(
-  { ethComputationIndexBias, multicallEnabled }: Pick<Flags.FullFlags, 'ethComputationIndexBias' | 'multicallEnabled'>,
+  { ethComputationIndexBias, isMulticallEnabled }: Pick<Flags.FullFlags, 'ethComputationIndexBias' | 'isMulticallEnabled'>,
   computations: Evaluator.Computations<Evm>,
 ): Evaluator.Computations<Evm> {
   const biased = applyIndexBias(ethComputationIndexBias, computations);
-  return multicallEnabled ? biased : { ...biased, evmRpc: evmRpcUnpacked };
+  return isMulticallEnabled ? biased : { ...biased, evmRpc: evmRpcUnpacked };
 }
 
 export function applyIndexBias(

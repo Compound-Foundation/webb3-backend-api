@@ -102,12 +102,60 @@ t.test('what is not the result of aggregate3 is no result', async t => {
   }
 });
 
+/*
+ * Solidity lays a result out one way only. A node that answers in any other
+ * layout is wrong, or did not run aggregate3, and nothing it answered is read
+ * as a read's answer: not an element read from the offsets themselves, not
+ * one element as two reads, and not a word moved anywhere the layout fixes.
+ */
+t.test('the result of aggregate3 is read only as Solidity lays it out', async t => {
+  const answers = [
+    { success: true,  returnData: totalSupply },
+    { success: false, returnData: '0x' },
+    { success: true,  returnData: `0x${'ab'.repeat(33)}` },
+  ];
+  const result = AGGREGATE3.encodeFunctionResult('aggregate3', [ answers.map(({ success, returnData }) => [ success, returnData ]) ]);
+  t.strictSame(decodeAggregate3(result, answers.length), answers, 'as ethers lays it out');
+
+  const words = result.slice(2).match(/.{64}/g)!;
+  const word  = (value: number) => value.toString(16).padStart(64, '0');
+  const with_ = (at: number, value: string) => `0x${words.map((other, index) => index === at ? value : other).join('')}`;
+  t.equal(decodeAggregate3(`0x${word(32)}${word(2)}${word(0)}${word(0)}`, 2), undefined, 'two elements read from the offsets themselves');
+  t.equal(decodeAggregate3(with_(3, words[2]!), answers.length), undefined, 'two reads answered from one element');
+  t.equal(decodeAggregate3(`${result}${word(0)}`, answers.length), undefined, 'a word after the last element');
+  t.equal(decodeAggregate3(with_(8, `${totalSupply.slice(2)}${'0'.repeat(55)}1`), answers.length), undefined, 'padding that is not zeros');
+
+  // the words that place the others: the array's offset and length, the offsets of its elements, and where each element's data begins and how long it is
+  const placing = [ 0, 1 ];
+  let element = 2 + answers.length;
+  answers.forEach(({ returnData }, index) => {
+    placing.push(2 + index, element + 1, element + 2);
+    element += 3 + Math.ceil((returnData.length - 2) / 64);
+  });
+  t.equal(element, words.length, 'every word of the result is counted');
+  for (const at of placing) {
+    const value = Number.parseInt(words[at]!, 16);
+    for (const moved of new Set([ 0, value - 32, value + 32 ])) {
+      if (moved >= 0 && moved !== value) {
+        t.equal(decodeAggregate3(with_(at, word(moved)), answers.length), undefined, `word ${at} moved from ${value} to ${moved}`);
+      }
+    }
+  }
+
+  const upper = `0x${result.slice(2).toUpperCase()}`;
+  t.strictSame(decodeAggregate3(upper, answers.length)?.map(({ success, returnData }) => ({ success, returnData: returnData.toLowerCase() })),
+    answers, 'whatever the case of its hex');
+});
+
 t.test('a read that reverted is answered as a node answers a revert', async t => {
   t.strictSame(revertOf(reason('Insufficient balance')),
     { code: 3, message: 'execution reverted: Insufficient balance', data: reason('Insufficient balance') }, 'with the reason of an Error(string)');
   t.strictSame(revertOf('0x13be252b'), { code: 3, message: 'execution reverted', data: '0x13be252b' }, 'and without one for any other data');
   t.strictSame(revertOf('0x'), { code: 3, message: 'execution reverted', data: '0x' }, 'or none');
   t.strictSame(revertOf('0x08c379a0'), { code: 3, message: 'execution reverted', data: '0x08c379a0' }, 'or an Error(string) with no string');
+  const upper = `0x${reason('Insufficient balance').slice(2).toUpperCase()}`;
+  t.strictSame(revertOf(upper), { code: 3, message: 'execution reverted: Insufficient balance', data: upper },
+    'with the reason whatever the case of the hex, and the data as it came');
   for (const data of [ reason('no'), '0x13be252b', '0x' ]) {
     t.ok(jsonRpc.isExecutionReverted(revertOf(data)), `a revert for ${data.slice(0, 10)}`);
   }
@@ -241,8 +289,8 @@ t.test('packed reads are answered as the same reads sent one call each', async t
 });
 
 t.test('FLAGS_MULTICALL_ENABLED=0 sends every read as a call of its own', async t => {
-  t.equal(Flags.parseWithDefaults({}).multicallEnabled, true, 'which is packed by default');
-  t.equal(Flags.parseWithDefaults({ FLAGS_MULTICALL_ENABLED: '0' }).multicallEnabled, false);
+  t.equal(Flags.parseWithDefaults({}).isMulticallEnabled, true, 'which is packed by default');
+  t.equal(Flags.parseWithDefaults({ FLAGS_MULTICALL_ENABLED: '0' }).isMulticallEnabled, false);
   t.equal(evm.applyFlags(Flags.parseWithDefaults({}), evm).evmRpc, evm.evmRpc);
   t.equal(evm.applyFlags(Flags.parseWithDefaults({ FLAGS_MULTICALL_ENABLED: '0' }), evm).evmRpc, evmRpcUnpacked);
   t.equal(evm.applyFlags(Flags.parseWithDefaults({ FLAGS_MULTICALL_ENABLED: '0', FLAGS_ETH_COMPUTATION_INDEX_BIAS: 'Everything' }), evm).ethCall.index,
