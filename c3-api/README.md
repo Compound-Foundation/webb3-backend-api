@@ -215,6 +215,15 @@ subrequests for the 29 markets of the source over 30 days. A `[limits]`
 section changes them for one Worker, for example to a million subrequests
 and 60 seconds of CPU an invocation.
 
+A node provider bills each call of a batch, not the request that carries
+it, so the reads of one block go to the node as one call of Multicall3's
+`aggregate3`, a hundred reads at most (`lib/computations/evm/multicall.ts`).
+The subrequests above stay as they are. Every read the API makes is answered
+as the node answers it alone, a revert as a revert, except that a read the
+node could not serve fails the other reads of its call with it.
+`FLAGS_MULTICALL_ENABLED` set to `0` sends every read as a call of its own
+again.
+
 # The Comet Market Registry
 
 Markets, their tokens, and their price feeds come from the registry in
@@ -693,6 +702,11 @@ NOTE that the node endpoint for the network _must_ support all of the
 requires `eth_call` support; `lib/computations/evm/eth-get-logs.ts`
 requires `eth_getLogs` support, with arbitrarily-sized block ranges; and
 so on.
+
+Reads are packed into Multicall3 from the block it was deployed at on the
+network: add that block to `DEPLOYED_AT` in
+`lib/computations/evm/multicall.ts`, or every read of the network goes as a
+call of its own.
 
 1. Adding a network description
 

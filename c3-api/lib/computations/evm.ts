@@ -30,8 +30,23 @@ export {
  */
 import * as Index          from '../symbolic/index.js';
 import { composeIndex }    from './evm/eth-get-block.js';
+import { evmRpcUnpacked }  from './evm/rpc.js';
 import type * as Flags     from '../flags.js';
 import type * as Evaluator from '../symbolic/evaluator.js';
+
+/*
+ * The evm computations as the flags have them: indexed as
+ * FLAGS_ETH_COMPUTATION_INDEX_BIAS says, and with every read sent as a call
+ * of its own, rather than packed into Multicall3 (evm/multicall.ts), when
+ * FLAGS_MULTICALL_ENABLED is 0.
+ */
+export function applyFlags(
+  { ethComputationIndexBias, multicallEnabled }: Pick<Flags.FullFlags, 'ethComputationIndexBias' | 'multicallEnabled'>,
+  computations: Evaluator.Computations<Evm>,
+): Evaluator.Computations<Evm> {
+  const biased = applyIndexBias(ethComputationIndexBias, computations);
+  return multicallEnabled ? biased : { ...biased, evmRpc: evmRpcUnpacked };
+}
 
 export function applyIndexBias(
   bias:         Flags.EthComputationIndexBias,

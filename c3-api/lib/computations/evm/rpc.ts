@@ -1,11 +1,14 @@
 import * as Eth      from '../../eth-constants.js';
 import * as jsonRpc  from '../../json-rpc.js';
+import * as Fallible from '../../fallible/fallible.js';
 import { keccak256 } from '../../hash.js';
 
 import * as Key     from '../../symbolic/key.js';
 import * as Compute from '../../symbolic/computation.js';
 
 import * as KnownNetwork from '../../well-known/networks/network.js';
+
+import * as Multicall from './multicall.js';
 
 import type * as Json from '../../json-types.js';
 
@@ -16,22 +19,39 @@ type EvmRpc = Compute.Batch.Spec<{
   returns: jsonRpc.Response<Json.Value>[],
 }>;
 
-const evmRpc = Compute.Batch.Functor<EvmRpc>({}).implement({
-  version: 1,
-  async key(name, { items, ...context }) {
-    return Key.toKey(name, {
-      itemHash: keccak256(JSON.stringify(items)),
-      ...context,
-    });
-  },
-  async compute({ frame, items }) {
-    return jsonRpc.postBatch({
-      calls:    items,
-      endpoint: Eth.nodeEndpoint(frame.nodeHost, frame.nodeKey, frame.network),
-      headers: { origin: frame.apiHost },
-    });
-  },
-});
+/*
+ * The calls of a batch go to the node in one request, with the reads of each
+ * block packed into one call of Multicall3 (multicall.ts), and are answered
+ * each as the node would answer it alone. evmRpcUnpacked sends every call
+ * as it is: FLAGS_MULTICALL_ENABLED=0 puts it in evmRpc's place (evm.ts).
+ */
+const evmRpc         = implementation({ packed: true });
+const evmRpcUnpacked = implementation({ packed: false });
+
+function implementation({ packed }: { packed: boolean }) {
+  return Compute.Batch.Functor<EvmRpc>({}).implement({
+    version: 1,
+    async key(name, { items, ...context }) {
+      return Key.toKey(name, {
+        itemHash: keccak256(JSON.stringify(items)),
+        ...context,
+      });
+    },
+    async compute({ frame, items }) {
+      const post = (calls: jsonRpc.Call[]) => jsonRpc.postBatch({
+        calls,
+        endpoint: Eth.nodeEndpoint(frame.nodeHost, frame.nodeKey, frame.network),
+        headers: { origin: frame.apiHost },
+      });
+      const packing = packed ? Multicall.pack(frame.network, items) : undefined;
+      if (packing === undefined) {
+        return post(items);
+      }
+      const responses = await post(packing.calls);
+      return Fallible.isFailure(responses) ? responses : packing.answers(Fallible.must(responses));
+    },
+  });
+}
 
 /*
  * A call the node answered with an error that is not a revert: a rate limit,
@@ -43,4 +63,4 @@ function notServed(method: string, error: jsonRpc.Error): jsonRpc.NotServed {
   return new jsonRpc.NotServed(`${method}: call error: ${jsonRpc.formatError(error)}`, { cause: error });
 }
 
-export { EvmRpc, evmRpc, notServed };
+export { EvmRpc, evmRpc, evmRpcUnpacked, notServed };

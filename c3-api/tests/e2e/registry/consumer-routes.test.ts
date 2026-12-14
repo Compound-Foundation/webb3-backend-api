@@ -14,6 +14,7 @@ import { streamEventsOf } from '../../../src/transaction-history-handler/transac
 
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import * as mock from '../../util/mock/mock.js';
+import { type Answer, answerAggregate3, isAggregate3 } from '../../util/multicall.js';
 import { makeTestEnv } from '../../util/test-env.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import { fixtureCatalog, loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
@@ -67,12 +68,13 @@ function nodeDown(env: Env, network: KnownNetwork.Name): void {
     .returns('upstream error', { status: 503, headers: { 'Retry-After': '5' } });
 }
 
-type Call = { id: number, method: string };
+type Call = { id: number, method: string, params: any[] };
 
 /*
  * A node in place of the mock for the length of `run`, which answers each call
  * of every request as `answer` says, however many requests the route makes,
- * and reports the URLs it was asked at.
+ * and each read of an aggregate3 call so too (multicall.ts), and reports the
+ * URLs it was asked at.
  */
 async function answering(
   answer: (call: Call) => object,
@@ -84,7 +86,11 @@ async function answering(
     const request = new Request(input, init);
     asked.push(request.url);
     const calls = await request.json() as Call[];
-    return new Response(JSON.stringify(calls.map(call => ({ jsonrpc: '2.0', id: call.id, ...answer(call) }))));
+    return new Response(JSON.stringify(calls.map(call => ({
+      jsonrpc: '2.0',
+      id:      call.id,
+      ...(isAggregate3(call) ? answerAggregate3(call, read => answer(read as Call) as Answer) : answer(call)),
+    }))));
   }) as typeof globalThis.fetch;
   try {
     return { response: await run(), asked };

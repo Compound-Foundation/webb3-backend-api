@@ -26,6 +26,7 @@ import {
 import { consoleLines } from '../util/console.js';
 import { type Call, type Read, fakeNode, serve } from '../util/fake-node.js';
 import { MemoryKv } from '../util/kv.js';
+import { packedCount } from '../util/multicall.js';
 import { fixtureCatalog, loadRegistrySnapshotFixture } from '../util/registry-fixture.js';
 
 import '../../shim/node-self.js';
@@ -179,6 +180,8 @@ t.test('a cold history of every market makes three node requests per market, two
     reads.map(({ calls }) => calls.length),
     'and sends no call twice',
   );
+  t.strictSame(node.requests.map(({ sent }) => sent), node.requests.map(({ calls }) => packedCount(calls)),
+    'the reads of each block in one call of Multicall3');
 
   const kv = asked.get + asked.put;
   t.ok(node.requests.length + kv < 10_000,
