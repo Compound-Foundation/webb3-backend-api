@@ -112,9 +112,10 @@ summaries, their history, the rewards routes and `/account/{address}/rewards`
 { "chain_id": 1, "comet": { "address": "0xe85d…9293" }, "status": "error", "message": "execution reverted" }
 ```
 
-Where the price read reverted, the message is `execution reverted`, followed
-by the reason where the contract reverted with an `Error(string)`, as Geth
-words it.
+Where the price read reverted, the message is the node's, except where the
+read was packed with other reads of its block into one call of Multicall3:
+there it is written as Geth writes it, `execution reverted` followed by the
+reason where the contract reverted with an `Error(string)`.
 
 `/market/{network}/{address}/rewards/summary` names no market in its answer,
 so its `error` is `{ "status": "error", "message": … }` alone.
