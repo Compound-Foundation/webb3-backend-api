@@ -1110,7 +1110,7 @@ test('the proxy keeps an id it can write as it came, makes one for any other, an
   const endpoints = providers.instantiate(env);
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const longest = 'a1-_'.repeat(16);
-  for (const [ what, sent, kept ] of [
+  for (const [ description, sentId, shouldKeep ] of [
     [ 'a UUID, as c3-api sends',                  '9f1c2b7e-3d4a-4c5b-8e6f-7a8b9c0d1e2f', true  ],
     [ '64 letters, digits, "-" and "_"',          longest,                                true  ],
     [ 'one character more',                       `${longest}b`,                          false ],
@@ -1129,17 +1129,17 @@ test('the proxy keeps an id it can write as it came, makes one for any other, an
     const response = await Api.fetch(jsonRpc.preparePost({
       endpoint: `http://node-provider.test.local/ethereum-mainnet`,
       call:     { method: 'eth_blockNumber', params: [] },
-      headers:  sent === null ? {} : { 'X-Request-Id': sent },
+      headers:  sentId === null ? {} : { 'X-Request-Id': sentId },
     }), env);
-    assert.equal(response.status, 200, `a request with ${what} is answered`);
+    assert.equal(response.status, 200, `a request with ${description} is answered`);
     const written = lines().slice(before);
     assert.equal(written.length, 1, 'with one line');
     const id = written[0].match(/ network=ethereum-mainnet requestId=(\S+)$/)?.[1];
-    if (kept) {
-      assert.equal(id, sent, `${what} is kept`);
+    if (shouldKeep) {
+      assert.equal(id, sentId, `${description} is kept`);
     } else {
-      assert.match(id ?? '', UUID, `${what} is replaced by one made here`);
-      assert.ok(sent === null || sent === '' || !written[0].includes(sent), 'and nothing of it is written');
+      assert.match(id ?? '', UUID, `${description} is replaced by one made here`);
+      assert.ok(sentId === null || sentId === '' || !written[0].includes(sentId), 'and nothing of it is written');
     }
     assert.equal(upstream, null, 'the provider is sent no id');
   }

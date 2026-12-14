@@ -251,7 +251,7 @@ const handler = {
     /*
      * One id for the invocation, as a request has one. Everything it runs
      * runs under it (lib/request-id.ts), so its calls to the node provider
-     * proxy carry it, and the import puts it on each line it logs, as it puts
+     * proxy carry it, and the outcome the import logs names it, as it names
      * an administrative sync's.
      */
     const requestId = crypto.randomUUID();

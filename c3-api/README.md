@@ -843,8 +843,8 @@ carries it in `X-Request-Id`. The request is answered under it
 ([./lib/request-id.ts](./lib/request-id.ts)), so each call it makes to the
 node provider proxy carries the id in the same header, and the proxy's lines
 name it; no other service the worker calls is sent it. A Cron invocation
-gets an id of its own in the same way, which the lines of its import carry
-as well.
+gets an id of its own in the same way, which its calls carry and the outcome
+its import logs names.
 
 Basically:
 `curl /example -> entrypoint -> router -> handler -> Response`.

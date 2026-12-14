@@ -1,6 +1,10 @@
 import t, { Test } from 'tap';
 
+import { readFileSync } from 'node:fs';
+
 import C3Api, { Env } from '../../entrypoint.js';
+
+import { gitBlobSha } from '../../src/registry/source/github.js';
 
 import { consoleLines } from '../util/console.js';
 import { fakeChain } from '../util/fake-chain.js';
@@ -16,7 +20,7 @@ import '../../shim/node-self.js';
  * carries it in X-Request-Id, an error's body the same one; every call the
  * request makes to the node provider proxy carries it, and no call to
  * anything else does. A Cron invocation has one id as a request does, for
- * its calls to the proxy and for the lines its import logs.
+ * its calls to the proxy and for the line that logs its outcome.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -147,10 +151,10 @@ function sent(t: Test, answer: (request: Request) => Promise<Response>): Array<{
  * The Cron's first invocation of a day reads the chain: the check of the
  * version on asks the node through the proxy, and the import asks GitHub
  * for the commit, which is the one the version on was imported from. The
- * calls to the proxy share one id, the lines the import logs carry it, and
- * GitHub is sent none. The next day's invocation has an id of its own.
+ * calls to the proxy share one id, the outcome the import logs names it,
+ * and GitHub is sent none. The next day's invocation has an id of its own.
  */
-t.test('a Cron invocation has one id, for its calls to the node and the lines of its import', async t => {
+t.test('a Cron invocation has one id, for its calls to the node and the outcome of its import', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
   const chain = fakeChain(registry.snapshot);
@@ -179,4 +183,46 @@ t.test('a Cron invocation has one id, for its calls to the node and the lines of
   const next = new Set(toNode().map(({ requestId }) => requestId));
   t.equal(next.size, 1, 'reads the chain under one id too');
   t.not([ ...next ][0], id, 'an id of its own');
+});
+
+/*
+ * An import that fails: the source has moved on to a commit whose one root
+ * names a market the node provider proxy serves no read of. The invocation
+ * still logs its outcome under the id its calls to the proxy carried, which
+ * is how its lines are found, the failed root's among them.
+ */
+t.test('a Cron invocation whose root fails logs its outcome under the id of its calls', async t => {
+  const registry = await activeRegistryDatabase();
+  t.teardown(() => registry.dispose());
+  const root    = 'deployments/mainnet/usdc/roots.json';
+  const content = readFileSync('./tests/fixtures/registry/source/roots/mainnet-usdc.json', 'utf8');
+  const blobSha = await gitBlobSha(content);
+  // a commit other than the one the version on was imported from
+  const commit  = 'b'.repeat(40);
+  const requests = sent(t, async request => {
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith('/commits/main')) {
+      return new Response(commit);
+    }
+    if (pathname.includes('/git/trees/')) {
+      return Response.json({ truncated: false, tree: [ { path: root, type: 'blob', sha: blobSha, size: content.length } ] });
+    }
+    if (pathname.endsWith(root)) {
+      return new Response(content);
+    }
+    // the proxy, which serves none of the market's reads
+    return new Response('no provider answered', { status: 503 });
+  });
+  const lines = consoleLines(t, [ 'log', 'warn', 'error' ]);
+  const env   = makeTestEnv({ DEBUG: '', APP_DB: registry.db, kv_registry: MemoryKv({}) });
+
+  await cron(env, Date.now());
+  const ids = new Set(requests.filter(({ host }) => host === env.NODE_PROXY_HOST).map(({ requestId }) => requestId));
+  t.equal(ids.size, 1, 'the invocation asks the proxy under one id');
+  const [ id ] = [ ...ids ] as [ string ];
+  t.match(id, UUID);
+  t.ok(lines.includes('registry root failed') && lines.some(line => line.includes(`rootPath: '${root}'`)), 'the root fails');
+  const outcome = lines.filter(line => line.includes('registrySync'));
+  t.equal(outcome.length, 1, 'the invocation logs its outcome');
+  t.ok(outcome[0]?.includes(`requestId: '${id}'`), 'which names the id');
 });

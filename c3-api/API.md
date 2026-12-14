@@ -51,7 +51,9 @@ Any other value of `testnets` leaves them out, as it always has.
 ## Request ids
 
 Every answer carries the id the worker gave its request, whatever it
-answers — a success, an error or a preflight — and a browser can read it:
+answers — a success, an error or a preflight. A script of another origin can
+read it in any answer but a preflight and those of the administrative routes,
+which have no CORS headers:
 
 ```
 X-Request-Id: 4f6c1a2e-…
