@@ -9,6 +9,9 @@ import '../../shim/node-self.js';
 import * as JsonRpc from '../../lib/json-rpc/json-rpc.js';
 let jsonRpc = JsonRpc;
 
+// how the transaction history's reader of logs takes a failure: as a range to read again in parts, or not
+import { isLogsTooLarge } from '../../lib/computations/evm/eth-get-logs.js';
+
 import * as mock from '../util/mock/mock.js';
 declare var fetch: mock.Fetch;
 
@@ -268,6 +271,87 @@ t.test('an answer that breaks off is a request the node did not serve', async t 
       t.same([ (failure as JsonRpc.NotServed).status, (failure as JsonRpc.NotServed).retryAfter ], began,
         'and the status and wait it began with, when the status was an error');
     }
+  }
+});
+
+/*
+ * A reader that takes at most `maxBytes` of an answer stops there: a longer
+ * answer fails as BodyTooLarge, a request the node did not serve in a size
+ * the reader holds, and the rest of it is cancelled, unread. An answer within
+ * the limit is the answer, read across its chunks.
+ */
+t.test('an answer longer than maxBytes fails as BodyTooLarge, and the rest is not read', async t => {
+  const endpoint = 'https://node-provider.test.local/base-mainnet/node-proxy-key';
+  const call: JsonRpc.Call = { method: 'eth_getLogs', params: [ {} ] };
+  const hashes = Array.from({ length: 1_000 }, (_, index) => `0x${index.toString(16).padStart(64, '0')}`);
+  const bytes  = new TextEncoder().encode(JSON.stringify([ { jsonrpc: '2.0', id: 0, result: hashes } ]));
+  for (const maxBytes of [ bytes.length, 2_000 ]) {
+    let pulled = 0;
+    let cancelled = false;
+    const chunked = JsonRpc.configure({
+      fetch: async () => new Response(new ReadableStream({
+        pull(controller) {
+          if (pulled >= bytes.length) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(bytes.slice(pulled, pulled + 1_000));
+          pulled += 1_000;
+        },
+        cancel() { cancelled = true; },
+      })),
+    });
+    const outcome = await chunked.postBatch({ endpoint, calls: [ call ], maxBytes }).then(answer => answer, (error: unknown) => error);
+    if (maxBytes === bytes.length) {
+      t.same((outcome as JsonRpc.Response[]).map(response => response.result), [ hashes ], `an answer of ${maxBytes} bytes, its limit, is read whole across its chunks`);
+    } else {
+      t.ok(JsonRpc.isBodyTooLarge(outcome), `a longer one fails as BodyTooLarge (${bytes.length} bytes, ${maxBytes} taken)`);
+      t.ok(JsonRpc.isNotServed(outcome), 'which is a request the node did not serve, for a caller that reads no smaller parts');
+      t.ok(cancelled && pulled <= maxBytes + 2_000, 'and the rest of it is cancelled, unread', { pulled });
+    }
+  }
+});
+
+/*
+ * An error page longer than maxBytes, as a gateway can answer a 503 with, is
+ * a request the node did not serve, as an error page of any length is: it
+ * fails with its status and the wait it asked for, not as an answer too long,
+ * whose range a reader of logs would ask for again at once in smaller parts.
+ * It is read no further than maxBytes all the same. An answer as long with a
+ * status that is not an error is still one too long.
+ */
+t.test('an error status with a body longer than maxBytes is a request the node did not serve', async t => {
+  const endpoint = 'https://node-provider.test.local/base-mainnet/node-proxy-key';
+  const call: JsonRpc.Call = { method: 'eth_getLogs', params: [ {} ] };
+  const bytes = new TextEncoder().encode(`<html>${'<p>the gateway timed out</p>'.repeat(1_000)}</html>`);
+  for (const [ status, headers ] of [ [ 503, { 'Retry-After': '30' } ], [ 200, {} ] ] as const) {
+    let pulled = 0;
+    let cancelled = false;
+    const chunked = JsonRpc.configure({
+      fetch: async () => new Response(new ReadableStream({
+        pull(controller) {
+          if (pulled >= bytes.length) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(bytes.slice(pulled, pulled + 1_000));
+          pulled += 1_000;
+        },
+        cancel() { cancelled = true; },
+      }), { status, headers }),
+    });
+    const failure = await chunked.postBatch({ endpoint, calls: [ call ], maxBytes: 2_000 }).then(() => null, (error: unknown) => error);
+    if (status === 503) {
+      t.ok(JsonRpc.isNotServed(failure) && !JsonRpc.isBodyTooLarge(failure), 'a 503 longer than maxBytes is a request the node did not serve, not an answer too long');
+      t.equal((failure as Error).message, 'JSON-RPC request failed: HTTP 503', 'told by its status');
+      t.same([ (failure as JsonRpc.NotServed).status, (failure as JsonRpc.NotServed).retryAfter ], [ 503, 30 ], 'with the wait it asked for');
+      t.ok(JsonRpc.isBodyTooLarge((failure as Error).cause), 'and the answer too long as its cause');
+      t.notOk(isLogsTooLarge(failure), 'so a reader of logs does not read its range again in parts');
+    } else {
+      t.ok(JsonRpc.isBodyTooLarge(failure), 'a 200 as long is still an answer too long');
+      t.ok(isLogsTooLarge(failure), 'whose range a reader of logs reads again in parts');
+    }
+    t.ok(cancelled && pulled <= 2_000 + 2_000, 'and the rest of it is cancelled, unread', { pulled });
   }
 });
 

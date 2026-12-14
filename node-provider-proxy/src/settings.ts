@@ -8,6 +8,15 @@ interface Settings {
   retryWithActiveFallback: boolean;
   // whether to retry individual failed RPCs on behalf of a client
   retryIndividualFailedRpcs: boolean;
+  /* whether to answer an eth_getLogs the provider refused because its logs
+   * do not fit one answer, or its range spans more blocks than the provider
+   * reads at once, with the proxy's own error, -32005 "response too large"
+   * (json-rpc's RESPONSE_TOO_LARGE), neither retried nor masked, so that the
+   * client can read the range in parts. A call another provider failed,
+   * which the next provider, asked it again, refuses so, is masked as
+   * before. Off, such a refusal is retried and masked as any other error.
+   */
+  reportResponseTooLarge: boolean;
   // default application active fallback expiration time-to-live
   defaultFallbackExpirationTtlSeconds: number;
   // upstream error retry-after delay when no fallback available

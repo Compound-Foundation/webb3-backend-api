@@ -123,6 +123,8 @@ function makeTestEnv({ storage }: {
       retryWithActiveFallback: false,
       // do not retry only failed RPCs from a batch on behalf of the test
       retryIndividualFailedRpcs: false,
+      // answer a refusal for size, of its logs or of its span, as any other error
+      reportResponseTooLarge: false,
     },
   };
 }
@@ -748,6 +750,330 @@ test('a failed rpc is still answered when no provider can retry it', async () =>
     jsonrpc: '2.0',
     error: { code: -32000, message: 'upstream error' },
   }));
+});
+
+/*
+ * An eth_getLogs as c3-api asks it, a batch of one call, which the proxy sends
+ * upstream as the call alone (`body`), and the answer upstream gives it: the
+ * error a provider refuses the range with. c3-api reads the reply as a batch,
+ * and refuses one that does not hold exactly one answer.
+ */
+function refusedLogs(network: string, error: jsonRpc.Error) {
+  const endpoint = `http://node-provider.test.local/${network}`;
+  const call: jsonRpc.Call = {
+    method: 'eth_getLogs',
+    params: [{
+      address:   [ '0xc3d688b66703497daa19211eedff47f25384cdc3' ],
+      topics:    [ '0xfa56f7b24f17183d81894d3ac2ee654e3c26388d17a28dbd9549b8114304e1f4' ],
+      fromBlock: '0xe9f082',
+      toBlock:   '0xedd8ae',
+    }],
+  };
+  return {
+    request:  jsonRpc.preparePostBatch({ calls: [ call ], endpoint }),
+    body:     { type: 'json', value: { id: 0, jsonrpc: '2.0', ...call } } as const,
+    response: { id: 0, jsonrpc: '2.0', error } as jsonRpc.Response,
+  };
+}
+
+// as Alchemy refuses an eth_getLogs whose logs do not fit one answer
+const ALCHEMY_TOO_LARGE = {
+  code:    -32602,
+  message: 'Log response size exceeded. You can make eth_getLogs requests with up to a 2K block range and no limit on the response size, or you can request any block range with a cap of 10K logs in the response.',
+};
+
+// as Infura refuses one
+const INFURA_TOO_LARGE = { code: -32005, message: 'query returned more than 10000 results' };
+
+const MASKED = { code: -32000, message: 'upstream error' };
+
+// production-v3-api's settings, which c3-api's proxy runs with
+function v3ApiSettings(env: Env): Env['settings'] {
+  return { ...env.settings, retryIndividualFailedRpcs: true, reportResponseTooLarge: true };
+}
+
+test('a provider refusing logs too many for one answer is answered as such, and not retried', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const { request, body, response: refused } = refusedLogs('ethereum-mainnet', ALCHEMY_TOO_LARGE);
+  const endpoints = providers.instantiate(env);
+  // one upstream call: the fallback provider is not asked
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
+});
+
+test('a refusal worded as Infura words it is answered so too, where no provider could retry it', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  // base has a single provider
+  const { request, body, response: refused } = refusedLogs('base-mainnet', INFURA_TOO_LARGE);
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['base-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
+});
+
+test('with retries off, as the local default runs, a refusal is answered as such once', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...env.settings, reportResponseTooLarge: true };
+  const { request, body, response: refused } = refusedLogs('ethereum-mainnet', ALCHEMY_TOO_LARGE);
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
+});
+
+// a rate limit, as Alchemy words it, and as Infura does with the code the proxy's own error has
+for (const rateLimited of [
+  { code: 429,    message: 'Your app has exceeded its compute units per second capacity.' },
+  { code: -32005, message: 'daily request count exceeded, request rate limited' },
+]) {
+  test(`any other error of an eth_getLogs is retried and masked as before (${rateLimited.code})`, async () => {
+    const env = makeTestEnv({});
+    env.settings = v3ApiSettings(env);
+    const { request, body, response: failed } = refusedLogs('ethereum-mainnet', rateLimited);
+    const endpoints = providers.instantiate(env);
+    fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+    fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+    const response = await Api.fetch(request, env);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), JSON.stringify([ { ...failed, error: MASKED } ]));
+  });
+}
+
+/*
+ * A request that asks for a single provider, as c3-api's transaction history
+ * asks for what it reads at and near the head: it is asked of the top-ranked
+ * provider alone, whatever the settings say, since another provider's chain
+ * can differ from that one's near the head.
+ */
+function askingForSingleProvider(request: Request): Request {
+  const headers = new Headers(request.headers);
+  headers.set('x-single-provider', 'true');
+  return new Request(request, { headers });
+}
+
+test('a call of a request that asks for a single provider is not asked of another, and its error is the answer', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const { request, body, response: failed } = refusedLogs('ethereum-mainnet', { code: -32000, message: 'header not found' });
+  const endpoints = providers.instantiate(env);
+  // one upstream call: the fallback provider is not asked
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+  const response = await Api.fetch(askingForSingleProvider(request), env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...failed, error: MASKED } ]));
+});
+
+test('a request that asks for a single provider, which that provider fails whole, is answered 503 rather than asked of another', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...v3ApiSettings(env), retryWithActiveFallback: true };
+  const { request, body } = refusedLogs('ethereum-mainnet', { code: -32000, message: 'header not found' });
+  const [ primary, fallback ] = providers.instantiate(env)['ethereum-mainnet'];
+  // one upstream call: the fallback provider is not asked, though retryWithActiveFallback would ask it
+  fetch.expect(primary.uri, { method: 'POST', body }).returns('bad gateway', { status: 502 });
+  const response = await Api.fetch(askingForSingleProvider(request), env);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('retry-after'), `${env.settings.defaultRetryAfterUpstreamErrorSeconds}`);
+  // and the fallback takes the next requests that do not ask so
+  const active = await env.kv.get(`provider:default:ethereum-mainnet:active-fallback`);
+  assert.deepEqual(JSON.parse(active!), fallback);
+});
+
+/*
+ * While a fallback stands in, a request that asks for a single provider is
+ * still asked of the top-ranked one, and so is the next once the fallback
+ * has expired, so that what a page reads near the head is asked of one
+ * provider however the fallback comes and goes between its requests; a
+ * request that does not ask so goes to the fallback. Before, it went to
+ * whichever the proxy had selected, and a fallback that expired between two
+ * of a page's requests split them across two providers.
+ */
+test('requests that ask for a single provider are asked of the top-ranked provider while a fallback stands in and after it expires', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const [ primary, fallback ] = providers.instantiate(env)['ethereum-mainnet'];
+  await env.kv.put(`provider:default:ethereum-mainnet:active-fallback`, JSON.stringify(fallback));
+  const endpoint = 'http://node-provider.test.local/ethereum-mainnet';
+  const call: jsonRpc.Call = { method: 'eth_getBlockByNumber', params: [ '0xedd8ae', false ] };
+  const body = { type: 'json', value: { id: 0, jsonrpc: '2.0', ...call } } as const;
+  const answered = { id: 0, jsonrpc: '2.0', result: null };
+
+  fetch.expect(primary.uri, { method: 'POST', body }).returns(JSON.stringify(answered));
+  const single = await Api.fetch(askingForSingleProvider(jsonRpc.preparePostBatch({ calls: [ call ], endpoint })), env);
+  assert.equal(single.status, 200);
+  assert.equal(await single.text(), JSON.stringify([ answered ]));
+
+  fetch.expect(fallback.uri, { method: 'POST', body }).returns(JSON.stringify(answered));
+  const other = await Api.fetch(jsonRpc.preparePostBatch({ calls: [ call ], endpoint }), env);
+  assert.equal(other.status, 200);
+  assert.equal(await other.text(), JSON.stringify([ answered ]));
+
+  // the fallback expires: the next request that asks so goes to the same provider as the first
+  await env.kv.delete(`provider:default:ethereum-mainnet:active-fallback`);
+  fetch.expect(primary.uri, { method: 'POST', body }).returns(JSON.stringify(answered));
+  const after = await Api.fetch(askingForSingleProvider(jsonRpc.preparePostBatch({ calls: [ call ], endpoint })), env);
+  assert.equal(after.status, 200);
+  assert.equal(await after.text(), JSON.stringify([ answered ]));
+});
+
+test('without reportResponseTooLarge, a refusal of logs too many for one answer is retried and masked', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...env.settings, retryIndividualFailedRpcs: true };
+  const { request, body, response: refused } = refusedLogs('ethereum-mainnet', ALCHEMY_TOO_LARGE);
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: MASKED } ]));
+});
+
+/*
+ * An error answered with an id that names no call, as JSON-RPC allows when a
+ * server cannot read the id, refuses nothing the proxy knows of: with the
+ * local default's settings it is passed through as it was before the setting.
+ */
+test('an error whose id names no call is passed through, whatever reportResponseTooLarge says', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...env.settings, maskUpstreamErrors: false, reportResponseTooLarge: true };
+  const { request, body } = refusedLogs('ethereum-mainnet', ALCHEMY_TOO_LARGE);
+  const unnamed = { jsonrpc: '2.0', id: null, error: { code: 429, message: 'Your app has exceeded its compute units per second capacity.' } };
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(unnamed));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ unnamed ]));
+});
+
+/*
+ * QuickNode, which answers Ethereum for a while after Alchemy fails a request,
+ * reads an eth_getLogs over at most 10,000 blocks, however few logs they hold,
+ * and refuses a range that spans more, as it does here. The same range asked
+ * in parts is answered, so the refusal is one for size too. Masked, it would
+ * fail every page of c3-api's transaction history that reads an Ethereum
+ * range of more than 10,000 blocks from the node, for as long as QuickNode
+ * stands in.
+ */
+const QUICKNODE_TOO_WIDE = { code: -32602, message: 'eth_getLogs and eth_newFilter are limited to a 10,000 blocks range' };
+
+// as QuickNode words the refusal, the same with "block" for "blocks", and as it worded it before
+for (const message of [
+  QUICKNODE_TOO_WIDE.message,
+  'eth_getLogs is limited to a 10,000 block range',
+  'eth_getLogs is limited to a 10,000 range',
+]) {
+  test(`QuickNode as the active fallback refusing a range for the blocks it spans is answered as too large (${message})`, async () => {
+    const env = makeTestEnv({});
+    env.settings = v3ApiSettings(env);
+    const { request, body, response: refused } = refusedLogs('ethereum-mainnet', { ...QUICKNODE_TOO_WIDE, message });
+    const endpoints = providers.instantiate(env);
+    await env.kv.put(
+      `provider:default:ethereum-mainnet:active-fallback`,
+      JSON.stringify(endpoints['ethereum-mainnet'][1]),
+    );
+    // one upstream call, to QuickNode
+    fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+    const response = await Api.fetch(request, env);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), JSON.stringify([ { ...refused, error: jsonRpc.RESPONSE_TOO_LARGE } ]));
+  });
+}
+
+/*
+ * When Alchemy fails a call for another reason, a missing header or a rate
+ * limit, and QuickNode, asked it again, refuses it for its size, for the
+ * blocks its range spans or for its logs, the call is masked as before: read
+ * in parts, every part would go to Alchemy first again, and a rate limit
+ * would turn into more calls. c3-api fails the page with 503, and the client
+ * asks again.
+ */
+for (const failure of [
+  { code: -32000, message: 'header not found' },
+  { code: 429,    message: 'Your app has exceeded its compute units per second capacity.' },
+]) {
+  for (const [ reason, refusal ] of [
+    [ 'the blocks its range spans',     QUICKNODE_TOO_WIDE ],
+    [ 'its logs, as Alchemy words it,', ALCHEMY_TOO_LARGE ],
+    [ 'its logs, as Infura words it,',  INFURA_TOO_LARGE  ],
+  ] as const) {
+    test(`the fallback provider refusing a failed call for ${reason} is masked as before (${failure.code})`, async () => {
+      const env = makeTestEnv({});
+      env.settings = v3ApiSettings(env);
+      const { request, body, response: failed } = refusedLogs('ethereum-mainnet', failure);
+      const endpoints = providers.instantiate(env);
+      // Alchemy fails the call, and QuickNode, asked it again, refuses the range
+      fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+      fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify({ ...failed, error: refusal }));
+      const response = await Api.fetch(request, env);
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), JSON.stringify([ { ...failed, error: MASKED } ]));
+    });
+  }
+}
+
+/*
+ * The app's proxies, production-v3-app and production-v2, run without the
+ * setting. No provider ranks below QuickNode to retry the refusal at, so it
+ * is masked, as before.
+ */
+test('without reportResponseTooLarge, QuickNode refusing a range for the blocks it spans is masked as before', async () => {
+  const env = makeTestEnv({});
+  env.settings = { ...env.settings, retryIndividualFailedRpcs: true };
+  const { request, body, response: refused } = refusedLogs('ethereum-mainnet', QUICKNODE_TOO_WIDE);
+  const endpoints = providers.instantiate(env);
+  await env.kv.put(
+    `provider:default:ethereum-mainnet:active-fallback`,
+    JSON.stringify(endpoints['ethereum-mainnet'][1]),
+  );
+  fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: MASKED } ]));
+});
+
+/*
+ * QuickNode's span refusal names eth_newFilter too. Only an eth_getLogs is
+ * read in parts, so an eth_newFilter it refuses so is masked, as before.
+ */
+test('QuickNode refusing an eth_newFilter for its span is masked as before', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const endpoint = 'http://node-provider.test.local/ethereum-mainnet';
+  const call: jsonRpc.Call = {
+    method: 'eth_newFilter',
+    params: [{ address: [ '0xc3d688b66703497daa19211eedff47f25384cdc3' ], fromBlock: '0xe9f082', toBlock: '0xedd8ae' }],
+  };
+  const request = jsonRpc.preparePostBatch({ calls: [ call ], endpoint });
+  const body = { type: 'json', value: { id: 0, jsonrpc: '2.0', ...call } } as const;
+  const refused = { id: 0, jsonrpc: '2.0', error: QUICKNODE_TOO_WIDE } as jsonRpc.Response;
+  const endpoints = providers.instantiate(env);
+  await env.kv.put(
+    `provider:default:ethereum-mainnet:active-fallback`,
+    JSON.stringify(endpoints['ethereum-mainnet'][1]),
+  );
+  fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify(refused));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...refused, error: MASKED } ]));
+});
+
+// an invalid argument, which shares the refusal's code: the refusal is told by its message
+test('another -32602 error of an eth_getLogs is retried and masked as before', async () => {
+  const env = makeTestEnv({});
+  env.settings = v3ApiSettings(env);
+  const invalid = { code: -32602, message: 'invalid argument 0: hex string has length 1, want 40 for common.Address' };
+  const { request, body, response: failed } = refusedLogs('ethereum-mainnet', invalid);
+  const endpoints = providers.instantiate(env);
+  fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+  fetch.expect(endpoints['ethereum-mainnet'][1].uri, { method: 'POST', body }).returns(JSON.stringify(failed));
+  const response = await Api.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), JSON.stringify([ { ...failed, error: MASKED } ]));
 });
 
 // fallback tests

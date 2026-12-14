@@ -21,7 +21,7 @@ import type { MarketV1, RegistrySnapshotV1 } from '../../../lib/model/comet-regi
 import { catalogOf } from '../../../src/registry/catalog.js';
 import type { Catalog } from '../../../src/registry/catalog.js';
 import { rewardGroups } from '../../../src/account-handlers/rewards.js';
-import { streamEventsOf } from '../../../src/transaction-history-handler/transaction-history-items-handler.js';
+import { streamEventsOf } from '../../../src/transaction-history-handler/streams.js';
 
 import { MemoryKv } from '../../util/kv.js';
 import { loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
@@ -179,8 +179,8 @@ for (const [ markets, proxies, what ] of [
       return evaluate(pull1({ rawTransactionHistoryItems: context }));
     };
 
-    t.same(await read(), [], 'the window is computed');
-    t.same(await read(), [], 'and read again');
+    t.same(await read(), { items: [], logs: 0 }, 'the window is computed');
+    t.same(await read(), { items: [], logs: 0 }, 'and read again');
     t.equal(node.asked(), 2, 'by its two reads of logs, once: the second time it is read from KV');
 
     const stored = (await kv.list()).keys.map(key => key.name);

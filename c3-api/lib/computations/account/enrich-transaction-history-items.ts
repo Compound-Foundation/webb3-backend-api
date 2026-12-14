@@ -1,4 +1,5 @@
 import * as Eth      from '../../eth-constants.js';
+import * as jsonRpc  from '../../json-rpc.js';
 import { sha256    } from '../../hash.js';
 import { BigFixnum } from '../../bigfixnum.js';
 
@@ -39,6 +40,8 @@ type EnrichTransactionHistoryItem = Compute.Spec<{
     item:           RawTransactionHistoryItem,
     // the one registry version this request resolves markets against
     catalog:        RegistryLookup,
+    // set for an item too near the head its pagination started from (isSettled): a reorg can still move its transaction to a block of another time, and its block and the balances at it are asked of the network's top-ranked provider alone, as its range was, its block the one its log names
+    unsettled?:     boolean,
   },
   depends: [
     evm.EthGetBlock,
@@ -88,19 +91,31 @@ function onlyMigratorActions(actions: RawTransactionHistoryAction[]) {
 const { implement, pipe1, pipe, value, join } = Compute.Functor<EnrichTransactionHistoryItem>({});
 
 const enrichTransactionHistoryItem = implement({
-  // 7: keyed by what history reads, so a change to a feed or an exception keeps the items
-  version: 7,
-  index: Index.Make<EnrichTransactionHistoryItem['expects']>(Index.Everything),
-  async key(name, { network, accountAddress, item, catalog }) {
+  /*
+   * 7: keyed by what history reads, so a change to a feed or an exception
+   * keeps the items; 8: an item is kept only once it settles, and none kept
+   * before is read, since one could be in a block near the head that a reorg
+   * has since replaced, at the same height, with a block of another time
+   */
+  version: 8,
+  // every item but one too near the head, which is enriched anew on every page that answers it, until it settles; it is no part of the key
+  index: Index.Make<EnrichTransactionHistoryItem['expects']>({
+    covers:   ()      => true,
+    includes: context => context.unsettled !== true,
+    project:  point   => point,
+  }),
+  async key(name, { network, accountAddress, item: { blockHash: _blockHash, ...item }, catalog }) {
     return Key.toKey(name, {
       network,
       accountAddress,
       // the enriched item carries what the version says about the markets of its network that history reads
       registry: catalog.historyKeyFor(network),
+      // without the block's hash, which the enriched item does not carry, so a settled item has one key whether its raw item names the hash or comes from a range kept before items named it
       itemHash: await sha256(Key.toKey('', item)),
     });
   },
-  compute({ apiHost, nodeHost, nodeKey, network, item: rawItem, catalog }, debug) {
+  compute({ apiHost, nodeHost, nodeKey, network, item: rawItem, catalog, unsettled }, debug) {
+    const pin = unsettled === true ? { singleProvider: true as const } : {};
     return pipe1([
       {
         ethGetBlock: {
@@ -110,6 +125,7 @@ const enrichTransactionHistoryItem = implement({
           network,
           blockReference: rawItem.blockNumber,
           showTransactionDetails: true,
+          ...pin,
         },
       },
       block => join([
@@ -120,10 +136,22 @@ const enrichTransactionHistoryItem = implement({
             nodeKey,
             rawAction,
             { pipe, value },
-            { network, block, catalog }
+            { network, block, catalog, pin }
           )
         )),
         (enrichedActions): TransactionHistoryItem => {
+          /*
+           * An item near the head names the hash of its block, as its log
+           * does: a block of another hash at that height is of another
+           * chain, read across a reorg or from a provider whose chain
+           * differs near the head, and its time and its transactions are not
+           * the item's. The page fails, to be asked again.
+           */
+          if (unsettled === true && rawItem.blockHash !== undefined && block.hash !== undefined && block.hash !== rawItem.blockHash) {
+            const message = `ethGetBlock: block ${rawItem.blockNumber} is ${block.hash}, not ${rawItem.blockHash}, the block of the item's log`;
+            debug.error(message, { transaction: rawItem.transactionHash });
+            throw new jsonRpc.NotServed(message);
+          }
           if (!Eth.Block.hasTransactionDetails(block)) {
             const message = `invariant violated: missing transaction details`;
             debug.error(message, { block });
@@ -177,10 +205,12 @@ function enrichAction
     nodeKey: string,
     rawAction: RawTransactionHistoryAction,
     { pipe, value }: Pick<Redex.Factories<EnrichTransactionHistoryItem['depends']>, 'pipe' | 'value'>,
-    { network, block: { number: blockNumber }, catalog }: {
+    { network, block: { number: blockNumber }, catalog, pin }: {
       network:        KnownNetwork.Name,
       block:          Eth.Block,
       catalog:        RegistryLookup,
+      // asked of a single provider, for an item near the head
+      pin:            { singleProvider?: true },
     }
   )
   : Redex.Redex<EnrichTransactionHistoryItem['depends'], TransactionHistoryAction[]>
@@ -196,8 +226,8 @@ function enrichAction
     const contract = resolved.comet;
     return pipe([
       {
-        balanceOf: { apiHost, nodeHost, nodeKey, network, contract, address: rawAction.account.address, blockNumber },
-        borrowBalanceOf: { apiHost, nodeHost, nodeKey, network, contract, address: rawAction.account.address, blockNumber },
+        balanceOf: { apiHost, nodeHost, nodeKey, network, contract, address: rawAction.account.address, blockNumber, ...pin },
+        borrowBalanceOf: { apiHost, nodeHost, nodeKey, network, contract, address: rawAction.account.address, blockNumber, ...pin },
       },
       ({ balanceOf: supplyBalance, borrowBalanceOf: borrowBalance }) => {
         const borrowing = borrowBalance.gt(supplyBalance);
@@ -253,8 +283,8 @@ function enrichAction
     const contract = resolved.comet;
     return pipe([
       {
-        balanceOf: { apiHost, nodeHost, nodeKey, network, contract, address: rawAction.account.address, blockNumber },
-        borrowBalanceOf: { apiHost, nodeHost, nodeKey, network, contract, address: rawAction.account.address, blockNumber },
+        balanceOf: { apiHost, nodeHost, nodeKey, network, contract, address: rawAction.account.address, blockNumber, ...pin },
+        borrowBalanceOf: { apiHost, nodeHost, nodeKey, network, contract, address: rawAction.account.address, blockNumber, ...pin },
       },
       ({ balanceOf: supplyBalance, borrowBalanceOf: borrowBalance }) => {
         const supplying = supplyBalance.gt(borrowBalance);

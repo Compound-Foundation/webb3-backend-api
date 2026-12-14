@@ -82,7 +82,7 @@ t.test(`test rawTransactionHistoryItems`, async t => {
   const expectationDumpPath = (
     `./${dumpPath}/${accountAddress}@startBlock:${startBlock.number}.result.json`
   );
-  let expectationDump: account.RawTransactionHistoryItems['returns'] = [];
+  let expectationDump: account.RawTransactionHistoryItems['returns']['items'] = [];
   if (!flags.testRegenerateDump) {
     testDebug.log(`loading expectation dump from ${expectationDumpPath}`);
     expectationDump = await jsonUtil.load(expectationDumpPath);
@@ -121,7 +121,7 @@ t.test(`test rawTransactionHistoryItems`, async t => {
    * Check that the result matches the expectation dump.
    */
   t.strictSame(
-    JSON.parse(JSON.stringify(rawItems)),
+    JSON.parse(JSON.stringify(rawItems.items)),
     expectationDump,
     `raw transaction items should match dump`,
   );
@@ -145,7 +145,7 @@ t.test(`test rawTransactionHistoryItems`, async t => {
    */
   if (flags.testRegenerateDump) {
     testDebug.group(`regenerating dump: writing new dump...`);
-    await fs.writeFile(expectationDumpPath, JSON.stringify(rawItems));
+    await fs.writeFile(expectationDumpPath, JSON.stringify(rawItems.items));
     testDebug.log(`✓ done`).groupEnd();
   }
 });

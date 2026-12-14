@@ -19,9 +19,13 @@ type EthGetBlock = Compute.Spec<{
     network: KnownNetwork.Name,
     blockReference: Eth.BlockReference,
     showTransactionDetails?: boolean,
+    // asked of the network's top-ranked provider alone, as what history reads at and near the head is (rpc.ts)
+    singleProvider?: true,
   },
   returns: {
     number: number,
+    // the block's hash, where the node names it: a block cached before blocks named it has none
+    hash?: string,
     timestamp: number,
     date: string,
     transactions: (
@@ -56,13 +60,13 @@ const ethGetBlock = implement({
   key(name, { showTransactionDetails = false, ...context }) {
     return Key.toKey(name, { showTransactionDetails, ...context });
   },
-  async compute({ apiHost, nodeHost, nodeKey, blockReference, network, showTransactionDetails = false }, debug) {
+  async compute({ apiHost, nodeHost, nodeKey, blockReference, network, showTransactionDetails = false, singleProvider }, debug) {
     const method  = 'eth_getBlockByNumber';
     const encoded = Eth.BlockReference.encode(blockReference);
     const call: jsonRpc.Call = { method, params: [ encoded, showTransactionDetails ] };
     //
     return pipe1([
-      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network }, items: [ call ] } },
+      { evmRpc: { frame: { apiHost, nodeHost, nodeKey, network, ...(singleProvider === true ? { singleProvider } : {}) }, items: [ call ] } },
       ([{ result, error }]) => {
         if (error) {
           const failure = notServed(method, error);
@@ -79,6 +83,7 @@ const ethGetBlock = implement({
           timestamp,
           date: Eth.Timestamp.toDateString(timestamp),
           number: parseInt(result.number, 16),
+          ...(typeof result.hash === 'string' ? { hash: result.hash } : {}),
           transactions: result.transactions,
         };
       },
@@ -88,6 +93,7 @@ const ethGetBlock = implement({
 
 interface eth_getBlockResponse {
   number:       Eth.Hex.String;
+  hash?:        Eth.Hex.String;
   timestamp:    Eth.Hex.String;
   transactions: (
     | Eth.Transaction[]
