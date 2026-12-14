@@ -231,8 +231,8 @@ t.test('a Cron invocation whose root fails logs its outcome under the id of its 
   t.equal(ids.size, 1, 'under one id');
   const [ id ] = [ ...ids ] as [ string ];
   t.match(id, UUID);
-  const failed = lines.some(line => line.includes(`rootPath: '${root}'`) && line.includes(`code: 'CHAIN_REQUEST_FAILED'`));
-  t.ok(lines.includes('registry root failed') && failed, 'the root fails, as the proxy serves none of its reads');
+  const hasRootChainFailureLog = lines.some(line => line.includes(`rootPath: '${root}'`) && line.includes(`code: 'CHAIN_REQUEST_FAILED'`));
+  t.ok(lines.includes('registry root failed') && hasRootChainFailureLog, 'the root fails, as the proxy serves none of its reads');
   const outcome = lines.filter(line => line.includes('registrySync'));
   t.equal(outcome.length, 1, 'the invocation logs its outcome');
   t.ok(outcome[0]?.includes(`requestId: '${id}'`), 'which names the id');
