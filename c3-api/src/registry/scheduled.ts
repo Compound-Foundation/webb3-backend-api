@@ -108,8 +108,9 @@ function importerDeps(env: Env, debug?: ImporterDeps['debug']): ImporterDeps {
  * Runs one invocation of the importer and reports its outcome. Returns the
  * result so a manual administrative sync can answer with it.
  *
- * `requestId` is the id the administrative route answers under, which each
- * line this logs about the invocation carries; the Cron has none.
+ * `requestId` is the id the administrative route answers under, or the one
+ * the Cron made for its invocation, which each line this logs about the
+ * invocation carries.
  */
 async function runRegistrySync(
   env: Env,

@@ -1,6 +1,6 @@
 import * as Sentry       from '@sentry/cloudflare';
 import { Settings      } from './settings.js';
-import { handleRequest } from './handler.js';
+import { handleRequest, requestLog } from './handler.js';
 import * as providers    from './providers.js'
 import { sentryOptions } from './sentry.js';
 
@@ -48,6 +48,8 @@ const handler = {
     if (request.method === 'OPTIONS') { // 200: OK
       return cors(origin, new Response());
     }
+    // every line about the request names it, by the id its caller sent or one made here
+    const log = requestLog(request);
     // Validate the request, then forward it to the node provider.
     let response; try {
       /*
@@ -64,9 +66,10 @@ const handler = {
         allowedHosts: env.allowedHosts,
         // waitUntil is a method: the runtime refuses a call made off the context
         defer:    promise => context.waitUntil(promise),
+        log,
       });
     } catch (error) {
-      console.error(`unexpected error:`, error);
+      log.error(`unexpected error:`, error);
       // The 500 below is unexpected, so report it as unhandled.
       Sentry.captureException(error, { mechanism: { handled: false, type: 'node-provider-proxy.fetch' } });
       return cors(origin, new Response(`unexpected error`, { status: 500 }));

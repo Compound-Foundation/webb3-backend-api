@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { strict as assert } from 'node:assert';
 
 /*
@@ -172,6 +172,11 @@ test('missing provider secret causes 500', async t => {
   assert.match(
     logged.mock.calls.map(call => call.arguments.map(String).join(' ')).join('\n'),
     /alchemyEthMainnet not found in environment/,
+  );
+  // which fails every network, before the request's is checked
+  assert.match(
+    logged.mock.calls.map(call => call.arguments.map(String).join(' ')).join('\n'),
+    / network=unknown requestId=[0-9a-f-]{36}$/,
   );
 });
 
@@ -1048,6 +1053,96 @@ test('eth_chainId is pre-empted (no upstream)', async (_) => {
   assert.deepEqual(json, { id: 43, jsonrpc: '2.0', result: '0x1' },
     `response should contain expected JSON-RPC response`
   );
+});
+
+// every line the proxy writes during a test, as the arguments of one console call, joined
+function linesOf(t: TestContext): () => string[] {
+  const lines: string[] = [];
+  for (const level of [ 'log', 'warn', 'error' ] as const) {
+    t.mock.method(console, level, (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')); });
+  }
+  return () => lines;
+}
+
+/*
+ * Every line about a request ends with the network it names and its id, the
+ * one its caller sent, so a search for the id finds them all, and each still
+ * begins with the words it always has. A provider that fails writes the most
+ * of them: how long it took, its error, the fallback, and the fallback's
+ * write.
+ */
+test('a request\'s lines end with its network and the id its caller sent', async t => {
+  const env = makeTestEnv({});
+  const lines = linesOf(t);
+  const { context, deferred } = makeTestContext();
+  failingMainnet(env);
+  const response = await Api.fetch(jsonRpc.preparePost({
+    endpoint: `http://node-provider.test.local/ethereum-mainnet`,
+    call:     { method: 'eth_blockNumber', params: [] },
+    headers:  { 'X-Request-Id': 'c3-request_1' },
+  }), env, context);
+  assert.equal(response.status, 503);
+  assert.ok(await settles(deferred));
+  const tail = ' network=ethereum-mainnet requestId=c3-request_1';
+  const written = lines();
+  assert.ok(written.every(line => line.endsWith(tail)), `every line ends with${tail}:\n${written.join('\n')}`);
+  const begun = written.map(line => line.slice(0, -tail.length));
+  for (const beginning of [
+    /^\S+ failed in [\d.]+ms$/,
+    /^upstream error: /,
+    /^!! \S+ failed, falling back on \S+ for 60s start \[/,
+    /^performing deferred write: provider:default:ethereum-mainnet:active-fallback$/,
+  ]) {
+    assert.ok(begun.some(line => beginning.test(line)), `a line matches ${beginning}`);
+  }
+  assert.equal(begun.length, 4, 'and there are no others');
+});
+
+/*
+ * The id is written into the lines as it came only when it is at most 64
+ * letters, digits, "-" and "_", as c3-api's UUIDs are: anything else, which
+ * could write text of the caller's into a line, is replaced by an id made
+ * here, as no id at all is. Neither is sent on to the node provider.
+ */
+test('the proxy keeps an id it can write as it came, makes one for any other, and sends neither on', async t => {
+  const env = makeTestEnv({});
+  const lines = linesOf(t);
+  const endpoints = providers.instantiate(env);
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const longest = 'a1-_'.repeat(16);
+  for (const [ description, sentId, shouldKeep ] of [
+    [ 'a UUID, as c3-api sends',                  '9f1c2b7e-3d4a-4c5b-8e6f-7a8b9c0d1e2f', true  ],
+    [ '64 letters, digits, "-" and "_"',          longest,                                true  ],
+    [ 'one character more',                       `${longest}b`,                          false ],
+    [ 'a space',                                  'c3 request',                           false ],
+    [ 'text that reads as more of the line',      'x network=base-mainnet',               false ],
+    [ 'an empty header',                          '',                                     false ],
+    [ 'no header',                                null,                                   false ],
+  ] as const) {
+    let upstream: string | null | undefined;
+    fetch.expect(endpoints['ethereum-mainnet'][0].uri, { method: 'POST' })
+      .returns(request => {
+        upstream = request.headers.get('X-Request-Id');
+        return new Response(JSON.stringify({ id: 0, jsonrpc: '2.0', result: '0x1' }));
+      });
+    const before = lines().length;
+    const response = await Api.fetch(jsonRpc.preparePost({
+      endpoint: `http://node-provider.test.local/ethereum-mainnet`,
+      call:     { method: 'eth_blockNumber', params: [] },
+      headers:  sentId === null ? {} : { 'X-Request-Id': sentId },
+    }), env);
+    assert.equal(response.status, 200, `a request with ${description} is answered`);
+    const written = lines().slice(before);
+    assert.equal(written.length, 1, 'with one line');
+    const id = written[0].match(/ network=ethereum-mainnet requestId=(\S+)$/)?.[1];
+    if (shouldKeep) {
+      assert.equal(id, sentId, `${description} is kept`);
+    } else {
+      assert.match(id ?? '', UUID, `${description} is replaced by one made here`);
+      assert.ok(sentId === null || sentId === '' || !written[0].includes(sentId), 'and nothing of it is written');
+    }
+    assert.equal(upstream, null, 'the provider is sent no id');
+  }
 });
 
 test('sentry options redact every non-Sentry string binding', () => {

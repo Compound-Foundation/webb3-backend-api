@@ -36,6 +36,19 @@ Two more settings restrict who may use the proxy:
 `allowedHosts` and `[vars.settings]` are not secrets, and stay in `wrangler.toml`: `.dev.vars` holds strings only.
 
 
+## Logs
+
+Every line the proxy writes about a request ends with the network the
+request names and the request's id, as in
+`upstream error: … network=ethereum-mainnet requestId=9f1c…`, so a search
+for the id finds every line of the request. A line written before the proxy
+has checked the network names it `unknown`. The id is the one the caller
+sent in `X-Request-Id`, as c3-api sends its own request's, when it is at
+most 64 letters, digits, `-` and `_`. Anything else, or no id at all, is
+replaced by one the proxy makes, so a caller cannot write text of its own
+into the lines. The id is never sent on to a node provider.
+
+
 ## Error Monitoring
 
 The proxy reports errors and traces to the Sentry project

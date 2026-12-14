@@ -92,7 +92,7 @@ t.test(`GET response includes security headers`, async t => {
  */
 const READABLE: Record<string, string> = {
   'Access-Control-Allow-Origin':   '*',
-  'Access-Control-Expose-Headers': 'ETag, X-Registry-Version, X-Registry-Checksum, X-Registry-Stale, Retry-After',
+  'Access-Control-Expose-Headers': 'ETag, X-Registry-Version, X-Registry-Checksum, X-Registry-Stale, Retry-After, X-Request-Id',
 };
 
 const CORS = {
@@ -214,9 +214,9 @@ t.test(`every response carries the CORS headers of its route, and no others`, as
 
 /*
  * Every header of an answer, as a client reads it: the security headers, the
- * CORS headers of its route, and what the route itself said. An answer that
- * read no registry version names none, and an administrative answer, whatever
- * it says, that nothing may keep it.
+ * CORS headers of its route, the id of its request, and what the route itself
+ * said. An answer that read no registry version names none, and an
+ * administrative answer, whatever it says, that nothing may keep it.
  */
 t.test(`an answer carries exactly the headers of its route`, async t => {
   quiet(t);
@@ -226,10 +226,13 @@ t.test(`an answer carries exactly the headers of its route`, async t => {
   const secured = lowercased(EXPECTED_SECURITY_HEADERS);
   const json    = { 'content-type': 'application/json; charset=utf-8' };
   const unkept  = { 'cache-control': 'no-store', 'pragma': 'no-cache' };
+  // the id, which is new with every request, is held to its form, and every other header to its value
   const headersOf = async (path: string, method: string, status: number, origin: string = 'https://test.local') => {
     const response = await C3Api.fetch(new Request(`${origin}${path}`, { method }), testEnv);
     t.equal(response.status, status, `${method} ${origin}${path} answers ${status}`);
-    return Object.fromEntries(response.headers);
+    const { 'x-request-id': requestId, ...headers } = Object.fromEntries(response.headers);
+    t.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, 'under the id of its request');
+    return headers;
   };
 
   t.same(await headersOf('/not-a-real-endpoint', 'GET', 404), { ...secured, ...lowercased(CORS.legacy), ...json },
