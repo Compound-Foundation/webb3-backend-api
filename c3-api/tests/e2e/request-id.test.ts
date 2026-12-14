@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 import C3Api, { Env } from '../../entrypoint.js';
 
+import { CHECK_KEY } from '../../src/registry/drift.js';
 import { gitBlobSha } from '../../src/registry/source/github.js';
 
 import { consoleLines } from '../util/console.js';
@@ -187,9 +188,11 @@ t.test('a Cron invocation has one id, for its calls to the node and the outcome 
 
 /*
  * An import that fails: the source has moved on to a commit whose one root
- * names a market the node provider proxy serves no read of. The invocation
- * still logs its outcome under the id its calls to the proxy carried, which
- * is how its lines are found, the failed root's among them.
+ * names a market the node provider proxy serves no read of. The version on
+ * was held against the chain this hour, so the check is not due, and every
+ * call to the proxy is the import's. The invocation still logs its outcome
+ * under the id those calls carried, which is how its lines are found, the
+ * failed root's among them.
  */
 t.test('a Cron invocation whose root fails logs its outcome under the id of its calls', async t => {
   const registry = await activeRegistryDatabase();
@@ -213,15 +216,23 @@ t.test('a Cron invocation whose root fails logs its outcome under the id of its 
     // the proxy, which serves none of the market's reads
     return new Response('no provider answered', { status: 503 });
   });
-  const lines = consoleLines(t, [ 'log', 'warn', 'error' ]);
-  const env   = makeTestEnv({ DEBUG: '', APP_DB: registry.db, kv_registry: MemoryKv({}) });
+  const lines       = consoleLines(t, [ 'log', 'warn', 'error' ]);
+  const now         = Date.now();
+  // the version on, held against the chain this hour
+  const checked     = { versionId: registry.versionId, checkedAt: new Date(now).toISOString(), drifts: [], unreadable: [] };
+  const kv_registry = MemoryKv({ seed: { [CHECK_KEY]: checked } });
+  const env         = makeTestEnv({ DEBUG: '', APP_DB: registry.db, kv_registry });
 
-  await cron(env, Date.now());
-  const ids = new Set(requests.filter(({ host }) => host === env.NODE_PROXY_HOST).map(({ requestId }) => requestId));
-  t.equal(ids.size, 1, 'the invocation asks the proxy under one id');
+  await cron(env, now);
+  t.same(await kv_registry.get(CHECK_KEY, 'json'), checked, 'the chain, checked this hour, is not read again');
+  const toNode = requests.filter(({ host }) => host === env.NODE_PROXY_HOST);
+  t.ok(toNode.length > 0, 'so the import is what asks the proxy');
+  const ids = new Set(toNode.map(({ requestId }) => requestId));
+  t.equal(ids.size, 1, 'under one id');
   const [ id ] = [ ...ids ] as [ string ];
   t.match(id, UUID);
-  t.ok(lines.includes('registry root failed') && lines.some(line => line.includes(`rootPath: '${root}'`)), 'the root fails');
+  const failed = lines.some(line => line.includes(`rootPath: '${root}'`) && line.includes(`code: 'CHAIN_REQUEST_FAILED'`));
+  t.ok(lines.includes('registry root failed') && failed, 'the root fails, as the proxy serves none of its reads');
   const outcome = lines.filter(line => line.includes('registrySync'));
   t.equal(outcome.length, 1, 'the invocation logs its outcome');
   t.ok(outcome[0]?.includes(`requestId: '${id}'`), 'which names the id');
