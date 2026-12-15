@@ -1747,9 +1747,10 @@ $ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Autho
 ### description:
 
 A version with its validation summary, activation history and approvals.
-`version` carries its `number` and its `stage`, as the listing gives them. It
-is read at one moment with `activations` and `approvals`, so its stage is
-the one they give.
+`version` carries its `number` and its `stage`, as the listing gives them. All
+of it is read at one moment: a review, validation or move landing meanwhile
+is in all of it or in none, and the stage is the one `activations` and
+`approvals` give — `approved` while an approval listed is `usable`.
 
 `activations` lists every move that switched the version on or off, newest
 first in the order the database recorded them, which their `createdAt`

@@ -1491,48 +1491,94 @@ async function activateVersion(
   };
 }
 
-async function readValidationSummary(db: D1Database, versionId: string): Promise<ValidationSummaryV1> {
-  const attempt = await latestValidationAttempt(db, versionId);
-  if (attempt === 0) {
-    return { attempt: 0, passed: 0, failed: 0, checks: [] };
-  }
-  const { results } = await db.prepare(
-    `SELECT check_name, scope, passed, details FROM validation_results
-     WHERE registry_version_id = ?1 AND validation_attempt = ?2
+/*
+ * The checks of a version's latest validation attempt, as one statement a
+ * batch can hold, and the summary they make: attempt 0, with no checks,
+ * before its first.
+ */
+function latestChecksStatement(db: D1Database, versionId: string): D1PreparedStatement {
+  return db.prepare(
+    `SELECT validation_attempt, check_name, scope, passed, details FROM validation_results
+     WHERE registry_version_id = ?1
+       AND validation_attempt = (SELECT max(validation_attempt) FROM validation_results WHERE registry_version_id = ?1)
      ORDER BY passed, check_name, scope`
-  ).bind(versionId, attempt).all<{ check_name: string, scope: string, passed: number, details: string }>();
+  ).bind(versionId);
+}
 
-  const checks = (results ?? []).map(row => ({
+function validationSummaryOf(read: D1Result): ValidationSummaryV1 {
+  const rows = (read.results ?? []) as Array<{
+    validation_attempt: number, check_name: string, scope: string, passed: number, details: string,
+  }>;
+  const checks = rows.map(row => ({
     name:   row.check_name,
     scope:  row.scope,
     passed: row.passed === 1,
     ...(row.passed === 1 ? {} : { details: JSON.parse(row.details) as unknown }),
   }));
   return {
-    attempt,
-    passed: checks.filter(check => check.passed).length,
-    failed: checks.filter(check => !check.passed).length,
+    attempt: rows[0]?.validation_attempt ?? 0,
+    passed:  checks.filter(check => check.passed).length,
+    failed:  checks.filter(check => !check.passed).length,
     checks,
   };
 }
 
+async function readValidationSummary(db: D1Database, versionId: string): Promise<ValidationSummaryV1> {
+  return validationSummaryOf(await latestChecksStatement(db, versionId).all());
+}
+
+type Unreviewed = { networks: number[], markets: string[] };
+
+// what in a version nobody has reviewed (readUnreviewed), as statements a batch can hold, and what they read
+function unreviewedStatements(db: D1Database, versionId: string): D1PreparedStatement[] {
+  return [
+    db.prepare(
+      `SELECT chain_id FROM registry_networks
+       WHERE registry_version_id = ?1 AND reviewed = 0 ORDER BY chain_id`
+    ).bind(versionId),
+    db.prepare(
+      `SELECT network.chain_id, market.deployment_key
+       FROM markets AS market
+       JOIN registry_networks AS network ON network.id = market.network_id
+       WHERE market.registry_version_id = ?1 AND market.reviewed = 0
+       ORDER BY network.chain_id, market.deployment_key`
+    ).bind(versionId),
+  ];
+}
+
+function unreviewedOf(networks: D1Result, markets: D1Result): Unreviewed {
+  return {
+    networks: ((networks.results ?? []) as Array<{ chain_id: number }>).map(row => row.chain_id),
+    markets:  ((markets.results ?? []) as Array<{ chain_id: number, deployment_key: string }>)
+      .map(row => marketKey(row.chain_id, row.deployment_key)),
+  };
+}
+
 /*
- * A version as the listing has it, null for none, and its moves and
- * approvals, newest first, read in one batch, so the one answer is of one
- * moment: an approval's activation is always among the moves read with it,
- * and the version's stage is the one those moves and approvals give. The
- * moves are those that switched the version on or off, in the order the
- * database wrote them, which their instants, taken by Workers' clocks, need
- * not follow; an approval says who gave it, against which version, until
- * when, the activation that used it, and whether an activation could use it
- * at `at`, against the version on then.
+ * A version as the listing has it, null for none, and what its detail says
+ * of it besides — its latest validation, what in it nobody has reviewed, and
+ * its moves and approvals, newest first — read in one batch, so the one
+ * answer is of one moment: the validation and the reviews are those of the
+ * version as its status has it, an approval's activation is always among
+ * the moves read with it, and the version's stage is the one those moves
+ * and approvals give. The moves are those that switched the version on or
+ * off, in the order the database wrote them, which their instants, taken by
+ * Workers' clocks, need not follow; an approval says who gave it, against
+ * which version, until when, the activation that used it, and whether an
+ * activation could use it at `at`, against the version on then.
  */
 async function readVersionDecisions(
   db: D1Database,
   versionId: string,
   at: string = new Date().toISOString(),
-): Promise<{ version: ListedVersion | null, activations: ActivationRecordV1[], approvals: ApprovalV1[] }> {
-  const [ listed, moves, given ] = await db.batch([
+): Promise<{
+  version:     ListedVersion | null,
+  validation:  ValidationSummaryV1,
+  unreviewed:  Unreviewed,
+  activations: ActivationRecordV1[],
+  approvals:   ApprovalV1[],
+}> {
+  const [ listed, moves, given, checks, networks, markets ] = await db.batch([
     db.prepare(
       `SELECT version.*, ${listedColumns('?2')}
        FROM registry_versions AS version
@@ -1553,11 +1599,29 @@ async function readVersionDecisions(
        WHERE approval.registry_version_id = ?1
        ORDER BY approval.created_at DESC, approval.rowid DESC`
     ).bind(versionId, at),
+    latestChecksStatement(db, versionId),
+    ...unreviewedStatements(db, versionId),
   ]);
-  const version = ((listed!.results ?? []) as ListedVersion[])[0] ?? null;
+  const read = ((listed!.results ?? []) as ListedVersion[])[0] ?? null;
   const activations = ((moves!.results ?? []) as MoveRow[]).map(activationOf);
   const approvals = ((given!.results ?? []) as Array<RegistryApprovalRow & { activation_id: string | null, usable: number }>).map(approvalOf);
-  return { version, activations, approvals };
+  /*
+   * The stage and each approval's `usable` ask the database's clock in
+   * statements of their own, a moment apart, and an approval can expire in
+   * between: a validated version that is not on is `approved` while an
+   * approval listed with it is usable, so its stage is the one those
+   * approvals give.
+   */
+  const version: ListedVersion | null = read !== null && (read.stage === 'approved' || read.stage === 'validated')
+    ? { ...read, stage: approvals.some(approval => approval.usable) ? 'approved' : 'validated' }
+    : read;
+  return {
+    version,
+    validation: validationSummaryOf(checks!),
+    unreviewed: unreviewedOf(networks!, markets!),
+    activations,
+    approvals,
+  };
 }
 
 /*
@@ -1922,28 +1986,9 @@ async function readImportOverlays(db: D1Database, versionId: string): Promise<Cl
  * the version can be offered, and what a new deployment in the source shows
  * up as.
  */
-async function readUnreviewed(db: D1Database, versionId: string): Promise<{
-  networks: number[],
-  markets:  string[],
-}> {
-  const [ networks, markets ] = await db.batch([
-    db.prepare(
-      `SELECT chain_id FROM registry_networks
-       WHERE registry_version_id = ?1 AND reviewed = 0 ORDER BY chain_id`
-    ).bind(versionId),
-    db.prepare(
-      `SELECT network.chain_id, market.deployment_key
-       FROM markets AS market
-       JOIN registry_networks AS network ON network.id = market.network_id
-       WHERE market.registry_version_id = ?1 AND market.reviewed = 0
-       ORDER BY network.chain_id, market.deployment_key`
-    ).bind(versionId),
-  ]);
-  return {
-    networks: ((networks!.results ?? []) as Array<{ chain_id: number }>).map(row => row.chain_id),
-    markets:  ((markets!.results ?? []) as Array<{ chain_id: number, deployment_key: string }>)
-      .map(row => marketKey(row.chain_id, row.deployment_key)),
-  };
+async function readUnreviewed(db: D1Database, versionId: string): Promise<Unreviewed> {
+  const [ networks, markets ] = await db.batch(unreviewedStatements(db, versionId));
+  return unreviewedOf(networks!, markets!);
 }
 
 type ResultInput = Pick<ValidationResultRow, 'check_name' | 'scope' | 'passed'> & { details?: unknown };

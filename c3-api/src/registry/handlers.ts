@@ -24,7 +24,6 @@ import {
   readMarket,
   readNetworkOverlay,
   readUnreviewed,
-  readValidationSummary,
   readVersion,
   readVersionDecisions,
   readVersionOverlays,
@@ -404,16 +403,11 @@ async function getActivations(context: RegistryContext, query: URLSearchParams):
 
 async function getVersionDetail(context: RegistryContext, versionId: string): Promise<Response> {
   /*
-   * reads that do not depend on each other, waited for together rather than
-   * in turn; the version, its moves and its approvals, which name each other
-   * and give its stage, come from one batch, so an approval's activation is
-   * among the moves, and the stage is the one they give
+   * one batch, so every part is of one moment: the validation and the
+   * reviews are of the version its status describes, an approval's
+   * activation is among the moves, and the stage is the one they give
    */
-  const [ validation, { version, activations, approvals }, unreviewed ] = await Promise.all([
-    readValidationSummary(context.db, versionId),
-    readVersionDecisions(context.db, versionId),
-    readUnreviewed(context.db, versionId),
-  ]);
+  const { version, validation, unreviewed, activations, approvals } = await readVersionDecisions(context.db, versionId);
   if (version === null) {
     throw new ApiError('NOT_FOUND', `no registry version with that id`);
   }

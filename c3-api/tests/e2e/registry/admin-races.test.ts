@@ -638,7 +638,9 @@ t.test('a version\'s last move is the one written last, whatever instants the mo
  * read: the move switching a version on falls before or after the whole
  * history, so the rollback named beside it goes back from the version its
  * newest move switched on; a review falls before or after the whole
- * directory of overlays, so a market read as reviewed is the one it wrote.
+ * directory of overlays, so a market read as reviewed is the one it wrote;
+ * a review and the validation after it fall before or after the whole detail
+ * of a version, so the checks and the reviews read are those of its status.
  */
 t.test('the history of moves is read at one moment with the version a rollback restores', async t => {
   const { db, versions: [ first, second ] } = await freshVersions();
@@ -652,14 +654,16 @@ t.test('the history of moves is read at one moment with the version a rollback r
   t.equal(history?.rollbackTo?.versionId, first, 'and the rollback named goes back from the version it switched on');
 });
 
+// usdc as an import writes a market nobody has reviewed yet
+const unreviewed = (db: D1Database, versionId: string) => db.prepare(
+  `UPDATE markets SET status = 'disabled', is_default = 0, reviewed = 0
+   WHERE registry_version_id = ?1 AND deployment_key = 'usdc'
+     AND network_id = (SELECT id FROM registry_networks WHERE registry_version_id = ?1 AND chain_id = 1)`
+).bind(versionId).run();
+
 t.test('a version\'s overlays are read at one moment with their reviews', async t => {
   const { db, versionId } = await freshCandidate();
-  // usdc as an import writes a market nobody has reviewed yet
-  await db.prepare(
-    `UPDATE markets SET status = 'disabled', is_default = 0, reviewed = 0
-     WHERE registry_version_id = ?1 AND deployment_key = 'usdc'
-       AND network_id = (SELECT id FROM registry_networks WHERE registry_version_id = ?1 AND chain_id = 1)`
-  ).bind(versionId).run();
+  await unreviewed(db, versionId);
 
   const racing = interleaved(db, /FROM markets/, async () => {
     await rename(db, versionId, 'Reviewed');
@@ -667,4 +671,19 @@ t.test('a version\'s overlays are read at one moment with their reviews', async 
   const read = (await readVersionOverlays(racing, versionId))?.markets
     .find(({ chainId, market }) => chainId === 1 && market.deploymentKey === 'usdc');
   t.same([ read?.reviewed, read?.market.displayName ], [ true, 'Reviewed' ], 'the review that landed is read with what it wrote');
+});
+
+t.test('a version\'s detail is read at one moment with its validation and its reviews', async t => {
+  const { db, versionId } = await freshCandidate();
+  await unreviewed(db, versionId);
+
+  const racing = interleaved(db, /SELECT version\.\*/, async () => {
+    await rename(db, versionId, 'Reviewed');
+    await validateStoredVersion(db, versionId);
+  });
+  const read = await readVersionDecisions(racing, versionId);
+  t.same([ read.version?.status, read.validation.attempt, read.validation.failed ], [ 'validated', 1, 0 ],
+    'the validation that landed is read with the status it gave');
+  t.not(read.validation.checks.length, 0, 'and with the checks it ran');
+  t.same(read.unreviewed, { networks: [], markets: [] }, 'and with the review it followed');
 });
