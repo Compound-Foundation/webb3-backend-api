@@ -379,8 +379,9 @@ t.test('an approval names the snapshot whose changes its giver read', async t =>
 
 /*
  * A database on which an activation lands once, just before the statement
- * that reads approvals runs, whether alone or in a batch: the moment two
- * separate reads of one version's detail could fall on either side of.
+ * that lists approvals runs, whether alone or in a batch: the moment two
+ * separate reads of one version's detail could fall on either side of. The
+ * version's stage looks at approvals too, and is not that statement.
  */
 function landingBeforeApprovals(db: D1Database, land: () => Promise<void>): D1Database {
   let landed = false;
@@ -409,7 +410,7 @@ function landingBeforeApprovals(db: D1Database, land: () => Promise<void>): D1Da
       if (property === 'prepare') {
         return (sql: string) => {
           const statement = target.prepare(sql);
-          if (!/FROM registry_approvals AS approval/.test(sql)) {
+          if (!/SELECT approval\.\*/.test(sql)) {
             return statement;
           }
           armed = true;
@@ -433,9 +434,10 @@ function landingBeforeApprovals(db: D1Database, land: () => Promise<void>): D1Da
  * A version's detail lists its moves and its approvals, and an approval
  * names the activation that used it. Read at one moment, that activation is
  * always among the moves listed with it, even when the activation lands just
- * as the detail is read.
+ * as the detail is read, and the stage read with them is the one they give:
+ * `active`, never `approved` beside the approval the activation used.
  */
-t.test('a version\'s detail reads its moves and its approvals at one moment', async t => {
+t.test('a version\'s detail reads its stage, its moves and its approvals at one moment', async t => {
   const db = await freshDatabase();
   const version = versionsOf(db);
   const first = await version();
@@ -453,8 +455,9 @@ t.test('a version\'s detail reads its moves and its approvals at one moment', as
   const landing = landingBeforeApprovals(db, async () => {
     await activateVersion(db, { versionId: second, action: 'activate', actor: 'alice', reason: 'meanwhile' });
   });
-  const { activations, approvals } = await readVersionDecisions(landing, second);
+  const { version: read, activations, approvals } = await readVersionDecisions(landing, second);
   const used = approvals.find(listed => listed.id === approval.id)?.activationId ?? null;
   t.not(used, null, 'the activation that landed is read with its approval');
   t.ok(activations.some(activation => activation.id === used), 'and among the moves read with it');
+  t.equal(read?.stage, 'active', 'and the stage read with them is the one the activation gave');
 });

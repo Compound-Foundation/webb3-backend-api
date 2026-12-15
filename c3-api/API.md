@@ -1690,7 +1690,7 @@ the version's status, its import, its approvals and the version that is on.
 | `draft` | no run is writing it, and it is still open: it is reviewed through the overlay routes, and validated (`POST …/validate`) |
 | `invalid` | it failed its checks, or a newer attempt of its commit replaced it; it never changes again |
 | `validated` | it passed its checks, and waits for an admin's approval (`POST …/approve`) to be switched on; a version switched off is `validated` again |
-| `approved` | an admin approved it, and an activation by an admin of another name (`POST …/activate`) could use that approval now; it is `validated` again once the approval expires, is used, or another version is switched on |
+| `approved` | an admin approved it, and an activation by an admin of another name (`POST …/activate`) could use one of its approvals now; the activation that uses one makes it `active`, and it is `validated` again once none can — each has expired, or another version was switched on |
 | `active` | it is the version on |
 
 `status` stays what the version stores: `importing` for the first two
@@ -1747,7 +1747,9 @@ $ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Autho
 ### description:
 
 A version with its validation summary, activation history and approvals.
-`version` carries its `number` and its `stage`, as the listing gives them.
+`version` carries its `number` and its `stage`, as the listing gives them. It
+is read at one moment with `activations` and `approvals`, so its stage is
+the one they give.
 
 `activations` lists every move that switched the version on or off, newest
 first in the order the database recorded them, which their `createdAt`
@@ -1821,7 +1823,9 @@ on the last page; a `before` that names no move is `404`.
 `rollbackTo` is the version `POST …/versions/{version_id}/rollback` would
 restore now, by `versionId` and `number`, or `null` for none: nothing is on,
 or the version on replaced no older version when it was last activated. The
-moves alone do not settle it, since a rollback goes back one step only.
+moves alone do not settle it, since a rollback goes back one step only. It
+is read at the moment the page is: on the first page, it goes back from the
+version the newest move switched on.
 
 ```json
 {
@@ -2319,8 +2323,9 @@ takes them: each network by its chain id, and each market by
 `chainId/deploymentKey`. Each overlay is the one the `GET` of its scope
 answers, and `digests`, keyed the same way, holds the `digest` that `GET`
 answers: `null` for a network or market nobody has reviewed, whose overlay is
-the provisional one its import wrote. It answers for a version of any
-status; a version that does not exist is `404`.
+the provisional one its import wrote. All of it is read at one moment: a
+change landing meanwhile is in all of it or in none. It answers for a
+version of any status; a version that does not exist is `404`.
 
 To change some of them, send those documents back through `PUT …/overlays`
 with a reason and their digests as `expectedDigests`: a scope somebody

@@ -364,7 +364,8 @@ t.test('a version reads back as one directory, each scope as its own route reads
   type Directory = {
     versionId: string, networks: Record<string, Overlay>, markets: Record<string, Overlay>, digests: Record<string, string | null>,
   };
-  const directory = async () => await (await server.fetch(`/registry/v1/admin/versions/${versionId}/overlays`, auth)).json() as Directory;
+  const readDirectory = async () => await (await server.fetch(`/registry/v1/admin/versions/${versionId}/overlays`, auth))
+    .json() as Directory;
   const scope = async (path: string) => await (await server.fetch(`/registry/v1/admin/versions/${versionId}/${path}/overlay`, auth))
     .json() as { digest: string | null, overlay: Overlay };
 
@@ -374,13 +375,13 @@ t.test('a version reads back as one directory, each scope as its own route reads
   ).bind(versionId).run();
   await db.prepare(`UPDATE registry_networks SET reviewed = 0 WHERE registry_version_id = ?1 AND chain_id = 534352`).bind(versionId).run();
 
-  const read = await directory();
+  const directoryBefore = await readDirectory();
   const networks = snapshot.networks.map(network => String(network.chainId));
   const markets  = snapshot.networks.flatMap(network => network.markets.map(market => `${network.chainId}/${market.deploymentKey}`));
-  t.equal(read.versionId, versionId);
-  t.same(Object.keys(read.networks).sort(), [ ...networks ].sort(), 'every network of the version is in it');
-  t.same(Object.keys(read.markets).sort(), [ ...markets ].sort(), 'and every market, reviewed or not');
-  t.same(Object.keys(read.digests).sort(), [ ...networks, ...markets ].sort(), 'each with its digest');
+  t.equal(directoryBefore.versionId, versionId);
+  t.same(Object.keys(directoryBefore.networks).sort(), [ ...networks ].sort(), 'every network of the version is in it');
+  t.same(Object.keys(directoryBefore.markets).sort(), [ ...markets ].sort(), 'and every market, reviewed or not');
+  t.same(Object.keys(directoryBefore.digests).sort(), [ ...networks, ...markets ].sort(), 'each with its digest');
 
   for (const [ key, path, reviewed ] of [
     [ '1',        'networks/1',        true ],
@@ -389,25 +390,31 @@ t.test('a version reads back as one directory, each scope as its own route reads
     [ '1/weth',   'markets/1/weth',    false ],
   ] as const) {
     const one  = await scope(path);
-    const held = key.includes('/') ? read.markets[key] : read.networks[key];
-    t.same([ held, read.digests[key] ], [ one.overlay, one.digest ], `${key} is what its own route answers`);
-    t.equal(read.digests[key] !== null, reviewed, reviewed ? 'with the digest of its review' : 'and no digest, as nobody reviewed it');
+    const held = key.includes('/') ? directoryBefore.markets[key] : directoryBefore.networks[key];
+    t.same([ held, directoryBefore.digests[key] ], [ one.overlay, one.digest ], `${key} is what its own route answers`);
+    t.equal(directoryBefore.digests[key] !== null, reviewed,
+      reviewed ? 'with the digest of its review' : 'and no digest, as nobody reviewed it');
   }
 
   const changed = await put(versionId, {
     reason:   'review weth, rename usdc',
-    markets:  { '1/usdc': { ...read.markets['1/usdc'], displayName: 'USD Coin' }, '1/weth': read.markets['1/weth'] },
-    expectedDigests: { '1/usdc': read.digests['1/usdc']!, '1/weth': null },
+    markets:  {
+      '1/usdc': { ...directoryBefore.markets['1/usdc'], displayName: 'USD Coin' },
+      '1/weth': directoryBefore.markets['1/weth'],
+    },
+    expectedDigests: { '1/usdc': directoryBefore.digests['1/usdc']!, '1/weth': null },
   });
   t.equal(changed.status, 200, 'a part of it, changed, is written with the digests it was read with');
   const written = await changed.json() as { documents: Array<{ scopeKey: string, digest: string }> };
-  const again = await directory();
-  t.same(written.documents.map(document => [ document.scopeKey, again.digests[document.scopeKey] ]),
+  const directoryAfter = await readDirectory();
+  t.same(written.documents.map(document => [ document.scopeKey, directoryAfter.digests[document.scopeKey] ]),
     written.documents.map(document => [ document.scopeKey, document.digest ]), 'and read again, it holds what was written');
-  t.equal(again.markets['1/usdc']!.displayName, 'USD Coin');
+  t.equal(directoryAfter.markets['1/usdc']!.displayName, 'USD Coin');
 
   t.equal((await put(versionId, {
-    reason: 'rename usdc again', markets: { '1/usdc': read.markets['1/usdc'] }, expectedDigests: { '1/usdc': read.digests['1/usdc']! },
+    reason:          'rename usdc again',
+    markets:         { '1/usdc': directoryBefore.markets['1/usdc'] },
+    expectedDigests: { '1/usdc': directoryBefore.digests['1/usdc']! },
   })).status, 409, 'while a change decided against the directory read before is refused');
 
   t.equal((await server.fetch(`/registry/v1/admin/versions/00000000-0000-4000-8000-000000000000/overlays`, auth)).status, 404,

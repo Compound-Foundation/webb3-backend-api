@@ -19,18 +19,15 @@ import type { VersionRef } from './version-headers.js';
 import {
   activateVersion,
   approveVersion,
+  readActivations,
   readActiveVersionId,
-  readListedVersion,
   readMarket,
-  readMoves,
   readNetworkOverlay,
-  readNetworkOverlays,
-  readRollbackTarget,
-  readSnapshot,
   readUnreviewed,
   readValidationSummary,
   readVersion,
   readVersionDecisions,
+  readVersionOverlays,
   readVersions,
 } from './repository.js';
 import { readChanges } from './changes.js';
@@ -389,40 +386,37 @@ async function getVersions(context: RegistryContext, query: URLSearchParams): Pr
  * Every move of the active version, newest first, a page at a time: the
  * history of what the registry served, whichever versions each move named.
  * The moves do not settle what a rollback restores, which goes back one step
- * from the version on (restorableFrom), so `rollbackTo` names it: the
- * version POST …/rollback takes now, or null for none.
+ * from the version on (restorableFrom), so `rollbackTo` names it, as read
+ * with the moves: the version POST …/rollback takes now, or null for none.
  */
 const MAX_ACTIVATIONS = 100;
 
 async function getActivations(context: RegistryContext, query: URLSearchParams): Promise<Response> {
-  const limit  = pageLimit(query, MAX_ACTIVATIONS);
-  const before = query.get('before') ?? undefined;
-  const [ moves, rollbackTo ] = await Promise.all([
-    readMoves(context.db, { ...(before === undefined ? {} : { before }), limit }),
-    readRollbackTarget(context.db),
-  ]);
+  const limit   = pageLimit(query, MAX_ACTIVATIONS);
+  const before  = query.get('before') ?? undefined;
+  const history = await readActivations(context.db, { ...(before === undefined ? {} : { before }), limit });
   // as with the versions, a move that does not exist is not a place in the listing
-  if (moves === null) {
+  if (history === null) {
     throw new ApiError('NOT_FOUND', `before names no activation`);
   }
-  return jsonResponse({ rollbackTo, next: moves.next, activations: moves.activations });
+  return jsonResponse({ rollbackTo: history.rollbackTo, next: history.next, activations: history.activations });
 }
 
 async function getVersionDetail(context: RegistryContext, versionId: string): Promise<Response> {
-  const version = await readListedVersion(context.db, versionId);
-  if (version === null) {
-    throw new ApiError('NOT_FOUND', `no registry version with that id`);
-  }
   /*
    * reads that do not depend on each other, waited for together rather than
-   * in turn; the moves and the approvals, which name each other, come from
-   * one batch, so an approval's activation is among the moves
+   * in turn; the version, its moves and its approvals, which name each other
+   * and give its stage, come from one batch, so an approval's activation is
+   * among the moves, and the stage is the one they give
    */
-  const [ validation, { activations, approvals }, unreviewed ] = await Promise.all([
+  const [ validation, { version, activations, approvals }, unreviewed ] = await Promise.all([
     readValidationSummary(context.db, versionId),
     readVersionDecisions(context.db, versionId),
     readUnreviewed(context.db, versionId),
   ]);
+  if (version === null) {
+    throw new ApiError('NOT_FOUND', `no registry version with that id`);
+  }
   return jsonResponse({
     version: {
       id:               version.id,
@@ -641,29 +635,28 @@ async function getNetworkOverlay(context: RegistryContext, versionId: string, ch
  * overlay the GET of its scope answers, and `digests`, keyed the same way,
  * holds the `digest` that GET answers, null for a scope nobody has reviewed,
  * whose overlay is the one its import wrote. A change to some of them is sent
- * back through PUT …/overlays with their digests as `expectedDigests`.
+ * back through PUT …/overlays with their digests as `expectedDigests`. It is
+ * read in one batch (readVersionOverlays), so each digest is of the overlay
+ * beside it.
  */
 async function getOverlays(context: RegistryContext, versionId: string): Promise<Response> {
-  const [ version, networks, snapshot, unreviewed ] = await Promise.all([
-    readVersion(context.db, versionId),
-    readNetworkOverlays(context.db, versionId),
-    readSnapshot(context.db, versionId),
-    readUnreviewed(context.db, versionId),
-  ]);
-  if (version === null) {
+  const stored = await readVersionOverlays(context.db, versionId);
+  if (stored === null) {
     throw new ApiError('NOT_FOUND', `no registry version with that id`);
   }
 
-  const markets = snapshot.flatMap(network => network.markets.map(market => ({
-    scope:   marketKey(network.chainId, market.deploymentKey),
+  const { networks } = stored;
+  const markets = stored.markets.map(({ chainId, market, reviewed }) => ({
+    scope:   marketKey(chainId, market.deploymentKey),
     overlay: overlayOfMarket(market),
-  })));
+    reviewed,
+  }));
   const digests: Record<string, string | null> = {};
   for (const { chainId, overlay, reviewed } of networks) {
     digests[String(chainId)] = reviewed ? await overlayDigest(overlay) : null;
   }
-  for (const { scope, overlay } of markets) {
-    digests[scope] = unreviewed.markets.includes(scope) ? null : await overlayDigest(parseMarketOverlay(overlay, scope));
+  for (const { scope, overlay, reviewed } of markets) {
+    digests[scope] = reviewed ? await overlayDigest(parseMarketOverlay(overlay, scope)) : null;
   }
   return jsonResponse({
     versionId,
