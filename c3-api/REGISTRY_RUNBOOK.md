@@ -303,10 +303,11 @@ in the same command. To use them:
 
 Every administrative route takes a bearer token. Each person who works on
 the registry, and each monitor, has a token of their own, with a name and a
-role. The name is who holds the token: every change it makes is recorded
+role. The name is who holds the token: the changes it makes are recorded
 under that name, but for a validation, which decides nothing and records
-only its checks. The role is what it may call, and each role may call
-everything the one before it may:
+only its checks, and a sync that continues an import already running, which
+carries it on under the name of whoever started it. The role is what it may
+call, and each role may call everything the one before it may:
 
 | Role | May call | For |
 |---|---|---|
@@ -403,7 +404,7 @@ since.
 
 Check the entry the file gives each new token, and in a rotation its
 holder's other entry, before you put the list:
-the worker records every change under that name, and allows what that role
+the worker records that name for the token, and allows what that role
 allows, so a hash in the entry of another holder of the same role would
 pass every check below, and the worker would record that holder's name.
 With the token in `NEW_TOKEN`, this prints every entry of its holder, its

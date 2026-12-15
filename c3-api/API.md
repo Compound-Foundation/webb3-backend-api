@@ -1057,14 +1057,15 @@ carries `Cache-Control: no-store` and `Pragma: no-cache`, so neither a
 browser nor anything between it and the worker keeps a copy of the
 registry's state or of who changed it.
 
-Each token has a name and a role. The name is who holds the token, and every
-change the token makes is recorded under it: the `actor` of an approval, an
+Each token has a name and a role. The name is who holds the token, and the
+changes the token makes are recorded under it: the `actor` of an approval, an
 activation, a rollback or an overlay event, the `requestedBy` of an import it
-asks for and the `createdBy` of that import's version, and the name in a
-cancelled run's `cancelled by <name>: <reason>`. A validation, which decides
-nothing, is the one command that records no name: it records the checks it
-ran. The role is what the token may call, and each role may call everything
-the one before it may:
+starts and the `createdBy` of that import's version, and the name in a
+cancelled run's `cancelled by <name>: <reason>`. Two commands record no name:
+a validation, which decides nothing, records the checks it ran, and a sync
+that continues an import already running carries it on under the name of
+whoever started it. The role is what the token may call, and each role may
+call everything the one before it may:
 
 | Role | May call |
 |---|---|
@@ -1593,8 +1594,9 @@ A drift, as `chainCheck.drifts` names it:
 ### description:
 
 Who the token is: the name of its holder, which the changes it makes are
-recorded under — all but a validation, which records no name — and its role,
-which bounds the routes it may call. A token of any role may ask, so a
+recorded under, but for a validation and for a sync that continues an import
+already running ([Registry v1](#registry-v1) says what those record), and its
+role, which bounds the routes it may call. A token of any role may ask, so a
 console can show who is signed in and offer the commands that role reaches.
 
 ```json

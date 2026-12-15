@@ -108,8 +108,9 @@ function malformed(problem: string): ApiError {
 }
 
 /*
- * A name is who holds a token, recorded as the actor of everything the token
- * does. It is lowercase, so a holder has one spelling, and it has no `:`, so
+ * A name is who holds a token, recorded as the actor of the changes the token
+ * makes, but for the two commands API.md names that record no name. It is
+ * lowercase, so a holder has one spelling, and it has no `:`, so
  * no name reads as the one the worker records by itself,
  * `registry-cron:<environment>`. It may repeat: a holder rotating a token
  * holds two for a while, under one name.
