@@ -1592,10 +1592,10 @@ A drift, as `chainCheck.drifts` names it:
 ## `GET /registry/v1/admin/whoami`
 ### description:
 
-Who the token is: the name of its holder, which every change it makes is
-recorded under, and its role, which bounds the routes it may call. A token of
-any role may ask, so a console can show who is signed in and offer the
-commands that role reaches.
+Who the token is: the name of its holder, which the changes it makes are
+recorded under — all but a validation, which records no name — and its role,
+which bounds the routes it may call. A token of any role may ask, so a
+console can show who is signed in and offer the commands that role reaches.
 
 ```json
 { "name": "alice", "role": "admin" }

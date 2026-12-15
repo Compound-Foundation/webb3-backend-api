@@ -1206,6 +1206,7 @@ t.test('a version says where it stands, by its number and its stage', async t =>
     `/registry/v1/admin/versions/${first}/approve`, { reason: 'read it', expectedActiveVersionId: null, expectedSnapshotChecksum }, BOB,
   ));
   t.same(await detail(first), [ 1, 'approved' ], 'and is approved once an activation by another admin could use an approval');
+  t.same(await listed(), { [first]: [ 1, 'approved' ] }, 'as the listing says too');
   await server.fetch(...admin(`/registry/v1/admin/versions/${first}/activate`, { reason: 'bring it up' }, ALICE));
   t.same(await detail(first), [ 1, 'active' ], 'and active once it is on');
 
