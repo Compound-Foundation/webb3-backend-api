@@ -837,6 +837,44 @@ async function readRetainedVersions(db: D1Database): Promise<VersionRef[]> {
 }
 
 /*
+ * What the listing says of a version besides its row, as the columns of a
+ * statement that reads the version as `version` and the pointer as `state`:
+ *
+ * - `number`, the place of the version in the order the database created
+ *   versions in, from 1: the rowid of its row. registry_versions only grows —
+ *   0001's triggers refuse a delete, and nothing writes a rowid — so the
+ *   rowid each new row gets, the largest so far plus one, is never given
+ *   twice, and the numbers run from 1 without a gap, so a rebuild of the
+ *   table that numbers the rows again gives each the number it had, as
+ *   migration 0012 has it for registry_activations. An invalid version has a
+ *   number too, so the validated ones can skip one.
+ * - `stage`, where the version stands on its way to being served, and so what
+ *   can be done with it next: `importing` while a run imports it, `draft`
+ *   once no run does and it is still open, `invalid`, `validated`, `approved`
+ *   while an activation by another name could use an approval of it at `at`
+ *   (approvalUsable), and `active` while it is on.
+ */
+function listedColumns(at: string): string {
+  return `version.rowid AS number,
+          CASE
+            WHEN state.active_version_id = version.id THEN 'active'
+            WHEN version.status = 'validated' AND EXISTS (
+              SELECT 1 FROM registry_approvals AS approval
+              WHERE approval.registry_version_id = version.id
+                AND ${approvalUsable('approval', 'state.active_version_id', at)}
+            ) THEN 'approved'
+            WHEN version.status <> 'importing' THEN version.status
+            WHEN EXISTS (
+              SELECT 1 FROM sync_runs AS run WHERE run.registry_version_id = version.id AND run.status = 'running'
+            ) THEN 'importing'
+            ELSE 'draft'
+          END AS stage`;
+}
+
+type VersionStage  = 'importing' | 'draft' | 'invalid' | 'validated' | 'approved' | 'active';
+type ListedVersion = RegistryVersionRow & { number: number, stage: VersionStage };
+
+/*
  * The versions there are, newest first, with the active one named.
  *
  * An operator who has run a few imports has several ids and no way to tell
@@ -851,9 +889,9 @@ async function readRetainedVersions(db: D1Database): Promise<VersionRef[]> {
  */
 async function readVersions(
   db: D1Database,
-  { status, before, limit }: { status?: string, before?: string, limit: number },
+  { status, before, limit, at = new Date().toISOString() }: { status?: string, before?: string, limit: number, at?: string },
 ): Promise<{
-  versions:        Array<RegistryVersionRow & { is_active: number }>,
+  versions:        Array<ListedVersion & { is_active: number }>,
   activeVersionId: string | null,
   next:            string | null,
 }> {
@@ -864,7 +902,8 @@ async function readVersions(
    */
   const rows = await db.prepare(
     `SELECT version.*, state.active_version_id AS active_version_id,
-            CASE WHEN state.active_version_id = version.id THEN 1 ELSE 0 END AS is_active
+            CASE WHEN state.active_version_id = version.id THEN 1 ELSE 0 END AS is_active,
+            ${listedColumns('?4')}
      FROM registry_versions AS version
      LEFT JOIN registry_state AS state ON state.singleton_id = 1
      LEFT JOIN registry_versions AS anchor ON anchor.id = ?3
@@ -872,8 +911,8 @@ async function readVersions(
        AND (?3 IS NULL OR (version.created_at, version.attempt, version.id) < (anchor.created_at, anchor.attempt, anchor.id))
      ORDER BY version.created_at DESC, version.attempt DESC, version.id DESC
      LIMIT ?2`
-  ).bind(status ?? null, limit + 1, before ?? null)
-    .all<RegistryVersionRow & { is_active: number, active_version_id: string | null }>();
+  ).bind(status ?? null, limit + 1, before ?? null, at)
+    .all<ListedVersion & { is_active: number, active_version_id: string | null }>();
 
   // one row past the page says whether there is another one
   const listed   = rows.results ?? [];
@@ -1140,21 +1179,25 @@ async function usableApprovalOf(
  * restores. "Last" is the order the database wrote the moves in, not their
  * instants, which Workers' clocks give. Migration 0012's trigger holds the
  * same rule.
+ *
+ * As SQL, restorableRows: the rows of a query that names that version
+ * `replaced`, none when there is none, for `active` given as an expression.
  */
-async function restorableFrom(db: D1Database, active: string): Promise<string | null> {
-  const id = await db.prepare(
-    `SELECT replaced.id
-     FROM registry_activations AS latest
+function restorableRows(active: string): string {
+  return `FROM registry_activations AS latest
      JOIN registry_versions AS replaced ON replaced.id = latest.previous_version_id
      JOIN registry_versions AS active ON active.id = latest.registry_version_id
      WHERE latest.id = (
          SELECT id FROM registry_activations
-         WHERE action = 'activate' AND registry_version_id = ?1
+         WHERE action = 'activate' AND registry_version_id = ${active}
          ORDER BY rowid DESC
          LIMIT 1
        )
-       AND (replaced.created_at, replaced.attempt, replaced.id) < (active.created_at, active.attempt, active.id)`
-  ).bind(active).first<string | null>('id');
+       AND (replaced.created_at, replaced.attempt, replaced.id) < (active.created_at, active.attempt, active.id)`;
+}
+
+async function restorableFrom(db: D1Database, active: string): Promise<string | null> {
+  const id = await db.prepare(`SELECT replaced.id ${restorableRows('?1')}`).bind(active).first<string | null>('id');
   return id ?? null;
 }
 
@@ -1179,6 +1222,86 @@ async function rollbackRefused(db: D1Database, versionId: string, active: string
   return restorable === versionId
     ? null
     : new RegistryError('ROLLBACK_TARGET_INVALID', rollbackRefusal(versionId, active, restorable), versionId);
+}
+
+/*
+ * A move as the histories list it, with the number of each version it names
+ * (listedColumns): the move as `move`, the version it switched on as
+ * `target`, and the one it switched off as `previous`.
+ */
+const MOVES = `SELECT move.id, move.action, move.previous_version_id, move.registry_version_id, move.actor, move.reason,
+                      move.created_at, move.approval_id, previous.rowid AS previous_number, target.rowid AS target_number
+               FROM registry_activations AS move
+               JOIN registry_versions AS target ON target.id = move.registry_version_id
+               LEFT JOIN registry_versions AS previous ON previous.id = move.previous_version_id`;
+
+type MoveRow = {
+  id: string, action: ActivationAction, previous_version_id: string | null, registry_version_id: string,
+  actor: string, reason: string, created_at: string, approval_id: string | null,
+  previous_number: number | null, target_number: number,
+};
+
+function activationOf(row: MoveRow): ActivationRecordV1 {
+  return {
+    id:                    row.id,
+    action:                row.action,
+    previousVersionId:     row.previous_version_id,
+    previousVersionNumber: row.previous_number,
+    targetVersionId:       row.registry_version_id,
+    targetVersionNumber:   row.target_number,
+    actor:                 row.actor,
+    reason:                row.reason,
+    createdAt:             row.created_at,
+    approvalId:            row.approval_id,
+  };
+}
+
+/*
+ * Every move, newest first in the order the database wrote them, a page at a
+ * time: what the history of the registry lists. `before` is the last move of
+ * the page read so far, and `next` the last of this one, null on the last
+ * page; null in place of the answer is a `before` that names no move.
+ *
+ * `rollbackTo` is the version a rollback would restore now, by its id and
+ * number: what restorableFrom names for the version on, or null — nothing is
+ * on, or the one on replaced no older version when it was last activated.
+ * It is read in the batch of the moves, so the two are of one moment: the
+ * version a rollback goes back from is the one the newest move switched on.
+ */
+async function readActivations(
+  db: D1Database,
+  { before, limit }: { before?: string, limit: number },
+): Promise<{
+  rollbackTo:  { versionId: string, number: number } | null,
+  next:        string | null,
+  activations: ActivationRecordV1[],
+} | null> {
+  const [ anchors, moves, targets ] = await db.batch([
+    db.prepare(`SELECT rowid FROM registry_activations WHERE id = ?1`).bind(before ?? null),
+    db.prepare(
+      `${MOVES}
+       WHERE ?2 IS NULL OR move.rowid < (SELECT rowid FROM registry_activations WHERE id = ?2)
+       ORDER BY move.rowid DESC
+       LIMIT ?1`
+    ).bind(limit + 1, before ?? null),
+    db.prepare(
+      `SELECT replaced.id, replaced.rowid AS number
+       ${restorableRows('(SELECT active_version_id FROM registry_state WHERE singleton_id = 1)')}`
+    ),
+  ]) as [ D1Result<{ rowid: number }>, D1Result<MoveRow>, D1Result<{ id: string, number: number }> ];
+  if (before !== undefined && (anchors.results ?? []).length === 0) {
+    return null;
+  }
+
+  // one row past the page says whether there is another one
+  const listed = (moves.results ?? []).map(activationOf);
+  const page   = listed.slice(0, limit);
+  const target = targets.results?.[0];
+  return {
+    rollbackTo:  target === undefined ? null : { versionId: target.id, number: target.number },
+    next:        listed.length > limit ? page[page.length - 1]!.id : null,
+    activations: page,
+  };
 }
 
 /*
@@ -1368,35 +1491,77 @@ async function activateVersion(
   };
 }
 
-async function readValidationSummary(db: D1Database, versionId: string): Promise<ValidationSummaryV1> {
-  const attempt = await latestValidationAttempt(db, versionId);
-  if (attempt === 0) {
-    return { attempt: 0, passed: 0, failed: 0, checks: [] };
-  }
-  const { results } = await db.prepare(
-    `SELECT check_name, scope, passed, details FROM validation_results
-     WHERE registry_version_id = ?1 AND validation_attempt = ?2
+/*
+ * The checks of a version's latest validation attempt, as one statement a
+ * batch can hold, and the summary they make: attempt 0, with no checks,
+ * before its first.
+ */
+function latestChecksStatement(db: D1Database, versionId: string): D1PreparedStatement {
+  return db.prepare(
+    `SELECT validation_attempt, check_name, scope, passed, details FROM validation_results
+     WHERE registry_version_id = ?1
+       AND validation_attempt = (SELECT max(validation_attempt) FROM validation_results WHERE registry_version_id = ?1)
      ORDER BY passed, check_name, scope`
-  ).bind(versionId, attempt).all<{ check_name: string, scope: string, passed: number, details: string }>();
+  ).bind(versionId);
+}
 
-  const checks = (results ?? []).map(row => ({
+function validationSummaryOf(read: D1Result): ValidationSummaryV1 {
+  const rows = (read.results ?? []) as Array<{
+    validation_attempt: number, check_name: string, scope: string, passed: number, details: string,
+  }>;
+  const checks = rows.map(row => ({
     name:   row.check_name,
     scope:  row.scope,
     passed: row.passed === 1,
     ...(row.passed === 1 ? {} : { details: JSON.parse(row.details) as unknown }),
   }));
   return {
-    attempt,
-    passed: checks.filter(check => check.passed).length,
-    failed: checks.filter(check => !check.passed).length,
+    attempt: rows[0]?.validation_attempt ?? 0,
+    passed:  checks.filter(check => check.passed).length,
+    failed:  checks.filter(check => !check.passed).length,
     checks,
   };
 }
 
+async function readValidationSummary(db: D1Database, versionId: string): Promise<ValidationSummaryV1> {
+  return validationSummaryOf(await latestChecksStatement(db, versionId).all());
+}
+
+type Unreviewed = { networks: number[], markets: string[] };
+
+// what in a version nobody has reviewed (readUnreviewed), as statements a batch can hold, and what they read
+function unreviewedStatements(db: D1Database, versionId: string): D1PreparedStatement[] {
+  return [
+    db.prepare(
+      `SELECT chain_id FROM registry_networks
+       WHERE registry_version_id = ?1 AND reviewed = 0 ORDER BY chain_id`
+    ).bind(versionId),
+    db.prepare(
+      `SELECT network.chain_id, market.deployment_key
+       FROM markets AS market
+       JOIN registry_networks AS network ON network.id = market.network_id
+       WHERE market.registry_version_id = ?1 AND market.reviewed = 0
+       ORDER BY network.chain_id, market.deployment_key`
+    ).bind(versionId),
+  ];
+}
+
+function unreviewedOf(networks: D1Result, markets: D1Result): Unreviewed {
+  return {
+    networks: ((networks.results ?? []) as Array<{ chain_id: number }>).map(row => row.chain_id),
+    markets:  ((markets.results ?? []) as Array<{ chain_id: number, deployment_key: string }>)
+      .map(row => marketKey(row.chain_id, row.deployment_key)),
+  };
+}
+
 /*
- * A version's moves and approvals, newest first, read in one batch, so the
- * one answer is of one moment: an approval's activation is always among the
- * moves read with it. The moves are those that switched the version on or
+ * A version as the listing has it, null for none, and what its detail says
+ * of it besides — its latest validation, what in it nobody has reviewed, and
+ * its moves and approvals, newest first — read in one batch, so the one
+ * answer is of one moment: the validation and the reviews are those of the
+ * version as its status has it, an approval's activation is always among
+ * the moves read with it, and the version's stage is the one those moves
+ * and approvals give. The moves are those that switched the version on or
  * off, in the order the database wrote them, which their instants, taken by
  * Workers' clocks, need not follow; an approval says who gave it, against
  * which version, until when, the activation that used it, and whether an
@@ -1406,13 +1571,24 @@ async function readVersionDecisions(
   db: D1Database,
   versionId: string,
   at: string = new Date().toISOString(),
-): Promise<{ activations: ActivationRecordV1[], approvals: ApprovalV1[] }> {
-  const [ moves, given ] = await db.batch([
+): Promise<{
+  version:     ListedVersion | null,
+  validation:  ValidationSummaryV1,
+  unreviewed:  Unreviewed,
+  activations: ActivationRecordV1[],
+  approvals:   ApprovalV1[],
+}> {
+  const [ listed, moves, given, checks, networks, markets ] = await db.batch([
     db.prepare(
-      `SELECT id, action, previous_version_id, registry_version_id, actor, reason, created_at, approval_id
-       FROM registry_activations
-       WHERE registry_version_id = ?1 OR previous_version_id = ?1
-       ORDER BY rowid DESC`
+      `SELECT version.*, ${listedColumns('?2')}
+       FROM registry_versions AS version
+       LEFT JOIN registry_state AS state ON state.singleton_id = 1
+       WHERE version.id = ?1`
+    ).bind(versionId, at),
+    db.prepare(
+      `${MOVES}
+       WHERE move.registry_version_id = ?1 OR move.previous_version_id = ?1
+       ORDER BY move.rowid DESC`
     ).bind(versionId),
     db.prepare(
       `SELECT approval.*, activation.id AS activation_id,
@@ -1423,22 +1599,29 @@ async function readVersionDecisions(
        WHERE approval.registry_version_id = ?1
        ORDER BY approval.created_at DESC, approval.rowid DESC`
     ).bind(versionId, at),
+    latestChecksStatement(db, versionId),
+    ...unreviewedStatements(db, versionId),
   ]);
-  const activations = ((moves!.results ?? []) as Array<{
-    id: string, action: ActivationAction, previous_version_id: string | null, registry_version_id: string,
-    actor: string, reason: string, created_at: string, approval_id: string | null,
-  }>).map(row => ({
-    id:                row.id,
-    action:            row.action,
-    previousVersionId: row.previous_version_id,
-    targetVersionId:   row.registry_version_id,
-    actor:             row.actor,
-    reason:            row.reason,
-    createdAt:         row.created_at,
-    approvalId:        row.approval_id,
-  }));
+  const read = ((listed!.results ?? []) as ListedVersion[])[0] ?? null;
+  const activations = ((moves!.results ?? []) as MoveRow[]).map(activationOf);
   const approvals = ((given!.results ?? []) as Array<RegistryApprovalRow & { activation_id: string | null, usable: number }>).map(approvalOf);
-  return { activations, approvals };
+  /*
+   * The stage and each approval's `usable` ask the database's clock in
+   * statements of their own, a moment apart, and an approval can expire in
+   * between: a validated version that is not on is `approved` while an
+   * approval listed with it is usable, so its stage is the one those
+   * approvals give.
+   */
+  const version: ListedVersion | null = read !== null && (read.stage === 'approved' || read.stage === 'validated')
+    ? { ...read, stage: approvals.some(approval => approval.usable) ? 'approved' : 'validated' }
+    : read;
+  return {
+    version,
+    validation: validationSummaryOf(checks!),
+    unreviewed: unreviewedOf(networks!, markets!),
+    activations,
+    approvals,
+  };
 }
 
 /*
@@ -1670,6 +1853,75 @@ async function readNetworkOverlay(
 }
 
 /*
+ * Every network and market of a version, each with whether somebody reviewed
+ * it: a network's overlay as readNetworkOverlay reads it, and a market as
+ * readMarket does (marketOf), networks by chain id and the markets of each in
+ * the snapshot's order. Null for a version that does not exist. It is one
+ * batch, so the answer is of one moment: a review is never read beside the
+ * overlay from before it, and every market's network is among the networks.
+ */
+async function readVersionOverlays(db: D1Database, versionId: string): Promise<{
+  networks: Array<{ chainId: number, overlay: NetworkOverlay, reviewed: boolean }>,
+  markets:  Array<{ chainId: number, market: MarketV1, reviewed: boolean }>,
+} | null> {
+  const [ versionRows, networkRows, exceptionRows, marketRows, contractRows, assetRows ] = await db.batch([
+    db.prepare(`SELECT id FROM registry_versions WHERE id = ?1`),
+    db.prepare(
+      `SELECT id, chain_id, display_name, metadata, reviewed FROM registry_networks
+       WHERE registry_version_id = ?1 ORDER BY chain_id`
+    ),
+    db.prepare(`SELECT * FROM network_price_exceptions WHERE registry_version_id = ?1 ORDER BY price_feed_address`),
+    db.prepare(`SELECT * FROM markets WHERE registry_version_id = ?1 ORDER BY creation_block, deployment_key`),
+    db.prepare(
+      `SELECT contract.* FROM market_contracts AS contract
+       JOIN markets AS market ON market.id = contract.market_id
+       WHERE market.registry_version_id = ?1`
+    ),
+    db.prepare(
+      `SELECT ${ASSET_COLUMNS}
+       FROM market_assets AS asset
+       JOIN tokens AS token ON token.id = asset.token_id
+       WHERE asset.registry_version_id = ?1
+       ORDER BY asset.asset_index`
+    ),
+  ].map(statement => statement.bind(versionId))) as [
+    D1Result<{ id: string }>,
+    D1Result<{ id: string, chain_id: number, display_name: string, metadata: string, reviewed: number }>,
+    D1Result<NetworkPriceExceptionRow>, D1Result<MarketRow>, D1Result<MarketContractRow>, D1Result<AssetRowWithToken>,
+  ];
+  if ((versionRows.results ?? []).length === 0) {
+    return null;
+  }
+
+  const networks   = networkRows.results ?? [];
+  const exceptions = exceptionRows.results ?? [];
+  const contracts  = contractRows.results ?? [];
+  const assets     = assetRows.results ?? [];
+  return {
+    networks: networks.map(network => ({
+      chainId:  network.chain_id,
+      overlay:  networkOverlayOf(
+        network,
+        exceptions.filter(row => row.network_id === network.id),
+        `version ${versionId} network ${network.chain_id}`,
+      ),
+      reviewed: network.reviewed === 1,
+    })),
+    markets: networks.flatMap(network => (marketRows.results ?? [])
+      .filter(market => market.network_id === network.id)
+      .map(market => ({
+        chainId:  network.chain_id,
+        market:   marketOf(
+          market,
+          contracts.filter(row => row.market_id === market.id),
+          assets.filter(row => row.market_id === market.id),
+        ),
+        reviewed: market.reviewed === 1,
+      }))),
+  };
+}
+
+/*
  * The overlay of the currently active version, or empty maps when no version
  * has been activated yet, which is the first import.
  */
@@ -1734,28 +1986,9 @@ async function readImportOverlays(db: D1Database, versionId: string): Promise<Cl
  * the version can be offered, and what a new deployment in the source shows
  * up as.
  */
-async function readUnreviewed(db: D1Database, versionId: string): Promise<{
-  networks: number[],
-  markets:  string[],
-}> {
-  const [ networks, markets ] = await db.batch([
-    db.prepare(
-      `SELECT chain_id FROM registry_networks
-       WHERE registry_version_id = ?1 AND reviewed = 0 ORDER BY chain_id`
-    ).bind(versionId),
-    db.prepare(
-      `SELECT network.chain_id, market.deployment_key
-       FROM markets AS market
-       JOIN registry_networks AS network ON network.id = market.network_id
-       WHERE market.registry_version_id = ?1 AND market.reviewed = 0
-       ORDER BY network.chain_id, market.deployment_key`
-    ).bind(versionId),
-  ]);
-  return {
-    networks: ((networks!.results ?? []) as Array<{ chain_id: number }>).map(row => row.chain_id),
-    markets:  ((markets!.results ?? []) as Array<{ chain_id: number, deployment_key: string }>)
-      .map(row => marketKey(row.chain_id, row.deployment_key)),
-  };
+async function readUnreviewed(db: D1Database, versionId: string): Promise<Unreviewed> {
+  const [ networks, markets ] = await db.batch(unreviewedStatements(db, versionId));
+  return unreviewedOf(networks!, markets!);
 }
 
 type ResultInput = Pick<ValidationResultRow, 'check_name' | 'scope' | 'passed'> & { details?: unknown };
@@ -1942,6 +2175,7 @@ export {
   readSnapshot,
   readUnreviewed,
   latestValidationAttempt,
+  readActivations,
   readActiveOverlays,
   readActivePointer,
   readActiveVersionId,
@@ -1955,6 +2189,7 @@ export {
   readRevision,
   readValidationSummary,
   readVersion,
+  readVersionOverlays,
   readVersions,
   recorded,
   SUPERSEDED_CHECK,

@@ -358,11 +358,13 @@ an environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
 list, the admin API refuses every request. It takes requests over `https`
 only, and refuses one sent over plain `http` before reading its token —
 anywhere but at `localhost`, `127.0.0.1` and `[::1]`, where a worker run on
-your own machine is reached over `http`. Every change a token makes is
+your own machine is reached over `http`. The changes a token makes are
 recorded under its name, but for a validation, which decides nothing and
-records only its checks; its role — `monitor`, `reader`, `operator` or
-`admin` — bounds the routes it may call. The step-by-step procedure, with
-what to expect at each step and what to do when something else happens, is
+records only its checks, and a sync that continues an import already
+running, which carries it on under the name of whoever started it; its
+role — `monitor`, `reader`, `operator` or `admin` — bounds the routes it
+may call. The step-by-step procedure, with what to expect at each step and
+what to do when something else happens, is
 [./REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md).
 
 A version is switched on by two people: an admin approves it, and an admin
