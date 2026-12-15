@@ -310,7 +310,7 @@ everything the one before it may:
 
 | Role | May call | For |
 |---|---|---|
-| `monitor` | `GET /admin/status` | a monitor that polls the status |
+| `monitor` | `GET /admin/status` and `GET /admin/whoami` | a monitor that polls the status |
 | `reader` | every `GET` under `/admin` | someone who reads drafts and versions |
 | `operator` | besides, imports, cancelling a run, and overlay writes | someone who reviews drafts |
 | `admin` | besides, validate, approve, activate and rollback | someone who decides what is served |

@@ -20,8 +20,13 @@ import {
   activateVersion,
   approveVersion,
   readActiveVersionId,
+  readListedVersion,
   readMarket,
+  readMoves,
   readNetworkOverlay,
+  readNetworkOverlays,
+  readRollbackTarget,
+  readSnapshot,
   readUnreviewed,
   readValidationSummary,
   readVersion,
@@ -326,17 +331,23 @@ async function getVersion(request: Request, context: RegistryContext, versionId:
  */
 const MAX_VERSIONS = 100;
 
+// the size of a page a listing is asked for: 20 unless `limit` says otherwise, and at most `max`
+function pageLimit(query: URLSearchParams, max: number): number {
+  const requested = query.get('limit');
+  const limit     = requested === null ? 20 : Number(requested);
+  if (!Number.isInteger(limit) || limit < 1 || limit > max) {
+    throw new ApiError('BAD_REQUEST', `limit must be an integer from 1 to ${max}`);
+  }
+  return limit;
+}
+
 async function getVersions(context: RegistryContext, query: URLSearchParams): Promise<Response> {
   const status = query.get('status') ?? undefined;
   if (status !== undefined && !(VERSION_STATUSES as readonly string[]).includes(status)) {
     throw new ApiError('BAD_REQUEST', `status must be one of ${VERSION_STATUSES.join(', ')}`);
   }
 
-  const requested = query.get('limit');
-  const limit     = requested === null ? 20 : Number(requested);
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_VERSIONS) {
-    throw new ApiError('BAD_REQUEST', `limit must be an integer from 1 to ${MAX_VERSIONS}`);
-  }
+  const limit = pageLimit(query, MAX_VERSIONS);
 
   /*
    * A page past the first starts after the version `before` names: the
@@ -359,7 +370,9 @@ async function getVersions(context: RegistryContext, query: URLSearchParams): Pr
     next,
     versions: versions.map(version => ({
       id:               version.id,
+      number:           version.number,
       status:           version.status,
+      stage:            version.stage,
       attempt:          version.attempt,
       isActive:         version.is_active === 1,
       sourceRepository: version.source_repository,
@@ -372,8 +385,31 @@ async function getVersions(context: RegistryContext, query: URLSearchParams): Pr
   });
 }
 
+/*
+ * Every move of the active version, newest first, a page at a time: the
+ * history of what the registry served, whichever versions each move named.
+ * The moves do not settle what a rollback restores, which goes back one step
+ * from the version on (restorableFrom), so `rollbackTo` names it: the
+ * version POST …/rollback takes now, or null for none.
+ */
+const MAX_ACTIVATIONS = 100;
+
+async function getActivations(context: RegistryContext, query: URLSearchParams): Promise<Response> {
+  const limit  = pageLimit(query, MAX_ACTIVATIONS);
+  const before = query.get('before') ?? undefined;
+  const [ moves, rollbackTo ] = await Promise.all([
+    readMoves(context.db, { ...(before === undefined ? {} : { before }), limit }),
+    readRollbackTarget(context.db),
+  ]);
+  // as with the versions, a move that does not exist is not a place in the listing
+  if (moves === null) {
+    throw new ApiError('NOT_FOUND', `before names no activation`);
+  }
+  return jsonResponse({ rollbackTo, next: moves.next, activations: moves.activations });
+}
+
 async function getVersionDetail(context: RegistryContext, versionId: string): Promise<Response> {
-  const version = await readVersion(context.db, versionId);
+  const version = await readListedVersion(context.db, versionId);
   if (version === null) {
     throw new ApiError('NOT_FOUND', `no registry version with that id`);
   }
@@ -390,7 +426,9 @@ async function getVersionDetail(context: RegistryContext, versionId: string): Pr
   return jsonResponse({
     version: {
       id:               version.id,
+      number:           version.number,
       status:           version.status,
+      stage:            version.stage,
       attempt:          version.attempt,
       sourceRepository: version.source_repository,
       sourceCommitSha:  version.source_commit_sha,
@@ -598,6 +636,44 @@ async function getNetworkOverlay(context: RegistryContext, versionId: string, ch
 }
 
 /*
+ * Every overlay of a version in one document, keyed as PUT …/overlays takes
+ * them: networks by chain id, markets by `chainId/deploymentKey`. Each is the
+ * overlay the GET of its scope answers, and `digests`, keyed the same way,
+ * holds the `digest` that GET answers, null for a scope nobody has reviewed,
+ * whose overlay is the one its import wrote. A change to some of them is sent
+ * back through PUT …/overlays with their digests as `expectedDigests`.
+ */
+async function getOverlays(context: RegistryContext, versionId: string): Promise<Response> {
+  const [ version, networks, snapshot, unreviewed ] = await Promise.all([
+    readVersion(context.db, versionId),
+    readNetworkOverlays(context.db, versionId),
+    readSnapshot(context.db, versionId),
+    readUnreviewed(context.db, versionId),
+  ]);
+  if (version === null) {
+    throw new ApiError('NOT_FOUND', `no registry version with that id`);
+  }
+
+  const markets = snapshot.flatMap(network => network.markets.map(market => ({
+    scope:   marketKey(network.chainId, market.deploymentKey),
+    overlay: overlayOfMarket(market),
+  })));
+  const digests: Record<string, string | null> = {};
+  for (const { chainId, overlay, reviewed } of networks) {
+    digests[String(chainId)] = reviewed ? await overlayDigest(overlay) : null;
+  }
+  for (const { scope, overlay } of markets) {
+    digests[scope] = unreviewed.markets.includes(scope) ? null : await overlayDigest(parseMarketOverlay(overlay, scope));
+  }
+  return jsonResponse({
+    versionId,
+    networks: Object.fromEntries(networks.map(({ chainId, overlay }) => [ String(chainId), overlay ])),
+    markets:  Object.fromEntries(markets.map(({ scope, overlay }) => [ scope, overlay ])),
+    digests,
+  });
+}
+
+/*
  * A validation that ran answers 200 whatever it decided: an invalid version
  * is the outcome of the command, not a failure of it, and `version.status`
  * says which it is, beside the checks that decided it. A command that could
@@ -677,6 +753,7 @@ export type { AdminContext, RegistryContext };
 export {
   cancelSyncRun,
   chainIdOf,
+  getActivations,
   getActive,
   getChanges,
   getMarket,
@@ -684,6 +761,7 @@ export {
   getMarkets,
   getNetworkOverlay,
   getNetworks,
+  getOverlays,
   getSyncRun,
   getVersion,
   getVersions,

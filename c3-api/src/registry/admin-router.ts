@@ -24,9 +24,11 @@ import {
   RegistryContext,
   cancelSyncRun,
   chainIdOf,
+  getActivations,
   getChanges,
   getMarketOverlay,
   getNetworkOverlay,
+  getOverlays,
   getSyncRun,
   getVersionDetail,
   getVersions,
@@ -74,19 +76,22 @@ function creationReader(env: Env): CreationReader {
  * property of the credential, not of the limiter.
  *
  * `role` is the least role a token needs for the route (bearer-auth.ts). The
- * status is a monitor's, every other read a reader's, and an import and an
- * overlay write an operator's. Activation and rollback decide what is served,
- * and are an admin's, and so is an approval, the second person an activation
- * needs; approving has a budget of its own. So is validation, which ends the
- * review of a draft a sync held open. That role gates this route alone: a
- * sync not held for review validates its own draft once the import
- * completes, and what goes live is decided by an activation all the same.
+ * status and who the token is are a monitor's, every other read a reader's,
+ * and an import and an overlay write an operator's. Activation and rollback
+ * decide what is served, and are an admin's, and so is an approval, the
+ * second person an activation needs; approving has a budget of its own. So
+ * is validation, which ends the review of a draft a sync held open. That
+ * role gates this route alone: a sync not held for review validates its own
+ * draft once the import completes, and what goes live is decided by an
+ * activation all the same.
  */
 const ROUTES = [
   { pattern: /^\/registry\/v1\/admin\/sync$/,                                                  method: 'POST', handler: 'sync',               family: 'sync',     role: 'operator' },
   { pattern: /^\/registry\/v1\/admin\/sync-runs\/([^/]+)$/,                                    method: 'GET',  handler: 'syncRun',            family: 'read',     role: 'reader' },
   { pattern: /^\/registry\/v1\/admin\/sync-runs\/([^/]+)\/cancel$/,                            method: 'POST', handler: 'cancelSyncRun',      family: 'sync',     role: 'operator' },
   { pattern: /^\/registry\/v1\/admin\/status$/,                                                method: 'GET',  handler: 'status',             family: 'read',     role: 'monitor' },
+  { pattern: /^\/registry\/v1\/admin\/whoami$/,                                                method: 'GET',  handler: 'whoami',             family: 'read',     role: 'monitor' },
+  { pattern: /^\/registry\/v1\/admin\/activations$/,                                           method: 'GET',  handler: 'activations',        family: 'read',     role: 'reader' },
   { pattern: /^\/registry\/v1\/admin\/versions$/,                                              method: 'GET',  handler: 'versions',           family: 'read',     role: 'reader' },
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)$/,                                     method: 'GET',  handler: 'version',            family: 'read',     role: 'reader' },
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/changes$/,                            method: 'GET',  handler: 'changes',            family: 'read',     role: 'reader' },
@@ -99,6 +104,7 @@ const ROUTES = [
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/markets\/([^/]+)\/([^/]+)\/overlay$/, method: 'PUT',  handler: 'marketOverlay',      family: 'overlay',  role: 'operator' },
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/markets\/([^/]+)\/([^/]+)\/overlay$/, method: 'GET',  handler: 'readMarketOverlay',  family: 'read',     role: 'reader' },
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/overlays$/,                            method: 'PUT',  handler: 'overlays',           family: 'overlay',  role: 'operator' },
+  { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/overlays$/,                            method: 'GET',  handler: 'readOverlays',       family: 'read',     role: 'reader' },
 ] as const;
 
 const MAX_REASON = 1000;
@@ -555,6 +561,9 @@ async function routeAdmin(
        * candidates are waiting. A monitor polls this and alerts on `alerts`.
        */
       return jsonResponse(await registryStatus(env, cacheDepsOf(env, context.debug)));
+    case 'whoami':
+      // the token's name and role: what a console shows, and decides which commands to offer by
+      return jsonResponse({ name: credential.name, role: credential.role });
     case 'sync':
       return await postSync(env, body, admin);
     case 'syncRun':
@@ -566,10 +575,14 @@ async function routeAdmin(
       return await getVersions(context, new URL(request.url).searchParams);
     case 'version':
       return await getVersionDetail(context, versionId!);
+    case 'activations':
+      return await getActivations(context, new URL(request.url).searchParams);
     case 'readNetworkOverlay':
       return await getNetworkOverlay(context, versionId!, chainIdOf(second!));
     case 'readMarketOverlay':
       return await getMarketOverlay(context, versionId!, chainIdOf(second!), third!);
+    case 'readOverlays':
+      return await getOverlays(context, versionId!);
     case 'changes':
       return await getChanges(context, versionId!);
     case 'validate':

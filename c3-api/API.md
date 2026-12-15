@@ -1068,7 +1068,7 @@ the one before it may:
 
 | Role | May call |
 |---|---|
-| `monitor` | `GET /registry/v1/admin/status` |
+| `monitor` | `GET /registry/v1/admin/status` and `GET /registry/v1/admin/whoami` |
 | `reader` | every `GET` under `/registry/v1/admin` |
 | `operator` | besides, `POST …/sync`, `POST …/sync-runs/{sync_run_id}/cancel`, and the overlay writes: `PUT …/networks/{chain_id}/overlay`, `PUT …/markets/{chain_id}/{deployment_key}/overlay` and `PUT …/overlays` |
 | `admin` | besides, `POST …/validate`, `POST …/approve`, `POST …/activate` and `POST …/rollback` |
@@ -1589,6 +1589,18 @@ A drift, as `chainCheck.drifts` names it:
 }
 ```
 
+## `GET /registry/v1/admin/whoami`
+### description:
+
+Who the token is: the name of its holder, which every change it makes is
+recorded under, and its role, which bounds the routes it may call. A token of
+any role may ask, so a console can show who is signed in and offer the
+commands that role reaches.
+
+```json
+{ "name": "alice", "role": "admin" }
+```
+
 ## `GET /registry/v1/admin/sync-runs/{sync_run_id}`
 ### description:
 
@@ -1663,6 +1675,27 @@ Query parameters:
 It is a summary per version, never a snapshot: what each was built from and
 what became of it. The markets of one version are read by its id.
 
+`number` names the version in the order the environment created its
+versions: the first is 1, and each one after it has the next number, which
+never changes and is never given to another. An invalid version has one too,
+so the numbers of the versions that validated can skip some.
+
+`stage` says where the version stands on its way to being served, and so
+what can be done with it next. It is never stored: each answer reads it from
+the version's status, its import, its approvals and the version that is on.
+
+| Stage | Means |
+|---|---|
+| `importing` | an import run is writing it: it cannot be validated until the run ends, though what the run has imported can be reviewed already |
+| `draft` | no run is writing it, and it is still open: it is reviewed through the overlay routes, and validated (`POST …/validate`) |
+| `invalid` | it failed its checks, or a newer attempt of its commit replaced it; it never changes again |
+| `validated` | it passed its checks, and waits for an admin's approval (`POST …/approve`) to be switched on; a version switched off is `validated` again |
+| `approved` | an admin approved it, and an activation by an admin of another name (`POST …/activate`) could use that approval now; it is `validated` again once the approval expires, is used, or another version is switched on |
+| `active` | it is the version on |
+
+`status` stays what the version stores: `importing` for the first two
+stages, and `validated` for the last three.
+
 `createdBy` is who asked for the import that created the version, as its run
 records them in `requestedBy`: for a version an administrative sync created,
 the name of the token the sync was sent with, whatever its request asked for,
@@ -1694,7 +1727,9 @@ $ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Autho
   "versions": [
     {
       "id": "c0d77dad-b30e-495f-95aa-a9f457b39174",
+      "number": 7,
       "status": "importing",
+      "stage": "draft",
       "attempt": 2,
       "isActive": false,
       "sourceRepository": "compound-foundation/comet",
@@ -1712,12 +1747,14 @@ $ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Autho
 ### description:
 
 A version with its validation summary, activation history and approvals.
+`version` carries its `number` and its `stage`, as the listing gives them.
 
 `activations` lists every move that switched the version on or off, newest
 first in the order the database recorded them, which their `createdAt`
 instants need not follow, and names both versions of each: `targetVersionId` is the one the move
 switched on, and `previousVersionId` the one it switched off — `null` when
-nothing was on before. A record whose `previousVersionId` is this version is
+nothing was on before — each with its number beside it
+(`targetVersionNumber`, `previousVersionNumber`). A record whose `previousVersionId` is this version is
 the move that switched it off. `approvalId` is the approval an activation
 used, and `null` for a rollback and for a move made before approvals
 existed.
@@ -1732,14 +1769,16 @@ does), and whether an activation by another admin could use it now
 
 ```json
 {
-  "version": { "id": "c0d77dad-…", "status": "validated", … },
+  "version": { "id": "c0d77dad-…", "number": 7, "status": "validated", "stage": "active", … },
   "validation": { "attempt": 1, "passed": 42, "failed": 0, "checks": [ … ] },
   "activations": [
     {
       "id": "3e96812b-…",
       "action": "activate",
       "previousVersionId": "d9698ddd-…",
+      "previousVersionNumber": 6,
       "targetVersionId": "c0d77dad-…",
+      "targetVersionNumber": 7,
       "actor": "alice",
       "reason": "switch on the new commit",
       "createdAt": "2026-10-19T08:12:44.019Z",
@@ -1761,6 +1800,59 @@ does), and whether an activation by another admin could use it now
     }
   ],
   "unreviewed": { "networks": [], "markets": [] }
+}
+```
+
+## `GET /registry/v1/admin/activations`
+### description:
+
+Every move of the active version — each activation and each rollback,
+whichever versions it named — newest first in the order the database
+recorded them: the history of what the registry served. Each is the record
+`GET …/versions/{version_id}` lists under `activations`.
+
+Query parameters:
+- `limit` — [optional] — [default 20, max 100]
+- `before` — [optional] — an activation id: the page starts after that move
+
+`next` is the id to pass as `before` for the page after this one, and `null`
+on the last page; a `before` that names no move is `404`.
+
+`rollbackTo` is the version `POST …/versions/{version_id}/rollback` would
+restore now, by `versionId` and `number`, or `null` for none: nothing is on,
+or the version on replaced no older version when it was last activated. The
+moves alone do not settle it, since a rollback goes back one step only.
+
+```json
+{
+  "rollbackTo": { "versionId": "d9698ddd-…", "number": 6 },
+  "next": null,
+  "activations": [
+    {
+      "id": "3e96812b-…",
+      "action": "activate",
+      "previousVersionId": "d9698ddd-…",
+      "previousVersionNumber": 6,
+      "targetVersionId": "c0d77dad-…",
+      "targetVersionNumber": 7,
+      "actor": "alice",
+      "reason": "switch on the new commit",
+      "createdAt": "2026-10-19T08:12:44.019Z",
+      "approvalId": "5b1f0c2e-…"
+    },
+    {
+      "id": "8a2e5f10-…",
+      "action": "activate",
+      "previousVersionId": null,
+      "previousVersionNumber": null,
+      "targetVersionId": "d9698ddd-…",
+      "targetVersionNumber": 6,
+      "actor": "alice",
+      "reason": "first registry version",
+      "createdAt": "2026-09-21T18:44:02.881Z",
+      "approvalId": "1c7d9e3a-…"
+    }
+  ]
 }
 ```
 
@@ -2142,6 +2234,7 @@ every network and market the first import wrote needs its decisions at once.
 A first bring-up sends the checked-in seed,
 [`c3-api/registry/seed/production.json`](./registry/seed/README.md), as this
 body ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#3-send-the-seed)).
+`GET …/overlays`, below, reads what a version holds in this form.
 
 Network overlays are keyed by chain id and market overlays by
 `chainId/deploymentKey`, the chain id written as a path writes it (`1`, never
@@ -2215,6 +2308,35 @@ and is refused by a draft somebody has reviewed.
     { "scopeType": "market",  "scopeKey": "1/weth", "changed": false, "overlayEventId": null,           "digest": "e7a4..." }
   ],
   "unreviewed": { "networks": [], "markets": [] }
+}
+```
+
+## `GET /registry/v1/admin/versions/{version_id}/overlays`
+### description:
+
+Every overlay of the version in one document, keyed as `PUT …/overlays`
+takes them: each network by its chain id, and each market by
+`chainId/deploymentKey`. Each overlay is the one the `GET` of its scope
+answers, and `digests`, keyed the same way, holds the `digest` that `GET`
+answers: `null` for a network or market nobody has reviewed, whose overlay is
+the provisional one its import wrote. It answers for a version of any
+status; a version that does not exist is `404`.
+
+To change some of them, send those documents back through `PUT …/overlays`
+with a reason and their digests as `expectedDigests`: a scope somebody
+changed after this read is refused with `409`, and nothing is written.
+
+```json
+{
+  "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
+  "networks": {
+    "1": { "displayName": "Ethereum", "assetDisplayOverrides": [], "unwrappedCollateralAssets": [], "priceExceptions": [] }
+  },
+  "markets": {
+    "1/usdc":    { "displayName": "USDC", "contractName": "cUSDCv3", "...": "..." },
+    "8453/usdc": { "displayName": "USDC", "status": "disabled", "...": "..." }
+  },
+  "digests": { "1": "41c0...", "1/usdc": "9b2f...", "8453/usdc": null }
 }
 ```
 
