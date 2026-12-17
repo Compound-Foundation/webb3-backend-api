@@ -78,6 +78,22 @@ function standingOf(digest: string, message: RegistryActivationMessageV1, facts:
   if (message.notAfter - message.issuedAt > facts.ttlSeconds) {
     return mismatch('notAfter', `is more than ${facts.ttlSeconds} seconds after its issuedAt`);
   }
+  return lapsedRefusal(digest, message, facts) ?? { inForce: true };
+}
+
+/*
+ * The rules a message of the version stops meeting as time passes and the
+ * registry moves: it has not ended, it was issued after the version was last
+ * switched on, no activation has used it, and the version it replaces is the
+ * one on. null while it meets them. An activation asks them again against the
+ * moves it reads right before it writes (activateVersion), which is what
+ * holds when another move lands between the two reads.
+ */
+function lapsedRefusal(
+  digest: string,
+  message: RegistryActivationMessageV1,
+  facts: Pick<MessageFacts, 'versionId' | 'at' | 'active' | 'lastMovedAt' | 'used'>,
+): Refusal | null {
   if (message.notAfter <= seconds(facts.at)) {
     return { inForce: false, code: 'APPROVAL_REQUIRED', reason: `the signed message ended at ${new Date(message.notAfter * 1000).toISOString()}; sign a new one` };
   }
@@ -99,7 +115,7 @@ function standingOf(digest: string, message: RegistryActivationMessageV1, facts:
         + `and ${facts.active ?? 'no version'} is on now; review the changes again and sign a new message`,
     };
   }
-  return { inForce: true };
+  return null;
 }
 
 // whether each administrator of the list signed a message
@@ -187,4 +203,4 @@ function signedStage(messages: SignedMessage[], facts: MessageFacts, signers: Ap
 
 export type { MessageFacts, Refusal, Standing };
 
-export { messageToActivate, messageToSign, newMessage, signedByAll, signedStage, standingOf };
+export { lapsedRefusal, messageToActivate, messageToSign, newMessage, signedByAll, signedStage, standingOf };

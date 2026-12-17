@@ -451,7 +451,9 @@ async function getVersions(context: RegistryContext, query: URLSearchParams): Pr
  * messages an activation used already beside them; `read` is false when they
  * could not be read, or this environment cannot read them, and the versions
  * are then listed as `validated`, which the answer says as `signatures:
- * 'unavailable'`. Nothing is read while no version waits.
+ * 'unavailable'`. Nothing is read while none of the versions is `validated`;
+ * a version switched off is `validated` again, so once a second version has
+ * been switched on, the first page usually reads.
  */
 async function signingStages(
   context: RegistryContext,

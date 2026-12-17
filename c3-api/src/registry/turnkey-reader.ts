@@ -41,7 +41,7 @@ const RATE_RETRY_MS = 1_000;
 // how far the clocks of the worker that built a message and of Turnkey may be apart
 const CLOCK_SKEW_SECONDS = 300;
 
-// how long the version listing reuses a read
+// how long the version listing reuses what a read came to, signatures or a failure
 const CACHE_MS = 30_000;
 
 /*
@@ -95,72 +95,37 @@ type ReaderDeps = {
   fetch?:     TurnkeyFetch,
 };
 
-/*
- * P-256, for the key the worker stamps its requests with: the field prime
- * and the curve's b, to recover the point's y from its compressed form.
- */
-const P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
-const P256_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
-
-function modPow(base: bigint, exponent: bigint, modulus: bigint): bigint {
-  let result = 1n;
-  let power  = base % modulus;
-  for (let rest = exponent; rest > 0n; rest >>= 1n) {
-    if (rest & 1n) {
-      result = result * power % modulus;
-    }
-    power = power * power % modulus;
-  }
-  return result;
-}
-
-function bytesOf(value: bigint): Uint8Array {
-  return Uint8Array.from(Buffer.from(value.toString(16).padStart(64, '0'), 'hex'));
-}
-
 function base64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 /*
- * The private key as WebCrypto takes it, a JWK with the public point beside
- * the private scalar, its y recovered from the compressed form. It is
- * imported once per isolate, and cannot be exported again.
+ * The private key as WebCrypto takes it: PKCS#8, a header that is the same
+ * for every P-256 key, then the 32 bytes of the key; WebCrypto computes the
+ * public point itself. Each private key is imported once per isolate, and
+ * cannot be exported again. A private key that is not the public key's is
+ * not refused here: Turnkey refuses the stamp, as it refuses a key it does
+ * not know.
  */
+const PKCS8_P256_HEADER = '3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420';
+
 const imported = new Map<string, Promise<CryptoKey>>();
 
 function signingKeyOf(key: TurnkeyKey): Promise<CryptoKey> {
-  const known = imported.get(key.publicKey);
+  const known = imported.get(key.privateKey);
   if (known !== undefined) {
     return known;
   }
-  const x   = BigInt(`0x${key.publicKey.slice(2)}`);
-  const rhs = ((x * x * x - 3n * x + P256_B) % P256_P + P256_P) % P256_P;
-  let   y   = modPow(rhs, (P256_P + 1n) / 4n, P256_P);
-  const odd = key.publicKey.startsWith('03');
-  if (y * y % P256_P !== rhs) {
-    return Promise.reject(new TurnkeyUnavailable(`the worker's Turnkey public key is not a point of P-256`));
-  }
-  if ((y & 1n) === 1n !== odd) {
-    y = P256_P - y;
-  }
   const pending = crypto.subtle.importKey(
-    'jwk',
-    {
-      kty: 'EC',
-      crv: 'P-256',
-      x:   base64url(bytesOf(x)),
-      y:   base64url(bytesOf(y)),
-      d:   base64url(Uint8Array.from(Buffer.from(key.privateKey, 'hex'))),
-      ext: false,
-    },
+    'pkcs8',
+    Uint8Array.from(Buffer.from(`${PKCS8_P256_HEADER}${key.privateKey}`, 'hex')).buffer,
     { name: 'ECDSA', namedCurve: 'P-256' },
     false,
     [ 'sign' ],
   ) as Promise<CryptoKey>;
   // a key WebCrypto refused is not kept, so a corrected secret is taken without a new isolate
-  pending.catch(() => imported.delete(key.publicKey));
-  imported.set(key.publicKey, pending);
+  pending.catch(() => imported.delete(key.privateKey));
+  imported.set(key.privateKey, pending);
   return pending;
 }
 
@@ -430,31 +395,43 @@ async function readSignedMessages(deps: ReaderDeps): Promise<SignedMessage[]> {
 }
 
 /*
- * The same, as the version listing reads it: a read of the same list, with
- * the same key, made within CACHE_MS is reused, in this isolate, so a console
- * that polls the listing spends little of the rate the administrators' own
- * signing shares. A read that failed is not kept.
+ * The same, as the version listing reads it: what a read of the same list,
+ * with the same key, came to within CACHE_MS is reused, in this isolate, so a
+ * console that polls the listing spends little of the rate the
+ * administrators' own signing shares. A read that failed is reused too: while
+ * Turnkey does not answer, or refuses the rate, a listing answers at once
+ * rather than waiting out the deadline and asking again.
+ *
+ * Only what a read came to is kept, never a read under way: the request that
+ * started a read owns it, and a read whose request was cancelled may never
+ * settle, which would hold every listing that waited on it. Listings made at
+ * the same moment each read.
  */
-type CachedRead = { key: string, at: number, messages: Promise<SignedMessage[]> };
+type CachedRead = { key: string, at: number } & ({ messages: SignedMessage[] } | { failure: TurnkeyUnavailable });
 
 // per registry, by its database binding, as the snapshot cache keeps its versions
 const lastReads = new WeakMap<object, CachedRead>();
 
-function cachedSignedMessages(deps: ReaderDeps, registry: object): Promise<SignedMessage[]> {
-  const now  = deps.now?.() ?? Date.now();
+async function cachedSignedMessages(deps: ReaderDeps, registry: object): Promise<SignedMessage[]> {
+  const now  = () => deps.now?.() ?? Date.now();
   const key  = JSON.stringify([ deps.key.publicKey, deps.signers, deps.ttlSeconds ]);
   const last = lastReads.get(registry);
-  if (last !== undefined && last.key === key && now - last.at < CACHE_MS) {
+  if (last !== undefined && last.key === key && now() - last.at < CACHE_MS) {
+    if ('failure' in last) {
+      throw last.failure;
+    }
     return last.messages;
   }
-  const read: CachedRead = { key, at: now, messages: readSignedMessages(deps) };
-  read.messages.catch(() => {
-    if (lastReads.get(registry) === read) {
-      lastReads.delete(registry);
+  try {
+    const messages = await readSignedMessages(deps);
+    lastReads.set(registry, { key, at: now(), messages });
+    return messages;
+  } catch (error) {
+    if (isTurnkeyUnavailable(error)) {
+      lastReads.set(registry, { key, at: now(), failure: error });
     }
-  });
-  lastReads.set(registry, read);
-  return read.messages;
+    throw error;
+  }
 }
 
 export type { ReaderDeps, SignedMessage, TurnkeyFetch };

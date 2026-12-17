@@ -1392,8 +1392,10 @@ administrators, and with the list before an administrator change
 (`COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS`) while one lasts. An environment
 whose `COMET_REGISTRY_SERVE_CHECK` is `enforce` serves no version that fails
 it, and answers `503 REGISTRY_NOT_ACTIVE` in its place; one that `report`s
-serves it all the same, logs `registry serve check failed`, and says so in
-the status (`serve-check-report`).
+serves it all the same and logs `registry serve check failed`. In either
+mode the status says why the version on fails (`active.serveCheckFailure`,
+and the alert `serve-check-failed`), and an environment that only reports
+says that too (`serve-check-report`).
 
 Vectors, which the tests hold the worker to:
 
@@ -1621,7 +1623,9 @@ switched it on (`active.activatedBy`, by the move the database recorded last
 onto it) and who approved that (`active.approvedBy`: `approvers:` and the
 addresses of the administrators who signed it; the name of the token that
 approved it, for a move made before activations were signed; `null` for a
-rollback, and for a move made before approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
+rollback, and for a move made before approvals existed), why it fails the
+serve check of [Signed activations](#signed-activations)
+(`active.serveCheckFailure`, `null` when it passes), whether its bytes are cached (`cache.snapshotCached`) and the
 cache could be read at all (`cache.readable`), when the source was last
 checked, the last import run, the candidates still open, the registry
 settings the environment sets to something they do not take
@@ -1701,6 +1705,7 @@ can check that it is empty without knowing the registry's rules:
 | `sync-overdue` | the source has not been checked for more than twice the configured interval, or never: a fresh environment raises it beside `no-active-version` until its first import records a check, from the hourly job or `POST /registry/v1/admin/sync` |
 | `snapshot-not-cached` | the active version's bytes are not in the cache, so every cold isolate hydrates it from D1 again |
 | `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next |
+| `serve-check-failed` | the version on fails the serve check, and `active.serveCheckFailure` says why: in `enforce` it is not served, and the public routes answer `503 REGISTRY_NOT_ACTIVE` as if nothing were on; in `report` it is served, and would not be once the environment enforces. A version switched on before activations were signed raises it until a signed activation replaces it; a list of administrators changed without `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` raises it for the version they signed. It holds until a version that passes is on, or the list it was signed by counts again |
 | `serve-check-report` | `COMET_REGISTRY_SERVE_CHECK` is `report`: a version whose signatures do not verify is served all the same, and logged as `registry serve check failed`. It is the mode an environment runs in while it moves to signed activations, and holds until the environment enforces |
 | `approval-signer-previous` | `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` is set: an administrator change is under way, and a version the administrators before it signed is served as well as one the new ones signed. It holds until the list is unset, once a version the new administrators signed is on |
 
@@ -1730,7 +1735,8 @@ $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $T
     "activatedAt": "2026-09-21T18:44:02.881Z",
     "activatedBy": "alice",
     "approvedBy": "approvers:0x2b8e…,0xc4a1…",
-    "ageSeconds": 138518
+    "ageSeconds": 138518,
+    "serveCheckFailure": null
   },
   "cache": { "snapshotCached": true, "pointerAgeSeconds": 412, "readable": true },
   "sync": {
@@ -1886,12 +1892,15 @@ of it the administrators have signed in Turnkey.
 `status` stays what the version stores: `importing` for the first two
 stages, and `validated` for the last four.
 
-The signatures are read from Turnkey, at most every 30 seconds for each
-worker. While they cannot be read — Turnkey does not answer, or the
-environment names no administrators or no key to read them with — the
-versions that wait are listed as `validated`, and the answer says so with
-`"signatures": "unavailable"` beside `versions`. Nothing is read from Turnkey
-while no version waits.
+The signatures are read from Turnkey, and each isolate of the worker reuses
+what a read came to for 30 seconds, a read that failed included; listings
+made at the same moment each read. While they cannot be read — Turnkey does
+not answer, or the environment names no administrators or no key to read
+them with — the versions that wait are listed as `validated`, and the answer
+says so with `"signatures": "unavailable"` beside `versions`. Nothing is
+read from Turnkey while the page lists no `validated` version; a version
+switched off is `validated` again, so once a second version has been
+switched on, the first page usually reads.
 
 `createdBy` is who asked for the import that created the version, as its run
 records them in `requestedBy`: for a version an administrative sync created,
@@ -1958,7 +1967,9 @@ nothing was on before — each with its number beside it
 (`targetVersionNumber`, `previousVersionNumber`). A record whose `previousVersionId` is this version is
 the move that switched it off. `approvalId` is the approval an activation
 used — for a signed one, the hash `D` of its message — and `null` for a
-rollback and for a move made before approvals existed.
+rollback and for a move made before approvals existed; `signers` the
+addresses that signed that approval, and `null` for a rollback and for a
+move whose approval, if any, carries no signatures.
 
 `approvals` lists the approvals of the version, newest first: each signed
 message an activation used, recorded with the move, and each approval given
@@ -1989,7 +2000,8 @@ before activations were signed.
       "actor": "alice",
       "reason": "switch on the new commit",
       "createdAt": "2026-10-19T08:12:44.019Z",
-      "approvalId": "0x38ef5e24…"
+      "approvalId": "0x38ef5e24…",
+      "signers": [ "0x2b8e…", "0xc4a1…" ]
     }
   ],
   "approvals": [
@@ -2052,7 +2064,8 @@ version the newest move switched on.
       "actor": "alice",
       "reason": "switch on the new commit",
       "createdAt": "2026-10-19T08:12:44.019Z",
-      "approvalId": "0x38ef5e24…"
+      "approvalId": "0x38ef5e24…",
+      "signers": [ "0x2b8e…", "0xc4a1…" ]
     },
     {
       "id": "8a2e5f10-…",
@@ -2064,7 +2077,8 @@ version the newest move switched on.
       "actor": "alice",
       "reason": "first registry version",
       "createdAt": "2026-09-21T18:44:02.881Z",
-      "approvalId": "1c7d9e3a-…"
+      "approvalId": "1c7d9e3a-…",
+      "signers": null
     }
   ]
 }

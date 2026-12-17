@@ -30,7 +30,8 @@ import {
   marketKey,
 } from '../../lib/model/comet-registry.js';
 
-import { isCanonicalSignature, parseMessage } from './approval-message.js';
+import { parseActivation, parseMessage } from './approval-message.js';
+import { lapsedRefusal } from './approvals.js';
 import { RegistryError } from './errors.js';
 import type { VersionRef } from './version-headers.js';
 import {
@@ -869,13 +870,12 @@ type LastActivation = { approvalId: string, activation: RegistryActivationV1 };
  * recovers (cache.ts).
  */
 function lastActivationOf(row: LastApprovalRow): LastActivation | null {
-  const message    = storedMessageOf(row.approval_message);
-  const signatures = storedSignaturesOf(row.approval_signatures);
-  if (row.approval_id === null || message === null || signatures === null
-    || !signatures.every(entry => isCanonicalSignature(entry.signature))) {
-    return null;
-  }
-  return { approvalId: row.approval_id, activation: { message, signatures: signatures.map(entry => entry.signature) } };
+  // held to what the pointer record in KV is held to
+  const activation = parseActivation({
+    message:    storedMessageOf(row.approval_message),
+    signatures: storedSignaturesOf(row.approval_signatures)?.map(entry => entry.signature) ?? null,
+  });
+  return row.approval_id === null || activation === null ? null : { approvalId: row.approval_id, activation };
 }
 
 /*
@@ -1471,10 +1471,11 @@ function unchangedMove(action: ActivationAction, versionId: string, checksum: st
  *
  * What is on decides the rule a move answers to. Moving to the version that
  * is on is the idempotent no-op, which needs nothing and writes nothing. An
- * activation needs a message both administrators signed (`approval`), in
- * force: issued after the version was last switched on, used by no move, and
- * made against the version on now; it writes the approval with the move, and
- * uses it up. A rollback needs none, as break-glass, but goes back one step
+ * activation needs a message both administrators signed (`approval`), still
+ * in force by the rules that lapse (lapsedRefusal, approvals.ts): not ended,
+ * issued after the version was last switched on, used by no move, and made
+ * against the version on now; it writes the approval with the move, and uses
+ * it up. A rollback needs none, as break-glass, but goes back one step
  * only, to the older version the one on replaced when it was last activated
  * (restorableFrom). Every move is made here, so no caller can skip the rules,
  * and migrations 0011 to 0013 hold them in the database too once the
@@ -1522,17 +1523,12 @@ async function activateVersion(
   if (active === input.versionId) {
     return unchanged;
   }
-  // an activation's message names the version it replaces, '' for none
-  const expected = approval !== null
-    ? (approval.message.previousVersionId === '' ? null : approval.message.previousVersionId)
-    : input.expectedActiveVersionId;
+  // a rollback may name the version it expects to replace; an activation's message names it, which lapsedRefusal holds it to below
+  const expected = input.action === 'rollback' ? input.expectedActiveVersionId : undefined;
   if (expected !== undefined && active !== expected) {
     throw new RegistryError(
       'CANDIDATE_STATE_CONFLICT',
-      approval !== null
-        ? `the signed message replaces ${expected ?? 'no version'}, and ${active ?? 'no version'} is on now; `
-          + `review the changes again and sign a new message`
-        : `the active version is ${active ?? 'none'}, not ${expected ?? 'none'} as this ${input.action} expected`,
+      `the active version is ${active ?? 'none'}, not ${expected ?? 'none'} as this ${input.action} expected`,
       input.versionId,
     );
   }
@@ -1563,16 +1559,16 @@ async function activateVersion(
   if (input.action === 'activate') {
     if (approval === null || approval.message.versionId !== input.versionId) {
       refusal = new RegistryError('APPROVAL_REQUIRED', `an activation needs a message of registry version ${input.versionId} both administrators signed`, input.versionId);
-    } else if (approval.message.notAfter * 1000 <= Date.parse(timestamp)) {
-      refusal = new RegistryError('APPROVAL_REQUIRED', `the signed message ended at ${new Date(approval.message.notAfter * 1000).toISOString()}; sign a new one`, input.versionId);
-    } else if (lastMovedAt !== null && approval.message.issuedAt * 1000 <= Date.parse(lastMovedAt)) {
-      refusal = new RegistryError(
-        'APPROVAL_REQUIRED',
-        `the signed message was issued before registry version ${input.versionId} was last switched on, at ${lastMovedAt}; sign a new one`,
-        input.versionId,
-      );
-    } else if (used.has(approval.id)) {
-      refusal = new RegistryError('APPROVAL_REQUIRED', `an activation has used the signed message ${approval.id} already; sign a new one`, input.versionId);
+    } else {
+      // the rules the route decided by, asked again against the moves as they are now
+      const lapsed = lapsedRefusal(approval.id, approval.message, {
+        versionId: input.versionId,
+        at:        Date.parse(timestamp),
+        active,
+        lastMovedAt,
+        used:      digest => used.has(digest),
+      });
+      refusal = lapsed === null ? null : new RegistryError(lapsed.code, lapsed.reason, input.versionId);
     }
   } else {
     refusal = await rollbackRefused(db, input.versionId, active);
@@ -2353,6 +2349,7 @@ export {
   recorded,
   SUPERSEDED_CHECK,
   signedApprovalStatement,
+  signersOf,
   supersedeEarlierAttempts,
   supersedeStaleAttempts,
   endCandidateStatement,

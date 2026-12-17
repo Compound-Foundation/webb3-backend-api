@@ -756,6 +756,21 @@ async function versionSnapshot(deps: CacheDeps, versionId: string): Promise<Pinn
   };
 }
 
+/*
+ * Why the version on fails the serve check, for the status, or null when it
+ * passes or nothing is on: what serving decides, read as serving reads it,
+ * the pointer and the bytes through the same caches, so a hot isolate pays
+ * one statement. Nothing is logged; the status says it.
+ */
+async function serveCheckFailure(deps: CacheDeps): Promise<string | null> {
+  const pointer = await activePointer(deps);
+  if (pointer === null) {
+    return null;
+  }
+  const snapshot = await snapshotFor(deps, pointer, 'active');
+  return snapshot === null ? null : activationFailure(snapshot, pointer.activation, deps.serveCheck);
+}
+
 // whether the bytes of a version are cached, without pulling them over the network
 async function isCached(deps: CacheDeps, pointer: VersionRef): Promise<boolean> {
   const listed = await deps.kv.list({ prefix: snapshotKey(pointer) });
@@ -936,6 +951,7 @@ export {
   isRegistryUnavailable,
   isUnreachable,
   pruneSnapshots,
+  serveCheckFailure,
   snapshotKey,
   versionSnapshot,
   warmSnapshot,

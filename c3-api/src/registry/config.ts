@@ -149,7 +149,7 @@ function numberOf(value: unknown, { minimum, maximum = Number.MAX_SAFE_INTEGER }
 }
 
 /*
- * The webhook a version switched on or approved is announced to, by the same
+ * The webhook a move of the active version is announced to, by the same
  * rule as a number: undefined when it is unset or blank, null when it is set
  * to anything but an https URL, or to one with a username or a password in
  * it, and the URL otherwise. A webhook takes no credentials of that kind, and

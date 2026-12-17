@@ -5,6 +5,7 @@ import type { ActivationAction, Address, RegistryVersionRefV1 } from '../../lib/
 import { readChanges } from './changes.js';
 import type { FieldChange, VersionChanges } from './changes.js';
 import { webhookUrlOf } from './config.js';
+import { signersOf } from './repository.js';
 
 /*
  * Announcements of what goes live. Every move of the active version that
@@ -252,21 +253,6 @@ async function readEvent(db: D1Database, event: RegistryEvent): Promise<EventRow
      WHERE activation.id = ?1`
   ).bind(event.activationId).first<EventRow>();
   return row ?? null;
-}
-
-// the addresses a stored list of signatures names, or null for none, or for anything that is not such a list
-function signersOf(text: string | null): Address[] | null {
-  if (text === null) {
-    return null;
-  }
-  try {
-    const list: unknown = JSON.parse(text);
-    return Array.isArray(list) && list.every(entry => typeof(entry?.signer) === 'string')
-      ? list.map(entry => entry.signer as Address)
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 function previousOf(row: EventRow): RegistryVersionRefV1 | null {

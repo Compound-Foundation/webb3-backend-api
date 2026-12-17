@@ -15,7 +15,7 @@ import {
 
 import { applyMigrations } from '../../util/d1.js';
 import { FakeChain, fakeChain } from '../../util/fake-chain.js';
-import { TEST_SIGNERS, TEST_TURNKEY_KEY } from '../../util/fake-turnkey.js';
+import { OTHER_SIGNERS, TEST_SIGNERS, TEST_TURNKEY_KEY, signerListOf } from '../../util/fake-turnkey.js';
 import {
   activateSeeded, loadRegistrySnapshotFixture, seedCandidate, signSeeded, snapshotChecksumOf, validateSeeded,
 } from '../../util/registry-fixture.js';
@@ -72,7 +72,14 @@ type Status = {
       serveCheck:       string,
     },
   },
-  active: { versionId: string, checksum: string, activatedAt: string | null, activatedBy: string | null, approvedBy: string | null } | null,
+  active: {
+    versionId:         string,
+    checksum:          string,
+    activatedAt:       string | null,
+    activatedBy:       string | null,
+    approvedBy:        string | null,
+    serveCheckFailure: string | null,
+  } | null,
   cache: { snapshotCached: boolean, pointerAgeSeconds: number | null },
   sync: {
     lastRun: { id: string, status: string, failedCount: number, lastError: string | null } | null,
@@ -162,6 +169,7 @@ t.test('a healthy registry raises nothing', async t => {
   t.equal(healthy.active?.versionId, versionId);
   t.equal(healthy.active?.activatedBy, 'test-admin', 'the status says who switched it on');
   t.equal(healthy.active?.approvedBy, APPROVERS, 'and the administrators who signed it');
+  t.equal(healthy.active?.serveCheckFailure, null, 'whose signatures the serve check verifies');
   t.equal(healthy.cache.snapshotCached, true, 'the bytes of the active version are cached');
   t.type(healthy.cache.pointerAgeSeconds, 'number', 'and the pointer record has an age');
   t.equal(healthy.sync.lastRun?.status, 'completed');
@@ -892,6 +900,38 @@ t.test('a serve check that only reports, and the list before an administrator ch
 
   await withSecrets({});
   t.same((await status()).alerts, [], 'and neither is raised once it ends');
+});
+
+/*
+ * A version on that fails the serve check, here one signed by administrators
+ * the list no longer names, as after a change made without the list before
+ * it. Where the check enforces, the market routes answer as if nothing were
+ * on while the pointer still names the version, so the status is where a
+ * monitor learns it; where it reports, the version is served, and the status
+ * says it would not be.
+ */
+t.test('a version on that fails the serve check is raised with why, whether the check enforces or reports', async t => {
+  const db = await freshDatabase();
+  const { versionId } = await seedCandidate(db, snapshot);
+  await activateSeeded(db, versionId);
+  await db.prepare(`UPDATE registry_state SET last_upstream_checked_at = ?1 WHERE singleton_id = 1`)
+    .bind(new Date().toISOString()).run();
+
+  const others = signerListOf(OTHER_SIGNERS);
+  await withSecrets({ COMET_REGISTRY_APPROVAL_SIGNERS: others });
+  t.equal((await server.fetch('/registry/v1/active')).status, 503, 'enforced, the version is not served');
+  const enforced = await status();
+  t.same(enforced.alerts, [ 'serve-check-failed' ], 'and the status raises it');
+  t.same([ enforced.active?.versionId, enforced.active?.serveCheckFailure ], [ versionId, 'its signatures are not those of the administrators' ],
+    'naming the version and why');
+
+  await withSecrets({ COMET_REGISTRY_APPROVAL_SIGNERS: others, COMET_REGISTRY_SERVE_CHECK: 'report' });
+  t.equal((await server.fetch('/registry/v1/active')).status, 200, 'reported, it is served');
+  t.same((await status()).alerts, [ 'serve-check-failed', 'serve-check-report' ], 'and raised all the same');
+
+  await withSecrets({});
+  const passing = await status();
+  t.same([ passing.alerts, passing.active?.serveCheckFailure ], [ [], null ], 'until the list names who signed it');
 });
 
 t.test('the status is behind the admin token', async t => {

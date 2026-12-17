@@ -154,8 +154,10 @@ commands after it.
   again. With this release `POST …/approve` is gone: an approval given
   before it and not yet used switches nothing on, and the version is signed
   instead. Where a version is on already, deploy it with the serve check
-  reporting, and move to enforcing once two signed activations have gone
-  live ([Signing an activation](#signing-an-activation)).
+  reporting — the status then raises `serve-check-report`, and
+  `serve-check-failed` until a signed activation replaces the version on —
+  and move to enforcing once two signed activations have gone live
+  ([Signing an activation](#signing-an-activation)).
 - The environment has `COMET_GITHUB_TOKEN` set. Without a token GitHub
   allows the import 60 API requests an hour per address, which the Worker
   shares with every other Worker leaving Cloudflare through it, and an import
@@ -805,11 +807,13 @@ version on every time it is read, with no call to Turnkey, and
 `COMET_REGISTRY_SERVE_CHECK` in the environment's `[vars]` says what it does
 with one that fails: `enforce`, the default, serves nothing in its place,
 and `report` serves it, logs `registry serve check failed` and raises
-`serve-check-report`. A version switched on before activations were signed
-has no signatures, so an environment that serves one runs `report` until two
-signed activations have gone live: then both the version on and the one a
-rollback restores are signed. Check that the log has no
-`registry serve check failed` since the second, then set `enforce` by a
+`serve-check-report`. In either mode the status raises `serve-check-failed`
+while the version on fails, and `active.serveCheckFailure` says why. A
+version switched on before activations were signed has no signatures, so an
+environment that serves one runs `report` until two signed activations have
+gone live: then both the version on and the one a rollback restores are
+signed. Check that the status raises no `serve-check-failed` and the log has
+no `registry serve check failed` since the second, then set `enforce` by a
 reviewed change and deploy it. An environment brought up with signed
 activations from its first version enforces from the start.
 
@@ -2166,7 +2170,8 @@ When `alerts` is not empty, each name says what to do:
 | `sync-overdue` | The source has not been checked for more than two days, or never: a fresh environment raises it beside `no-active-version` until its first import records a check | On a fresh environment, nothing: the first import clears it, whether the hourly job starts it or you do ([the first bring-up](#bringing-an-environment-up-for-the-first-time)). Otherwise the hourly trigger is not firing, or every invocation fails before it records a check: a failed one is a failed Cron in the dashboard's Cron events, and the worker's log line `registry sync failed` says why |
 | `snapshot-not-cached` | The active version is not in the cache | Harmless by itself — the next request refills it. If it persists, the KV namespace is misconfigured for this environment |
 | `cache-unreadable` | The KV namespace itself did not answer | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails |
-| `serve-check-report` | `COMET_REGISTRY_SERVE_CHECK` is `report`: a version whose signatures do not verify is served all the same, and logged as `registry serve check failed`. It is the mode an environment runs in while it moves to signed activations | Once two signed activations have gone live and the log has no `registry serve check failed` since the second, set `enforce` (**From reporting to enforcing** in [Signing an activation](#signing-an-activation)). Such a line after that is a version that is not what both administrators signed: report it at once |
+| `serve-check-failed` | The version on fails the serve check, and `active.serveCheckFailure` says why. Where the serve check enforces, it is not served, and every market route answers `503` as if nothing were on; where it reports, it is served, and would not be once it enforces | `the version was not switched on with signed approval`: expected while the environment moves to signed activations, in `report`; a signed activation clears it. `its signatures are not those of the administrators`: the list of administrators changed, and the version on was signed by the list before — set `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` to that list (step 1 of **Changing an administrator** in [Signing an activation](#signing-an-activation)) and deploy. Any other reason is a version that is not what both administrators signed: report it at once, and where the serve check enforces, roll back to the version before |
+| `serve-check-report` | `COMET_REGISTRY_SERVE_CHECK` is `report`: a version whose signatures do not verify is served all the same, and logged as `registry serve check failed`. It is the mode an environment runs in while it moves to signed activations | Once two signed activations have gone live, the status raises no `serve-check-failed` and the log has no `registry serve check failed` since the second, set `enforce` (**From reporting to enforcing** in [Signing an activation](#signing-an-activation)). Such a line after that is a version that is not what both administrators signed: report it at once |
 | `approval-signer-previous` | `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` is set: an administrator change is under way, and a version the administrators before it signed is served as well as one the new ones signed | Once two activations the new administrators signed have gone live, remove the list by a reviewed change and deploy it (**Changing an administrator** in [Signing an activation](#signing-an-activation)) |
 
 A monitor sends this request alone, `GET $API/registry/v1/admin/status` at

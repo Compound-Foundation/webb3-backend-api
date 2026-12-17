@@ -82,6 +82,13 @@ t.test('each administrator is read in their sub-organization, stamped with the w
     name:    'TurnkeyUnavailable',
     message: `Turnkey answered 401 to the activities of ${FIRST.subOrganizationId}`,
   }, 'a Turnkey that does not take the stamp leaves the read unavailable, naming the status alone');
+
+  // the worker's public key, with a private key that is not its own
+  const { deps: mismatched } = depsOf(served(fakeTurnkey()));
+  await t.rejects(readSignedMessages({ ...mismatched, key: { ...TEST_TURNKEY_KEY, privateKey: '22'.repeat(32) } }), {
+    name:    'TurnkeyUnavailable',
+    message: `Turnkey answered 401 to the activities of ${FIRST.subOrganizationId}`,
+  }, 'as does a stamp made with a private key that is not the public key\'s');
 });
 
 t.test('pages go back to the oldest signing that can count, and no further', async t => {
@@ -212,7 +219,7 @@ t.test('a Turnkey that does not answer, or not with a list, leaves the read unav
   t.same(deadlines, [ 10_000 ], 'one deadline of 10 seconds for the whole read');
 });
 
-t.test('the listing reuses a read for half a minute, per registry, and never a failed one', async t => {
+t.test('the listing reuses what a read came to for half a minute, per registry, a failure too', async t => {
   const fake    = fakeTurnkey();
   fake.signAll(messageOf(), { createdAt: NOW });
   let now = NOW;
@@ -233,9 +240,41 @@ t.test('the listing reuses a read for half a minute, per registry, and never a f
   await t.rejects(cachedSignedMessages(timed, registry), { name: 'TurnkeyUnavailable' }, 'a read half a minute later asks again');
   t.equal(fake.requests.length, 5, 'stopping at the first answer that fails');
   fake.status = null;
-  t.same(await cachedSignedMessages(timed, registry), first, 'and one that failed is not kept');
-  t.equal(fake.requests.length, 7, 'the next read asking anew');
+  now += 29_000;
+  await t.rejects(cachedSignedMessages(timed, registry), { name: 'TurnkeyUnavailable' }, 'a failure is reused for half a minute as well');
+  t.equal(fake.requests.length, 5, 'asking nothing');
+  now += 2_000;
+  t.same(await cachedSignedMessages(timed, registry), first, 'and then read anew');
+  t.equal(fake.requests.length, 7, 'asking each administrator');
 
   await cachedSignedMessages({ ...timed, ttlSeconds: TTL + 1 }, registry);
   t.equal(fake.requests.length, 9, 'as does a read with other settings');
+});
+
+/*
+ * A read belongs to the request that started it, and one whose request was
+ * cancelled may never settle: a listing made while it is under way reads for
+ * itself rather than wait on it.
+ */
+t.test('a read under way is not shared: a listing made meanwhile reads for itself', async t => {
+  const fake = fakeTurnkey();
+  fake.signAll(messageOf(), { createdAt: NOW });
+  let release: () => void = () => undefined;
+  const held  = new Promise<void>(resolve => { release = resolve; });
+  let asked   = 0;
+  // the first request is answered only once released
+  const { deps } = depsOf(async request => {
+    if (asked++ === 0) {
+      await held;
+    }
+    return fake.fetch(request);
+  });
+  const registry = {};
+
+  const first  = cachedSignedMessages(deps, registry);
+  const second = await cachedSignedMessages(deps, registry);
+  t.equal(second.length, 1, 'the second read answers while the first waits');
+  release();
+  t.same(await first, second, 'and the first, once answered, comes to the same');
+  t.equal(asked, 4, 'each read asking each administrator');
 });

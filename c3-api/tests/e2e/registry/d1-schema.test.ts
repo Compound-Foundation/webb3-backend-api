@@ -963,7 +963,7 @@ const minute = (n: number) => `${DAY}T00:${String(n).padStart(2, '0')}:00.000Z`;
  * An approval as a row: of a validated version by its checksum, by bob,
  * given at minute 0 while nothing was on, and in force for the hour. Once
  * migration 0012 is there it keeps the newest move written before it, as
- * approveVersion has the database fill it in.
+ * signedApprovalStatement has the database fill it in.
  */
 async function approve(db: D1Database, versionId: string, overrides: Row = {}): Promise<string> {
   const id = randomUUID();

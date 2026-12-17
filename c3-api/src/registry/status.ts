@@ -2,7 +2,7 @@ import type { Env } from '../../entrypoint.js';
 
 import { marketKey } from '../../lib/model/comet-registry.js';
 
-import { cacheStatus } from './cache.js';
+import { cacheStatus, serveCheckFailure } from './cache.js';
 import type { CacheDeps } from './cache.js';
 import { registryConfig } from './config.js';
 import type { ApprovalSigner, RegistryConfig } from './config.js';
@@ -35,6 +35,7 @@ type Alert =
   | 'sync-stalled'
   | 'snapshot-not-cached'
   | 'cache-unreadable'
+  | 'serve-check-failed'
   | 'serve-check-report'
   | 'approval-signer-previous';
 
@@ -61,18 +62,26 @@ type RegistryStatus = {
     },
   },
   active: {
-    versionId:   string,
-    checksum:    string,
-    activatedAt: string | null,
-    activatedBy: string | null,
+    versionId:         string,
+    checksum:          string,
+    activatedAt:       string | null,
+    activatedBy:       string | null,
     /*
      * Who approved the move that switched it on: `approvers:` and the
      * addresses of the administrators who signed it; the name of the token
      * that approved it, before approvals were signed; null for a rollback,
      * and for a move made before approvals existed
      */
-    approvedBy:  string | null,
-    ageSeconds:  number | null,
+    approvedBy:        string | null,
+    ageSeconds:        number | null,
+    /*
+     * Why it fails the serve check, null when it passes: it was switched on
+     * without a signed approval, or the approval is not of what it serves,
+     * or not signed by the administrators of the list. In `enforce` it is
+     * then not served, and the public routes answer as if nothing were on;
+     * in `report` it is served, and logged
+     */
+    serveCheckFailure: string | null,
   } | null,
   cache: {
     snapshotCached:    boolean,
@@ -456,9 +465,10 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   const rejectedRow  = (rejected.results?.[0] ?? null) as { id: string, source_commit_sha: string, attempt: number, created_at: string } | null;
   const items        = (lastItem.results?.[0] ?? null) as { last_item_at: string | null, failed_attempts: number, stopped: number } | null;
 
-  const pointer    = activeRow === null ? null : { id: activeRow.id, checksum: activeRow.checksum };
-  const cache      = await cacheStatus(deps, pointer);
-  const chainCheck = pointer === null ? null : await chainCheckOf(deps, now);
+  const pointer      = activeRow === null ? null : { id: activeRow.id, checksum: activeRow.checksum };
+  const cache        = await cacheStatus(deps, pointer);
+  const serveFailure = pointer === null ? null : await serveCheckFailure(deps);
+  const chainCheck   = pointer === null ? null : await chainCheckOf(deps, now);
 
   const config      = registryConfig(env);
   const upstreamAge = ageOf(stateRow?.last_upstream_checked_at ?? null, now);
@@ -547,6 +557,15 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   if (upstreamAge === null || upstreamAge > interval * 2) {
     alerts.push('sync-overdue');
   }
+  if (serveFailure !== null) {
+    /*
+     * The version on fails the serve check: in `enforce` its markets are not
+     * served at all, and in `report` they are, and would not be once the
+     * environment enforces. The pointer still names the version, so this is
+     * where a monitor learns it.
+     */
+    alerts.push('serve-check-failed');
+  }
   if (config.serveCheck === 'report') {
     /*
      * Serving does not refuse a version whose signatures do not verify, and
@@ -574,12 +593,13 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
       },
     },
     active: activeRow === null ? null : {
-      versionId:   activeRow.id,
-      checksum:    activeRow.checksum,
-      activatedAt: activeRow.activated_at,
-      activatedBy: activeRow.actor,
-      approvedBy:  activeRow.approver,
-      ageSeconds:  ageOf(activeRow.activated_at, now),
+      versionId:         activeRow.id,
+      checksum:          activeRow.checksum,
+      activatedAt:       activeRow.activated_at,
+      activatedBy:       activeRow.actor,
+      approvedBy:        activeRow.approver,
+      ageSeconds:        ageOf(activeRow.activated_at, now),
+      serveCheckFailure: serveFailure,
     },
     cache,
     sync: {
