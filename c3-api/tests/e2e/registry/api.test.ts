@@ -5,12 +5,15 @@ import { randomUUID } from 'node:crypto';
 import { createTestHarness } from 'wrangler';
 
 import type { Env } from '../../../entrypoint.js';
+import type { RegistryActivationMessageV1, RegistryActivationV1 } from '../../../lib/model/comet-registry.js';
 import { sha256Hex } from '../../../src/http/bearer-auth.js';
+import { messageDigest } from '../../../src/registry/approval-message.js';
 import { overlayOfMarket } from '../../../src/registry/overlay.js';
 import { recordValidationResults } from '../../../src/registry/repository.js';
 
 import { applyMigrations } from '../../util/d1.js';
-import { loadRegistrySnapshotFixture, overlayOfNetwork, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
+import { TEST_SIGNERS, fakeTurnkey } from '../../util/fake-turnkey.js';
+import { loadRegistrySnapshotFixture, overlayOfNetwork, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
 import { registryWorker } from '../../util/registry-worker.js';
 
 /*
@@ -25,9 +28,8 @@ import { registryWorker } from '../../util/registry-worker.js';
 // the token most cases send, test-admin's
 const ADMIN_TOKEN = 'registry-admin-token-for-tests';
 
-// three more tokens of the list, each recorded under its holder's name: two admins and an operator
+// two more tokens of the list, each recorded under its holder's name: an admin and an operator
 const ALICE = 'registry-alice-token-for-tests';
-const BOB   = 'registry-bob-token-for-tests';
 const OLGA  = 'registry-olga-token-for-tests';
 
 /*
@@ -39,7 +41,6 @@ const server = createTestHarness({
     COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([
       { name: 'test-admin', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin',    notAfter: null },
       { name: 'alice',      sha256: await sha256Hex(ALICE),       role: 'admin',    notAfter: null },
-      { name: 'bob',        sha256: await sha256Hex(BOB),         role: 'admin',    notAfter: null },
       { name: 'olga',       sha256: await sha256Hex(OLGA),        role: 'operator', notAfter: null },
     ]),
   }) ],
@@ -49,6 +50,14 @@ t.before(async () => {
   await server.listen();
 });
 t.teardown(() => server.close());
+
+/*
+ * Turnkey, where the worker finds the administrators' signatures: a fake in
+ * place of the host's fetch, which the harness sends the worker's requests
+ * out through.
+ */
+const turnkey = fakeTurnkey();
+turnkey.install(t);
 
 const snapshot = loadRegistrySnapshotFixture();
 
@@ -80,16 +89,13 @@ function admin(path: string, body: unknown = {}, token: string = ADMIN_TOKEN): [
 }
 
 /*
- * Switches a validated version on as the registry has it done: bob approves
- * it against the version it replaces, `replacing`, and alice, another admin,
- * activates it.
+ * Switches a validated version on as the registry has it done: both
+ * administrators sign, in Turnkey, the message the hash route offers, and
+ * alice activates it.
  */
-async function switchOn(versionId: string, reason: string, replacing: string | null = null): ReturnType<typeof server.fetch> {
-  const expectedSnapshotChecksum = await snapshotChecksumOf((await server.getWorker<Env>().getEnv()).APP_DB, versionId);
-  await server.fetch(...admin(
-    `/registry/v1/admin/versions/${versionId}/approve`,
-    { reason: `approved: ${reason}`, expectedActiveVersionId: replacing, expectedSnapshotChecksum }, BOB,
-  ));
+async function switchOn(versionId: string, reason: string): ReturnType<typeof server.fetch> {
+  const offered = await server.fetch(`/registry/v1/admin/versions/${versionId}/hash`, { headers: { 'Authorization': `Bearer ${ALICE}` } });
+  turnkey.signAll((await offered.json() as { message: RegistryActivationMessageV1 }).message);
   return server.fetch(...admin(`/registry/v1/admin/versions/${versionId}/activate`, { reason }, ALICE));
 }
 
@@ -130,8 +136,9 @@ t.test('a snapshot is cacheable by version and checksum', async t => {
 
   const first = await server.fetch('/registry/v1/active');
   const etag  = first.headers.get('etag');
-  t.equal(etag, `"v1-r2-snapshot-${versionId}-${snapshot.registryVersion.checksum}"`,
-    'the ETag identifies schema, revision, representation, version, and checksum');
+  const { activation } = await first.json() as { activation: RegistryActivationV1 };
+  t.equal(etag, `"v1-r3-snapshot-${versionId}-${snapshot.registryVersion.checksum}-${messageDigest(activation.message)}"`,
+    'the ETag identifies schema, revision, representation, version, checksum, and the approval it is served with');
   t.match(first.headers.get('cache-control'), /max-age=300/, 'with the configured cache lifetime');
 
   /*
@@ -157,7 +164,7 @@ t.test('a snapshot is cacheable by version and checksum', async t => {
   t.equal(repeat.status, 304, 'an unchanged version answers 304');
   t.equal(repeat.headers.get('x-registry-version'), versionId, 'and still names the version');
 
-  // the same bytes by id are the same representation, decided from the version's row alone
+  // the same bytes by id, switched on by the same approval, are the same representation
   const pinned = await server.fetch(`/registry/v1/versions/${versionId}`, { headers: { 'If-None-Match': etag! } });
   t.equal(pinned.status, 304, 'the version read by id accepts the tag of the same bytes');
   t.equal(pinned.headers.get('etag'), etag);
@@ -431,7 +438,7 @@ t.test('a retained version can be refetched by id', async t => {
   const first   = await seedValidated(db);
   await switchOn(first, 'activate');
   const second  = await seedValidated(db, randomUUID());
-  await switchOn(second, 'activate the second', first);
+  await switchOn(second, 'activate the second');
 
   const pinned = await server.fetch(`/registry/v1/versions/${first}`);
   t.equal(pinned.status, 200, 'the version a session pinned is still served');
@@ -506,15 +513,15 @@ t.test('activation and rollback are idempotent and audited', async t => {
   t.equal(result.action, 'activate');
   t.equal(result.previousVersionId, null, 'the first activation has no predecessor');
   t.ok(result.activationId, 'and writes an audit row');
-  t.ok(result.approvalId, 'naming the approval it used');
+  t.ok(result.approvalId, 'naming the signed message it used');
 
   const again = await server.fetch(...admin(`/registry/v1/admin/versions/${first}/activate`, { reason: 'again' }));
   const repeat = await again.json() as { changed: boolean, activationId: string | null, approvalId: string | null };
-  t.equal(repeat.changed, false, 'activating the active version changes nothing, and needs no approval');
+  t.equal(repeat.changed, false, 'activating the active version changes nothing, and needs no signature');
   t.equal(repeat.activationId, null, 'and writes no audit row');
   t.equal(repeat.approvalId, null, 'nor uses an approval');
 
-  await switchOn(second, 'second', first);
+  await switchOn(second, 'second');
   // test-admin rolls back alone, which needs nobody's approval
   const rolledBack = await server.fetch(...admin(`/registry/v1/admin/versions/${first}/rollback`, { reason: 'restore' }));
   const rollback = await rolledBack.json() as { action: string, previousVersionId: string | null, changed: boolean, approvalId: string | null };
@@ -552,30 +559,23 @@ t.test('activation and rollback are idempotent and audited', async t => {
 });
 
 /*
- * An activation or a rollback may name the version it is decided against. Of
- * two such moves made against the same version — a rollback and an
- * activation of something newer, by two people — the later one is refused
- * rather than silently undoing the other.
+ * A rollback may name the version it is decided against, and the message an
+ * activation uses names it. Of two such moves made against the same version
+ * — a rollback and an activation of something newer, by two people — the
+ * later one is refused rather than silently undoing the other.
  */
 t.test('a move decided against a version someone has since replaced is refused', async t => {
   const db    = await freshDatabase();
   const first = await seedValidated(db);
   const second = await seedValidated(db, randomUUID());
   const third  = await seedValidated(db, randomUUID());
-  // an activation is approved first, by another admin than the one who switches it on
-  const move = async (action: string, versionId: string, expected: string | null) => {
-    if (action === 'activate') {
-      await server.fetch(...admin(
-        `/registry/v1/admin/versions/${versionId}/approve`,
-        { reason: `approved against ${expected}`, expectedActiveVersionId: expected, expectedSnapshotChecksum: await snapshotChecksumOf(db, versionId) },
-        BOB,
-      ));
-    }
-    return server.fetch(...admin(
+  // an activation is signed first, by both administrators, against the version on; its message names what it replaces
+  const move = async (action: string, versionId: string, expected: string | null) => action === 'activate'
+    ? switchOn(versionId, `${action} against ${expected}`)
+    : server.fetch(...admin(
       `/registry/v1/admin/versions/${versionId}/${action}`,
       { reason: `${action} against ${expected}`, expectedActiveVersionId: expected },
     ));
-  };
 
   t.equal((await move('activate', first, null)).status, 200, 'the first activation expects nothing to be on');
   t.equal((await move('activate', second, first)).status, 200, 'and the next one the version it replaces');
@@ -596,8 +596,8 @@ t.test('a move decided against a version someone has since replaced is refused',
     'and only the moves that happened are audited',
   );
 
-  const repeated = await move('activate', third, second);
-  t.equal(repeated.status, 200, 'a move whose target is already on is the idempotent no-op, whatever it expected');
+  const repeated = await server.fetch(...admin(`/registry/v1/admin/versions/${third}/activate`, { reason: 'again' }));
+  t.equal(repeated.status, 200, 'a move whose target is already on is the idempotent no-op');
   t.equal((await repeated.json() as { changed: boolean }).changed, false);
 
   const malformed = await server.fetch(...admin(`/registry/v1/admin/versions/${first}/rollback`, {
@@ -1181,7 +1181,8 @@ t.test('the versions there are can be listed, newest first', async t => {
 /*
  * A version carries its number, which the console names it by, and its stage,
  * which says what can be done with it next. The stage moves with the import,
- * the validation, the approvals and the pointer, none of which writes it.
+ * the validation, the signatures and the pointer, none of which writes it;
+ * where the signatures put a version is approvals.test.ts's to test.
  */
 t.test('a version says where it stands, by its number and its stage', async t => {
   const db   = await freshDatabase();
@@ -1199,16 +1200,11 @@ t.test('a version says where it stands, by its number and its stage', async t =>
     return [ version.number, version.stage ];
   };
 
-  const first = await seedValidated(db);
-  t.same(await listed(), { [first]: [ 1, 'validated' ] }, 'a validated version waits for an approval');
-  const expectedSnapshotChecksum = await snapshotChecksumOf(db, first);
-  await server.fetch(...admin(
-    `/registry/v1/admin/versions/${first}/approve`, { reason: 'read it', expectedActiveVersionId: null, expectedSnapshotChecksum }, BOB,
-  ));
-  t.same(await detail(first), [ 1, 'approved' ], 'and is approved once an activation by another admin could use an approval');
-  t.same(await listed(), { [first]: [ 1, 'approved' ] }, 'as the listing says too');
-  await server.fetch(...admin(`/registry/v1/admin/versions/${first}/activate`, { reason: 'bring it up' }, ALICE));
-  t.same(await detail(first), [ 1, 'active' ], 'and active once it is on');
+  // an id of its own: the messages other tests signed name the fixture's, and are in force still
+  const first = await seedValidated(db, randomUUID());
+  t.same(await listed(), { [first]: [ 1, 'validated' ] }, 'a validated version waits for its signatures');
+  await switchOn(first, 'bring it up');
+  t.same(await detail(first), [ 1, 'active' ], 'and is active once it is on');
 
   // a draft whose import is running, as a run holds it, and then once that run has ended
   const { versionId: draft } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 2 });
@@ -1228,7 +1224,7 @@ t.test('a version says where it stands, by its number and its stage', async t =>
   await server.fetch(...admin(`/registry/v1/admin/versions/${failed}/validate`, {}));
 
   const second = await seedValidated(db, randomUUID());
-  await switchOn(second, 'the next one', first);
+  await switchOn(second, 'the next one');
   t.same(await listed(), {
     [first]:  [ 1, 'validated' ],
     [draft]:  [ 2, 'draft' ],
@@ -1260,7 +1256,7 @@ t.test('every move is listed, newest first, with the version a rollback would re
   const first  = await seedValidated(db);
   const second = await seedValidated(db, randomUUID());
   await switchOn(first, 'first');
-  await switchOn(second, 'second', first);
+  await switchOn(second, 'second');
 
   const switched = await history();
   t.same(moves(switched), [
@@ -1423,7 +1419,7 @@ t.test('a command records the name of the token it was sent with', async t => {
 
   const versionId = await seedValidated(db);
   const activated = await switchOn(versionId, 'first');
-  t.equal(activated.status, 200, 'an admin switches a version on, once another has approved it');
+  t.equal(activated.status, 200, 'an admin switches a version on, once both administrators have signed it');
   t.equal(
     await db.prepare(`SELECT actor FROM registry_activations WHERE registry_version_id = ?1`).bind(versionId).first<string>('actor'),
     'alice',
@@ -1431,7 +1427,8 @@ t.test('a command records the name of the token it was sent with', async t => {
   );
   const status = await server.fetch('/registry/v1/admin/status', { headers: { 'Authorization': `Bearer ${OLGA}` } });
   const { active } = await status.json() as { active: { activatedBy: string, approvedBy: string } };
-  t.same([ active.activatedBy, active.approvedBy ], [ 'alice', 'bob' ], 'which the status reports, with who approved it');
+  t.same([ active.activatedBy, active.approvedBy ], [ 'alice', `approvers:${TEST_SIGNERS.map(signer => signer.address).sort().join(',')}` ],
+    'which the status reports, with who signed it');
 
   // a run whose lease has run out, which nobody can finish
   const runId = randomUUID();
@@ -1619,7 +1616,7 @@ t.test('what a candidate changes against the active version is served while it i
     },
   };
   t.equal(changes.status, 'importing', 'a candidate that still imports is comparable');
-  t.equal(changes.snapshotChecksum, null, 'with no snapshot yet for an approval to name');
+  t.equal(changes.snapshotChecksum, null, 'with no snapshot yet');
   t.equal(changes.comparedWith, activeId, 'against the version that is on');
   t.same(
     changes.markets.added.map(({ scope, reviewed }) => ({ scope, reviewed })),

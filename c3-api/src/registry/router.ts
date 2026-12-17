@@ -1,3 +1,5 @@
+import type { Env } from '../../entrypoint.js';
+
 import * as jsonRpc from '../../lib/json-rpc.js';
 
 import { corsHeaders } from '../http/cors.js';
@@ -8,11 +10,15 @@ import type * as Evaluator from '../evaluator.js';
 import { routeAdmin } from './admin-router.js';
 import type { CacheDeps, CachedSnapshot } from './cache.js';
 import { activeSnapshot, cacheDepsOf, isUnreachable, versionSnapshot, warmSnapshot } from './cache.js';
+import { registryConfig, turnkeyKeyOf } from './config.js';
 import { RegistryErrorCode, isRegistryError } from './errors.js';
-import { RegistryContext } from './handlers.js';
+import { Approvals, RegistryContext } from './handlers.js';
 import { notifyRegistryEvent } from './notifications.js';
 import { routePublic } from './public-router.js';
 import { isRegistryUnavailable, unavailableError } from './request-catalog.js';
+import type { ServeCheck } from './serve-check.js';
+import { cachedSignedMessages, isTurnkeyUnavailable, readSignedMessages } from './turnkey-reader.js';
+import type { ReaderDeps } from './turnkey-reader.js';
 import { registryHeaders } from './version-headers.js';
 
 /*
@@ -106,6 +112,27 @@ function activeReader(deps: CacheDeps): () => Promise<CachedSnapshot | null> {
 }
 
 /*
+ * How this environment's activations are signed, for the handlers, from its
+ * configuration: the reader of the administrators' signatures in Turnkey
+ * needs both the list and the worker's key, and is null without either.
+ */
+function approvalsOf(env: Env, serveCheck: ServeCheck, debug: ReaderDeps['debug']): Approvals {
+  const { signers, approvalTtlSeconds } = registryConfig(env);
+  const key    = turnkeyKeyOf(env);
+  const reader: ReaderDeps | null = signers === null || key === undefined || key === null
+    ? null
+    : { key, signers, ttlSeconds: approvalTtlSeconds, debug };
+  return {
+    environment: env.ENVIRONMENT,
+    signers,
+    ttlSeconds:  approvalTtlSeconds,
+    serveCheck,
+    // the version listing reuses a read of a moment ago; the hash route and an activation read afresh
+    signed:      reader === null ? null : fresh => fresh ? readSignedMessages(reader) : cachedSignedMessages(reader, env.APP_DB),
+  };
+}
+
+/*
  * What a public answer that failed after the active version was read says of
  * that version, as a legacy route's failure does: whether a chain or a market
  * is known depends on the version, so a 404 that does not name it cannot be
@@ -147,6 +174,9 @@ const ERROR_STATUS: Record<RegistryErrorCode, ApiErrorCode> = {
   CANDIDATE_STATE_CONFLICT:     'CONFLICT',
   APPROVAL_REQUIRED:            'CONFLICT',
   ROLLBACK_TARGET_INVALID:      'CONFLICT',
+  APPROVAL_SIGNER_UNCONFIGURED: 'FORBIDDEN',
+  APPROVAL_SIGNATURE_INVALID:   'FORBIDDEN',
+  APPROVAL_MISMATCH:            'UNPROCESSABLE',
   SYNC_ALREADY_RUNNING:         'CONFLICT',
 };
 
@@ -176,6 +206,10 @@ function asApiError(error: unknown): ApiError | null {
    */
   if (isUnreachable(error)) {
     return new ApiError('UPSTREAM_UNAVAILABLE', `a service the registry depends on did not answer`);
+  }
+  // Turnkey, where the administrators' signatures are read: a 503 that wrote nothing, and the log says what it answered
+  if (isTurnkeyUnavailable(error)) {
+    return new ApiError('UPSTREAM_UNAVAILABLE', `a service the registry depends on did not answer`, undefined, {}, { turnkey: error.message });
   }
   return null;
 }
@@ -262,6 +296,7 @@ async function routeRegistry(
     },
     // a task the runtime sees through after the answer: the command never waits on the webhook
     notify: event => defer(notifyRegistryEvent(env, event, { debug, requestId })),
+    approvals: approvalsOf(env, deps.serveCheck, debug),
   };
 
   try {

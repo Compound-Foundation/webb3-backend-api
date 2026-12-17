@@ -376,6 +376,14 @@ t.test('migration 0001 creates strict tables and an empty active pointer', async
   t.equal((approvals.results ?? []).length, 4, 'migration 0011 adds approvals, and what an activation needs');
   const ordered = await db.prepare(`SELECT name FROM pragma_table_info('registry_approvals') WHERE name = 'moves_seen'`).all<{ name: string }>();
   t.equal((ordered.results ?? []).length, 1, 'and 0012 the order of approvals and moves');
+  const signed = await db.prepare(
+    `SELECT name FROM pragma_table_info('registry_versions') WHERE name IN ('served_checksum', 'served_schema_version')
+     UNION ALL SELECT name FROM pragma_table_info('registry_approvals') WHERE name IN ('message', 'signatures')
+     UNION ALL SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name IN (
+       'registry_approvals_signed_whole', 'registry_activations_activate_requires_signed_approval'
+     )`
+  ).all<{ name: string }>();
+  t.equal((signed.results ?? []).length, 6, 'and 0013 the served checksum, signed approvals, and what an activation needs once there is one');
 
   const state = await db.prepare('SELECT singleton_id, active_version_id FROM registry_state').all();
   t.same(
@@ -1071,6 +1079,51 @@ t.test('once an environment has an approval, an activation needs one it may use'
     'and no approval is recorded with two moves, whatever the second one is');
   t.same((await db.prepare(`SELECT approval_id FROM registry_activations ORDER BY rowid`).all()).results,
     [ { approval_id: null }, { approval_id: good }, { approval_id: null }, { approval_id: fresh } ], 'each move names what it used');
+  t.same(await foreignKeyViolations(db), [], 'no foreign key violations');
+});
+
+/*
+ * A signed approval as a row: the message and both signatures of it, which
+ * the schema holds together but cannot check; the worker recovers them again
+ * whenever it serves the version.
+ */
+const SIGNED = {
+  message:    JSON.stringify({ environment: 'test' }),
+  signatures: JSON.stringify([
+    { signer: '0x0000000000000000000000000000000000000001', signature: '0x01', turnkeyActivityId: 'activity-1' },
+    { signer: '0x0000000000000000000000000000000000000002', signature: '0x02', turnkeyActivityId: 'activity-2' },
+  ]),
+};
+const SIGNED_REQUIRED = { message: /an activation requires an approval of its version by another name, in force, and signed by the approvers/ };
+
+/*
+ * Migration 0013 applies while the release before it is live, which records
+ * approvals without signatures. Until an environment has a signed one, the
+ * schema takes those as 0011 does; from the first on, an activation needs a
+ * signed approval, and a rollback still needs none.
+ */
+t.test('a signed approval carries its message and signatures together, and from the first on an activation needs one', async t => {
+  const { APP_DB: db } = await freshEnv();
+  const [ first, second, third ] = await threeVersions(db);
+  t.same(await activate(db, first, 'activate', { at: minute(1) }), [ 1, 1 ], 'the first version is on, from before approvals');
+
+  const against = { active_version_id: first, created_at: minute(2) };
+  const WHOLE   = { message: /a signed registry approval carries its message and its signatures together/ };
+  await t.rejects(() => approve(db, second, { ...against, message: SIGNED.message }), WHOLE, 'a message without its signatures is refused');
+  await t.rejects(() => approve(db, second, { ...against, signatures: SIGNED.signatures }), WHOLE, 'and signatures without their message');
+  await t.rejects(() => approve(db, second, { ...against, ...SIGNED, signatures: JSON.stringify([ JSON.parse(SIGNED.signatures)[0] ]) }),
+    CHECK_FAILED, 'and one signature alone');
+  await t.rejects(() => approve(db, second, { ...against, ...SIGNED, message: 'not a message' }), CHECK_FAILED, 'and a message that is no JSON');
+
+  const unsigned = await approve(db, second, against);
+  t.same(await activate(db, second, 'activate', { at: minute(3), approvalId: unsigned }), [ 1, 1 ],
+    'before the first signed approval, one without signatures is taken, as 0011 takes it');
+  const signed = await approve(db, third, { active_version_id: second, created_at: minute(4), ...SIGNED });
+  const after  = await approve(db, third, { active_version_id: second, created_at: minute(4), actor: 'carol' });
+  await t.rejects(() => activate(db, third, 'activate', { at: minute(5), approvalId: after }), SIGNED_REQUIRED,
+    'once there is a signed one, an activation with an approval without signatures is refused');
+  t.same(await activate(db, third, 'activate', { at: minute(5), approvalId: signed }), [ 1, 1 ], 'and one with a signed approval is taken');
+  t.same(await activate(db, second, 'rollback', { at: minute(6) }), [ 1, 1 ], 'while a rollback needs none, as before');
   t.same(await foreignKeyViolations(db), [], 'no foreign key violations');
 });
 

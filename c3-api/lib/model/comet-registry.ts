@@ -170,6 +170,13 @@ type RegistryVersionRow = {
   created_at:        string,
   validated_at:      string | null,
   created_by:        string,
+  /*
+   * What the administrators sign of a validated version (0013): the
+   * checksum of its served form, and the number of that form; null for a
+   * version validated before served checksums were recorded.
+   */
+  served_checksum:       string | null,
+  served_schema_version: number | null,
 };
 
 type RegistryNetworkRow = {
@@ -285,6 +292,13 @@ type RegistryApprovalRow = {
   expires_at:          string,
   // the rowid of the newest registry_activations row written before the approval, 0 for none
   moves_seen:          number,
+  /*
+   * A signed approval's message, as JSON, and the signatures of it, a JSON
+   * list of { signer, signature, turnkeyActivityId } ordered by signer
+   * (0013); both null for an approval given before signatures.
+   */
+  message:             string | null,
+  signatures:          string | null,
 };
 
 type SyncRunRow = {
@@ -486,9 +500,41 @@ type ActivationResultV1 = {
   previousVersionId: string | null,
   targetVersionId:   string,
   changed:           boolean,
-  // the approval an activation used; null for a rollback, and for a move that changed nothing
+  /*
+   * The approval an activation used, by the digest of the signed message;
+   * null for a rollback, and for a move that changed nothing.
+   */
   approvalId:        string | null,
   registryVersion:   VersionRefV1,
+};
+
+/*
+ * The message both administrators sign before a version is switched on
+ * (src/registry/approval-message.ts): EIP-712 typed data of the type
+ * RegistryActivation. `servedChecksum` is `0x` and the 64 hex digits of the
+ * checksum of the version's served form; `previousVersionId` is the version
+ * the activation replaces, '' for none; `issuedAt` and `notAfter` are Unix
+ * seconds.
+ */
+type RegistryActivationMessageV1 = {
+  environment:       string,
+  versionId:         string,
+  schemaVersion:     number,
+  servedChecksum:    string,
+  previousVersionId: string,
+  issuedAt:          number,
+  notAfter:          number,
+};
+
+/*
+ * The signed approval that last switched a version on, as the full-snapshot
+ * reads serve it: the message, and both administrators' signatures of it,
+ * each 65 bytes with a low s and v 27 or 28, ordered by the addresses they
+ * recover to.
+ */
+type RegistryActivationV1 = {
+  message:    RegistryActivationMessageV1,
+  signatures: string[],
 };
 
 /*
@@ -509,15 +555,20 @@ type ActivationRecordV1 = {
   createdAt:             string,
   // null for a rollback, and for a move made before approvals existed
   approvalId:            string | null,
+  // the addresses that signed the approval, null for a move whose approval, if any, carries no signatures
+  signers:               Address[] | null,
 };
 
 /*
- * One approval of a validated version, by the token that gave it. It is made
- * against the version on at that moment, `activeVersionId`, which the
- * activation it lets through must replace, and `activationId` names that
- * activation once there is one. `usable` says whether an activation by
- * another name could use it now: in force, made against the version on now,
- * and neither used nor overtaken by a move that switched its version on.
+ * One approval of a validated version, as D1 records it. A signed approval
+ * is written with the activation that used it: its id is the digest of the
+ * message, its actor `approvers:` and the signers' addresses, and it carries
+ * the message and the signers. One given before signatures was written by
+ * the token named as its actor, and carries neither. It is made against the
+ * version on at that moment, `activeVersionId`, which the activation it lets
+ * through replaces, and `activationId` names that activation once there is
+ * one. The signatures that wait for an activation are in Turnkey, not here:
+ * GET …/versions/{id}/hash reads them.
  */
 type ApprovalV1 = {
   id:               string,
@@ -529,7 +580,8 @@ type ApprovalV1 = {
   createdAt:        string,
   expiresAt:        string,
   activationId:     string | null,
-  usable:           boolean,
+  message:          RegistryActivationMessageV1 | null,
+  signers:          Address[] | null,
 };
 
 type ValidationCheckV1 = {
@@ -607,6 +659,8 @@ export type {
   PriceExceptionV1,
   PriceFeedV1,
   PriceQuote,
+  RegistryActivationMessageV1,
+  RegistryActivationV1,
   RegistryApprovalRow,
   RegistryNetworkRow,
   RegistryOverlayEventRow,

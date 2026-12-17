@@ -1,4 +1,5 @@
 import type { Env } from '../../entrypoint.js';
+import { TEST_SIGNER_LIST, TEST_TURNKEY_KEY_JSON } from './fake-turnkey.js';
 import { MemoryKv } from './kv.js';
 
 /*
@@ -51,6 +52,14 @@ function defaultTestEnv(): Env {
     REGISTRY_SNAPSHOT_CACHE_TTL_S:     '',
     REGISTRY_STALE_FALLBACK_MAX_S:     '',
     COMET_REGISTRY_APPROVAL_TTL_S:     '',
+    /*
+     * The administrators who sign are the public Hardhat pair, which only
+     * `local` and `test` take, and the worker reads Turnkey with the tests'
+     * own key, which the fake Turnkey checks (fake-turnkey.ts). The serve
+     * check is left unset, which enforces.
+     */
+    COMET_REGISTRY_APPROVAL_SIGNERS:   TEST_SIGNER_LIST,
+    COMET_REGISTRY_TURNKEY_API_KEY:    TEST_TURNKEY_KEY_JSON,
   };
 }
 

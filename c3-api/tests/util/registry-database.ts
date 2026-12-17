@@ -5,7 +5,7 @@ import type { RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
 import { activateVersion } from '../../src/registry/repository.js';
 
 import { applyMigrations } from './d1.js';
-import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from './registry-fixture.js';
+import { loadRegistrySnapshotFixture, seedCandidate, signSeeded, validateSeeded } from './registry-fixture.js';
 
 /*
  * An APP_DB for tests that call the worker from Node.
@@ -55,12 +55,12 @@ async function activeRegistryDatabase(options: Options = {}): Promise<RegistryDa
   const { versionId } = await seedCandidate(db, snapshot);
   await validateSeeded(db, versionId);
   if (activate) {
-    await approveSeeded(db, versionId);
     await activateVersion(db, {
       versionId,
-      action: 'activate',
-      actor:  'test-seed',
-      reason: 'seeded for a node-side test',
+      action:   'activate',
+      actor:    'test-seed',
+      reason:   'seeded for a node-side test',
+      approval: await signSeeded(db, versionId),
     });
   }
 

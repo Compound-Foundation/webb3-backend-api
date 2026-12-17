@@ -35,6 +35,14 @@ type RegistryErrorCode = (
   // an activation without an approval it may use, and a rollback to a version it may not restore
   | 'APPROVAL_REQUIRED'
   | 'ROLLBACK_TARGET_INVALID'
+  /*
+   * An activation the administrators' signatures do not allow: nobody is
+   * configured to sign, both did not sign one message, or the message they
+   * signed is not of this version as it is
+   */
+  | 'APPROVAL_SIGNER_UNCONFIGURED'
+  | 'APPROVAL_SIGNATURE_INVALID'
+  | 'APPROVAL_MISMATCH'
   // the sync fence refused the work
   | 'SYNC_ALREADY_RUNNING'
 );

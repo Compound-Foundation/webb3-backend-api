@@ -5,10 +5,9 @@ import { marketKey } from '../../lib/model/comet-registry.js';
 import { cacheStatus } from './cache.js';
 import type { CacheDeps } from './cache.js';
 import { registryConfig } from './config.js';
-import type { RegistryConfig } from './config.js';
+import type { ApprovalSigner, RegistryConfig } from './config.js';
 import { readChainCheck } from './drift.js';
 import type { ChainCheck, ChainDrift, UnreadNetwork } from './drift.js';
-import { approvalUsable } from './repository.js';
 import { ALL_ROOTS_CHECK } from './validation.js';
 
 /*
@@ -27,7 +26,6 @@ type Alert =
   | 'no-active-version'
   | 'candidate-awaiting-review'
   | 'candidate-awaiting-activation'
-  | 'candidate-awaiting-approval'
   | 'candidate-drops-markets'
   | 'commit-rejected'
   | 'chain-drift'
@@ -36,21 +34,43 @@ type Alert =
   | 'sync-overdue'
   | 'sync-stalled'
   | 'snapshot-not-cached'
-  | 'cache-unreadable';
+  | 'cache-unreadable'
+  | 'serve-check-report'
+  | 'approval-signer-previous';
 
 type RegistryStatus = {
   environment: string,
   checkedAt:   string,
-  // the registry settings this environment sets to something they do not take
   configuration: {
-    invalid: string[],
+    // the registry settings this environment sets to something they do not take
+    invalid:   string[],
+    /*
+     * Who signs an activation here and how the signatures are held, for the
+     * admin panel and the monitor to compare with the register: the
+     * administrators, and the list before an administrator change while one
+     * lasts, null while unset or invalid; how long a message may last; the
+     * public key of the worker's Turnkey key, which only reads; and what
+     * serving does with a version whose signatures do not verify.
+     */
+    approvals: {
+      signers:          ApprovalSigner[] | null,
+      previousSigners:  ApprovalSigner[] | null,
+      ttlSeconds:       number,
+      turnkeyPublicKey: string | null,
+      serveCheck:       RegistryConfig['serveCheck'],
+    },
   },
   active: {
     versionId:   string,
     checksum:    string,
     activatedAt: string | null,
     activatedBy: string | null,
-    // who approved the move that switched it on: null for a rollback, and for a move made before approvals existed
+    /*
+     * Who approved the move that switched it on: `approvers:` and the
+     * addresses of the administrators who signed it; the name of the token
+     * that approved it, before approvals were signed; null for a rollback,
+     * and for a move made before approvals existed
+     */
     approvedBy:  string | null,
     ageSeconds:  number | null,
   } | null,
@@ -101,8 +121,6 @@ type RegistryStatus = {
       validatedAt: string | null,
       // the markets of the active version whose Comet it does not serve, by their keys there
       unserved:    string[],
-      // the newest approval an activation by another name could use now, or null for none
-      approval:    { id: string, actor: string, expiresAt: string } | null,
     }>,
     invalid: number,
   },
@@ -121,9 +139,9 @@ type RegistryStatus = {
     unreadable: UnreadNetwork[],
   } | null,
   /*
-   * Whether a version switched on or approved is announced (notifications.ts):
-   * whether a webhook is set, never where. A message given up is the log's to
-   * say, as `registry notification failed`.
+   * Whether a version switched on is announced (notifications.ts): whether a
+   * webhook is set, never where. A message given up is the log's to say, as
+   * `registry notification failed`.
    */
   notifications: {
     webhook: RegistryConfig['webhook'],
@@ -143,8 +161,6 @@ type ActiveRow = {
   actor:        string | null,
   approver:     string | null,
 };
-
-type ApprovalRow = { version_id: string, id: string, actor: string, expires_at: string };
 
 type RunRow = {
   id: string, registry_version_id: string | null, status: string, outcome: string | null,
@@ -297,7 +313,7 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   const db  = deps.db;
 
   const [
-    state, active, run, candidates, unreviewedMarkets, unreviewedNetworks, lastItem, invalid, validated, unserved, approvals, rejected,
+    state, active, run, candidates, unreviewedMarkets, unreviewedNetworks, lastItem, invalid, validated, unserved, rejected,
   ] = await db.batch([
     db.prepare(`SELECT active_version_id, last_upstream_checked_at FROM registry_state WHERE singleton_id = 1`),
     // the version on, and the move that switched it on: the last one written onto it, whatever instants Workers gave the moves
@@ -398,15 +414,6 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
          )
        ORDER BY network.chain_id, market.deployment_key`
     ).bind(MAX_CANDIDATES),
-    // the approvals of each that an activation could use now, newest first, by the rule an activation is held to
-    db.prepare(
-      `SELECT approval.registry_version_id AS version_id, approval.id, approval.actor, approval.expires_at
-       FROM registry_approvals AS approval
-       JOIN registry_state AS state ON state.singleton_id = 1
-       WHERE approval.registry_version_id IN (${AWAITING_ACTIVATION})
-         AND ${approvalUsable('approval', 'state.active_version_id', '?2')}
-       ORDER BY approval.created_at DESC, approval.rowid DESC`
-    ).bind(MAX_CANDIDATES, now.toISOString()),
     /*
      * A commit discovery has stopped importing: the newest version there is
      * ended invalid although its import brought in every root. Another
@@ -438,13 +445,6 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   for (const row of (unserved.results ?? []) as Array<{ version_id: string, chain_id: number, deployment_key: string }>) {
     dropped.set(row.version_id, [ ...(dropped.get(row.version_id) ?? []), marketKey(row.chain_id, row.deployment_key) ]);
   }
-  const approved     = new Map<string, { id: string, actor: string, expiresAt: string }>();
-  for (const row of (approvals.results ?? []) as ApprovalRow[]) {
-    // newest first, so the first of a version is the one an activation would use
-    if (!approved.has(row.version_id)) {
-      approved.set(row.version_id, { id: row.id, actor: row.actor, expiresAt: row.expires_at });
-    }
-  }
   const awaiting     = ((validated.results ?? []) as Array<{ id: string, attempt: number, created_at: string, validated_at: string | null }>)
     .map(version => ({
       versionId:   version.id,
@@ -452,7 +452,6 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
       createdAt:   version.created_at,
       validatedAt: version.validated_at,
       unserved:    dropped.get(version.id) ?? [],
-      approval:    approved.get(version.id) ?? null,
     }));
   const rejectedRow  = (rejected.results?.[0] ?? null) as { id: string, source_commit_sha: string, attempt: number, created_at: string } | null;
   const items        = (lastItem.results?.[0] ?? null) as { last_item_at: string | null, failed_attempts: number, stopped: number } | null;
@@ -509,15 +508,6 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   if (awaiting.length > 0) {
     alerts.push('candidate-awaiting-activation');
   }
-  if (awaiting.length > 0 && awaiting[0]!.approval === null) {
-    /*
-     * The newest version waiting has nobody's approval an activation could
-     * use: never approved, or its approval expired, used, or given against a
-     * version that is no longer on. An older one waiting is one a newer
-     * commit has passed, which nobody is asked to approve.
-     */
-    alerts.push('candidate-awaiting-approval');
-  }
   if (awaiting.some(version => version.unserved.length > 0)) {
     /*
      * Nothing holds such a version back: the scheduled import validates it
@@ -557,11 +547,32 @@ async function registryStatus(env: Env, deps: CacheDeps): Promise<RegistryStatus
   if (upstreamAge === null || upstreamAge > interval * 2) {
     alerts.push('sync-overdue');
   }
+  if (config.serveCheck === 'report') {
+    /*
+     * Serving does not refuse a version whose signatures do not verify, and
+     * logs it instead: the mode an environment runs in while it moves to
+     * signed approvals, until two signed activations have gone live.
+     */
+    alerts.push('serve-check-report');
+  }
+  if (config.previousSigners !== null) {
+    // an administrator change is under way: the list before it still counts for serving, so the window is kept short
+    alerts.push('approval-signer-previous');
+  }
 
   return {
     environment:   env.ENVIRONMENT,
     checkedAt:     now.toISOString(),
-    configuration: { invalid: config.invalid },
+    configuration: {
+      invalid:   config.invalid,
+      approvals: {
+        signers:          config.signers,
+        previousSigners:  config.previousSigners,
+        ttlSeconds:       config.approvalTtlSeconds,
+        turnkeyPublicKey: config.turnkeyPublicKey,
+        serveCheck:       config.serveCheck,
+      },
+    },
     active: activeRow === null ? null : {
       versionId:   activeRow.id,
       checksum:    activeRow.checksum,

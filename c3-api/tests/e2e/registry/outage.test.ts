@@ -127,6 +127,9 @@ t.test('a database that stops answering is answered from the version it last nam
   const env = await envWith({ APP_DB: flaky, kv_registry: MemoryKv({}) });
 
   t.equal((await get(env, '/registry/v1/active')).status, 200, 'a read while the database answers caches the version');
+  const byId = `/registry/v1/versions/${registry.versionId}`;
+  const confirmed = await get(env, byId);
+  t.not((await confirmed.json() as { activation: unknown }).activation, null, 'and a read by id carries the approval that switched it on');
   reachable = false;
 
   const snapshot = await get(env, '/registry/v1/active');
@@ -156,6 +159,14 @@ t.test('a database that stops answering is answered from the version it last nam
     t.equal(refused.headers.get('cache-control'), 'no-store');
   }
 
+  // a version read by id is answered from memory, without the approval the database could not name
+  const pinned = await get(env, byId);
+  t.equal(pinned.status, 200, 'a version read by id is answered from memory');
+  t.equal(pinned.headers.get('cache-control'), 'no-store', 'which nothing may keep');
+  t.equal((await pinned.json() as { activation: unknown }).activation, null, 'served without its approval');
+  t.not(pinned.headers.get('etag'), confirmed.headers.get('etag'), 'under a tag of its own');
+  t.equal((await get(env, byId, { 'If-None-Match': confirmed.headers.get('etag')! })).status, 200, 'and confirming nothing');
+
   /*
    * Every answer is a success, so the log is what tells an operator about the
    * outage: as an error, but once a minute rather than once a request.
@@ -166,6 +177,6 @@ t.test('a database that stops answering is answered from the version it last nam
   t.same(
     logs.filter(line => line.includes('registry database unreachable')),
     [ 'error: registry database unreachable; answering from the version it last named' ],
-    'the outage is logged as an error once for the sixteen answers it was met by',
+    'the outage is logged as an error once for the eighteen answers it was met by',
   );
 });

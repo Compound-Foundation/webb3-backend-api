@@ -81,16 +81,31 @@ interface Env extends Flags.Env, ServiceBindings {
   COMET_SYNC_LEASE_SECONDS: string,
   REGISTRY_SNAPSHOT_CACHE_TTL_S: string,
   REGISTRY_STALE_FALLBACK_MAX_S: string,
-  // how long an approval lets its version be switched on, in seconds (src/registry/config.ts)
+  // how long a signed approval message may last, in seconds (src/registry/config.ts)
   COMET_REGISTRY_APPROVAL_TTL_S: string,
+  /*
+   * the two administrators whose signatures switch a version on, as JSON
+   * { signers: [ { address, subOrganizationId }, … ] }, and the list before
+   * an administrator change while it lasts (src/registry/config.ts)
+   */
+  COMET_REGISTRY_APPROVAL_SIGNERS?: string,
+  COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS?: string,
+  // whether a version whose signatures do not verify is still served: report, or enforce (the default)
+  COMET_REGISTRY_SERVE_CHECK?: string,
   /*
    * comet registry secrets, never set in wrangler.toml: the admin tokens, a
    * JSON list of { name, sha256, role, notAfter } (src/http/bearer-auth.ts)
    */
   COMET_REGISTRY_ADMIN_TOKENS?: string,
   COMET_GITHUB_TOKEN?: string,
-  // the https webhook every version switched on or approved is announced to, whose URL is its credential (src/registry/notifications.ts)
+  // the https webhook every version switched on is announced to, whose URL is its credential (src/registry/notifications.ts)
   COMET_REGISTRY_WEBHOOK_URL?: string,
+  /*
+   * the P-256 API key the worker reads the administrators' signatures from
+   * Turnkey with, as JSON { publicKey, privateKey } in hex
+   * (src/registry/turnkey-reader.ts)
+   */
+  COMET_REGISTRY_TURNKEY_API_KEY?: string,
 
   /*
    * for worker-to-worker requests we need to override fetch() requests to

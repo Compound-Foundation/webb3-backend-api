@@ -990,10 +990,10 @@ read, an overlay, a move of the active version — carries its own code in
 `details.code`, such as `SYNC_ALREADY_RUNNING`, `OVERLAY_FEED_UNREADABLE` or
 `APPROVAL_REQUIRED`, under the kind of answer it is; a monitor matches
 `details.code` for those. Besides
-`REGISTRY_NOT_ACTIVE`, only a source or a node provider that did not answer,
-and a database that could not be reached, are a `503`, here as on every
-endpoint ([Errors](#errors)): those are the answers
-worth trying again, but for a move or an approval, which may have been made
+`REGISTRY_NOT_ACTIVE`, only a source, a node provider or Turnkey that did not
+answer, and a database that could not be reached, are a `503`, here as on
+every endpoint ([Errors](#errors)): those are the answers
+worth trying again, but for a move, which may have been made
 all the same: `GET …/versions/{version_id}` lists it if it was, and is
 where to look before sending it again.
 
@@ -1058,7 +1058,7 @@ browser nor anything between it and the worker keeps a copy of the
 registry's state or of who changed it.
 
 Each token has a name and a role. The name is who holds the token, and the
-changes the token makes are recorded under it: the `actor` of an approval, an
+changes the token makes are recorded under it: the `actor` of an
 activation, a rollback or an overlay event, the `requestedBy` of an import it
 starts and the `createdBy` of that import's version, and the name in a
 cancelled run's `cancelled by <name>: <reason>`. Two commands record no name:
@@ -1072,24 +1072,25 @@ call everything the one before it may:
 | `monitor` | `GET /registry/v1/admin/status` and `GET /registry/v1/admin/whoami` |
 | `reader` | every `GET` under `/registry/v1/admin` |
 | `operator` | besides, `POST …/sync`, `POST …/sync-runs/{sync_run_id}/cancel`, and the overlay writes: `PUT …/networks/{chain_id}/overlay`, `PUT …/markets/{chain_id}/{deployment_key}/overlay` and `PUT …/overlays` |
-| `admin` | besides, `POST …/validate`, `POST …/approve`, `POST …/activate` and `POST …/rollback` |
+| `admin` | besides, `POST …/validate`, `POST …/activate` and `POST …/rollback` |
 
 `POST …/validate` is not the only way a version validates: an import that is
 not held for review validates its draft by itself once it completes, whoever
 asked for it. What is served is decided by `POST …/activate` and
 `POST …/rollback` alone.
 
-A version is switched on by two people. An admin approves it
-(`POST …/approve`), and an admin of another name activates it
-(`POST …/activate`): names, not tokens, are people, so two tokens of one
-holder — a token and the one rotated in for it — never approve each other's
-activation. There is no role of its own for approving: any admin may approve
-what another switches on. A rollback (`POST …/rollback`) needs nobody's
-approval, so that undoing a bad version takes one person, but it goes back
-one step only: to the version the one on replaced when it was last
-activated, if that is older. Going further back is another rollback, and
-going anywhere else is an activation. Every approval, and every move that
-changes what is served, is announced (below).
+A version is switched on once both administrators of the environment have
+signed it ([Signed activations](#signed-activations)). Each holds an
+Ethereum key in a Turnkey sub-organization of their own and signs the
+version's message there; then any admin token switches the version on
+(`POST …/activate`), and the worker finds both signatures in Turnkey itself.
+Who the administrators are is the environment's configuration, not a token:
+no token, whatever its role, makes a signature count. A rollback
+(`POST …/rollback`) needs no signature, so that undoing a bad version takes
+one person, but it goes back one step only: to the version the one on
+replaced when it was last activated, if that is older. Going further back is
+another rollback, and going anywhere else is an activation. Every move that
+changes what is served is announced (below).
 
 An environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
 ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and takes
@@ -1171,17 +1172,15 @@ A move of the active version that changes what the registry serves — an
 activation or a rollback that answers `changed: true` — is announced to the
 webhook the environment sets in the secret `COMET_REGISTRY_WEBHOOK_URL`, a
 Slack incoming webhook
-([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#announcing-changes)), and so is
-every approval, once it is given, so the channel most often hears of a change
-before it goes live: nothing holds the activation back until it has. Nothing
-else is: not a move that changed nothing or was refused, nor a refused
-approval, an import, a validation, a cancel or an overlay write, whose
-changes the approval and the move that switches them on report. Once the
-move or the approval has committed, the worker posts:
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#announcing-changes)). Nothing
+else is: not a move that changed nothing or was refused, nor a signature, an
+import, a validation, a cancel or an overlay write, whose changes the move
+that switches them on reports. Once the move has committed, the worker
+posts:
 
 ```json
 {
-  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
+  "text": "[production] alice activated registry version c0d77dad-… (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, signed by 0x2b8e… and 0xc4a1…. Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks: 1 added, 0 removed, 0 changed. Reason: \"switch on the new commit\"",
   "unfurl_links": false,
   "unfurl_media": false,
   "registryEvent": {
@@ -1193,7 +1192,11 @@ move or the approval has committed, the worker posts:
     "version": { "id": "c0d77dad-…", "sourceRepository": "compound-foundation/comet", "sourceCommitSha": "a34d9b57…", "checksum": "1bd74ebe…" },
     "previousVersion": { "id": "d9698ddd-…", "sourceRepository": "compound-foundation/comet", "sourceCommitSha": "5d2e1f04…", "checksum": "748b4d56…" },
     "activationId": "3e96812b-…",
-    "approval": { "id": "5b1f0c2e-…", "actor": "bob", "createdAt": "2026-11-04T11:00:00.000Z", "expiresAt": "2026-11-05T11:00:00.000Z" },
+    "approval": {
+      "id": "0x38ef5e24…", "actor": "approvers:0x2b8e…,0xc4a1…",
+      "createdAt": "2026-11-04T11:00:00.000Z", "expiresAt": "2026-11-05T11:00:00.000Z",
+      "signers": [ "0x2b8e…", "0xc4a1…" ]
+    },
     "changes": {
       "networks": { "added": [ 8453 ], "removed": [], "changed": [] },
       "markets": { "added": [ "8453/usdc" ], "removed": [], "changed": [ "1/usdc", "1/weth" ], "unserved": [] }
@@ -1203,13 +1206,12 @@ move or the approval has committed, the worker posts:
 ```
 
 - `text` is what Slack shows, on one line: who switched which version on,
-  when (`at`), in place of which, who approved it, how many markets and
-  networks that added, removed or changed, and last, why. A rollback reads
-  `… rolled the registry back to version <id> (commit …) at <at> from
-  <id>. …`, a move made while nothing was on says `with no version on
-  before`, and an approval reads `… bob approved registry version <id>
-  (commit …) at <at> until <expiresAt>, against <id>. …` — or `with no
-  version on` — with what switching the version on would change.
+  when (`at`), in place of which, the addresses of the administrators who
+  signed it, how many markets and networks that added, removed or changed,
+  and last, why. A rollback reads `… rolled the registry back to version <id>
+  (commit …) at <at> from <id>. …`, and a move made while nothing was on
+  says `with no version on before`. An activation made before activations
+  were signed says `approved by <name>`, the token that approved it then.
   `What changed could not be read.` stands in for the counts when they
   could not be read. `&`, `<` and `>` are escaped as Slack asks, and every
   run of line breaks or other control characters in a value is one space,
@@ -1219,53 +1221,200 @@ move or the approval has committed, the worker posts:
   `unfurl_links` and `unfurl_media` keep Slack from previewing a link a
   reason quotes.
 - `registryEvent` is for a receiver that acts on the message, with every
-  value as it is recorded, unescaped: `kind` (`activate`, `rollback` or
-  `approve`), `environment`, `at` (when the move was made, or the approval
-  given), `actor` (the token's name), `reason`, the version switched on or
-  approved (`version`) and the one it replaced, or that was on when the
-  approval was given (`previousVersion`, `null` when nothing was on), each as
-  `id`, `sourceRepository`, `sourceCommitSha` and `checksum`, `activationId`
-  (the move, as `GET …/versions/{version_id}` lists it under `activations`;
-  `null` for an approval), `approval` (the approval an activation used, or
-  the one given, as `id`, `actor`, `createdAt` and `expiresAt`; `null` for a
-  rollback), and `changes`: the chain ids of the networks and the
-  `chainId/deploymentKey` of the markets the move added, removed or changed —
-  or that switching the approved version on would — between
-  `previousVersion` and `version`, as recorded with the move or the
-  approval, and under `markets.unserved` the markets the version replaced
-  served and the one switched on does not.
+  value as it is recorded, unescaped: `kind` (`activate` or `rollback`),
+  `environment`, `at` (when the move was made), `actor` (the token's name),
+  `reason`, the version switched on (`version`) and the one it replaced
+  (`previousVersion`, `null` when nothing was on), each as `id`,
+  `sourceRepository`, `sourceCommitSha` and `checksum`, `activationId` (the
+  move, as `GET …/versions/{version_id}` lists it under `activations`),
+  `approval` (the signed approval an activation used: `id`, the hash `D` of
+  the message the administrators signed; `actor`, `approvers:` and their
+  addresses; `createdAt` and `expiresAt`, from when until when it let its
+  version be switched on; and `signers`, their addresses, `null` for an approval given
+  before activations were signed; `null` for a rollback), and `changes`: the
+  chain ids of the networks and the `chainId/deploymentKey` of the markets
+  the move added, removed or changed between `previousVersion` and
+  `version`, as recorded with the move, and under `markets.unserved` the
+  markets the version replaced served and the one switched on does not.
   `GET …/versions/{version_id}/changes` tells how each changed, but compares
-  the version with the one on when it is read: the same two versions while
-  `previousVersion` is still on, as for an approval not yet used, and no
-  longer once the move has switched `version` on. `changes` is `null` when
-  it could not be read.
+  the version with the one on when it is read, which is no longer
+  `previousVersion` once the move has switched `version` on. `changes` is
+  `null` when it could not be read.
 
 It is best effort. The message is sent once, and the command does not wait
 for it: nothing about it fails or delays the command. Each is sent as soon
-as its move or approval has been read, with what it changes, so messages go
-in no promised order: an activation made moments after the approval it uses
-can be announced first. Each says when its move was made, or its approval
-given, for a reader to place one that came late. A message the webhook
+as its move has been read, with what it changes, so messages go in no
+promised order. Each says when its move was made, for a reader to place one
+that came late. A message the webhook
 has not answered in 5 seconds is given up rather than sent again, since a
 message sent again could arrive twice. A redirect is never followed: the
 message goes to the webhook's URL alone, and one answered with a `3xx` is
-given up as one refused is. The record of what was approved and
+given up as one refused is. The record of what was signed and
 switched on is the audit (`GET …/versions/{version_id}`); a message given up
-is logged as `registry notification failed`, by the move or the approval and
-the version it names, with why, never with the webhook's URL. A move or an
-approval is handed over to be announced once its write has answered: one
+is logged as `registry notification failed`, by the move and the version it
+names, with why, never with the webhook's URL. A move is handed over to be
+announced once its write has answered: one
 whose command failed is not announced, even one the database made but
 whose answer it lost, which the version's detail lists. A
 `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or that carries a
 username or a password, is sent nothing, and the status names it under
 `configuration-invalid`.
 
+## Signed activations
+
+Each environment names two administrators in `COMET_REGISTRY_APPROVAL_SIGNERS`:
+the address of an Ethereum account each holds in a Turnkey sub-organization
+of their own, and that sub-organization's id. A version is switched on only
+with a message of it both have signed there, and the message and the two
+signatures are then served with the version, so that a client can check for
+itself who switched on what it is served.
+
+The message is EIP-712 typed data of one fixed type. Every party pins the
+domain and the type, and a field added later is a new type:
+
+```json
+{
+  "domain": {
+    "name": "Compound Comet Registry", "version": "1", "chainId": 1,
+    "verifyingContract": "0x4d0557b3196b8953e5e65b3a627d9effc7160793"
+  },
+  "primaryType": "RegistryActivation",
+  "types": {
+    "RegistryActivation": [
+      { "name": "environment",       "type": "string"  },
+      { "name": "versionId",         "type": "string"  },
+      { "name": "schemaVersion",     "type": "uint32"  },
+      { "name": "servedChecksum",    "type": "bytes32" },
+      { "name": "previousVersionId", "type": "string"  },
+      { "name": "issuedAt",          "type": "uint64"  },
+      { "name": "notAfter",          "type": "uint64"  }
+    ]
+  }
+}
+```
+
+`verifyingContract` is the last 20 bytes of `keccak256("Compound Comet
+Registry")`: no contract lives there, and `chainId` names no chain the
+message is for. `environment` is the environment's name, as `ENVIRONMENT`
+sets it, so a message signed for one environment counts in no other.
+`versionId` is the version. `schemaVersion` is the form `servedChecksum` is
+of, `1` for the one below. `servedChecksum` is the checksum of what the
+version serves. `previousVersionId` is the version on when the message was
+issued, `""` for none: switching the version on replaces that one, and no
+other. `issuedAt` and `notAfter` are Unix seconds. Its hash `D`, the
+EIP-712 digest, is the message's id.
+
+A message is offered by `GET /registry/v1/admin/versions/{version_id}/hash`,
+and each administrator signs its `typedData` in their own sub-organization,
+as Turnkey's `ACTIVITY_TYPE_SIGN_RAW_PAYLOAD_V2` with the encoding
+`PAYLOAD_ENCODING_EIP712` and the hash function `HASH_FUNCTION_NO_OP`
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#signing-an-activation)). Once
+both have, `POST …/activate` switches the version on. The worker reads the
+signatures from Turnkey with an API key of the parent organization that can
+read and do nothing else, `COMET_REGISTRY_TURNKEY_API_KEY`, and counts a
+signature only when it recovers, over `D`, to the address of the
+administrator in whose sub-organization it was made: an answer of Turnkey's
+can leave a signature out, which delays an activation, and cannot make one
+count. A message switches its version on while it is in force:
+
+- it is of this environment, of this version, and of what the version
+  serves now;
+- `notAfter` is after `issuedAt` by no more than
+  `COMET_REGISTRY_APPROVAL_TTL_S`, a day unless the environment sets
+  another, and is still ahead;
+- it was issued after the version was last switched on, so that going back
+  to a version and forward to it again is a decision of its own;
+- no activation has used it: each message switches its version on once;
+- the version it replaces, `previousVersionId`, is the one on.
+
+What the version serves is its served form: the networks and markets the
+public reads serve, each with the fields below and no other, which is
+projection `1`, in the order they are served. `servedChecksum` is `0x` and
+the SHA-256, in lowercase hex, of its JSON in the form RFC 8785 (JCS)
+gives it: object members sorted by their names, numbers as ECMAScript
+writes them, no whitespace.
+
+| Object | Fields |
+|---|---|
+| network | `chainId`, `key`, `upstreamKey`, `displayName`, `testnet`, `presentation`, `priceExceptions`, `markets` |
+| `presentation` | `assetDisplayOverrides` (each `tokenAddress`, `displayAddress`, `symbol`, `name`) and `unwrappedCollateralAssets` (each `wrappedTokenAddress`, `tokenAddress`, `symbol`, `name`) |
+| price exception | `kind`, `priceFeedAddress`, then `price` (`value`, `decimals`) for `fixed_price` or `replacementPriceFeed` (a feed) for `deprecated_price_remap`, then `provenance` and `expiresAt` |
+| market | `deploymentKey`, `displayName`, `slug`, `contractName`, `isDefault`, `isInstitutional`, `status`, `creationBlock`, `collateralValueQuote`, `capabilities` (`rewards`, `accountRewards`, `transactionHistory`), `contracts` (`comet`, `configurator`, `rewards`, `bulker`, `fauceteer`, `bridgeReceiver`), `baseAsset`, `rewardAsset`, `collateralAssets` |
+| `baseAsset` | `token`, `displayName`, `isWrappedNative`, `priceFeed` (a feed), `usdPriceFeed` (a feed, or `null`) |
+| `rewardAsset` | `token`, `priceFeed` (a feed, or `null`), `priceFeedQuote`; or `null` |
+| collateral asset | `assetIndex`, `token`, `priceFeed` (a feed) |
+| token | `address`, `symbol`, `name`, `decimals` |
+| feed | `address`, `decimals` |
+
+A market's `id` is left out: every import makes it anew. A field the
+responses gain later is not signed until a new projection, under a new
+`schemaVersion`, lists it, so the signatures of every version made before
+it still hold.
+
+`/registry/v1/active` and `/registry/v1/versions/{version_id}` serve the
+message and the signatures that last switched the version on, as
+`activation`:
+
+```json
+{
+  "activation": {
+    "message": {
+      "environment": "production",
+      "versionId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "schemaVersion": 1,
+      "servedChecksum": "0xabab…",
+      "previousVersionId": "",
+      "issuedAt": 1765843200,
+      "notAfter": 1765929600
+    },
+    "signatures": [ "0x…1b", "0x…1c" ]
+  }
+}
+```
+
+Each signature is 65 bytes, `r ‖ s ‖ v`, in lowercase hex: `s` no higher
+than half the curve's order, and `v` 27 or 28. They are ordered by the
+addresses they recover to. `activation` is `null` for a version that was
+never switched on with signatures. A client that checks what it is served:
+
+1. takes the administrators' addresses from the register the Compound
+   Foundation keeps, never from a response;
+2. checks that `message.environment` is the environment it reads,
+   `message.versionId` is `registryVersion.id`, and `message.schemaVersion`
+   is `1`;
+3. computes the served form of `networks` as above, and checks that `0x` and
+   its checksum is `message.servedChecksum`;
+4. computes `D` and recovers each signature over it, and checks that the
+   addresses recovered are the two administrators'.
+
+Serving checks the same of the version on, with the configured
+administrators, and with the list before an administrator change
+(`COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS`) while one lasts. An environment
+whose `COMET_REGISTRY_SERVE_CHECK` is `enforce` serves no version that fails
+it, and answers `503 REGISTRY_NOT_ACTIVE` in its place; one that `report`s
+serves it all the same, logs `registry serve check failed`, and says so in
+the status (`serve-check-report`).
+
+Vectors, which the tests hold the worker to:
+
+- The message above, with `servedChecksum` `0x` and `ab` 32 times, has the
+  digest `D` = `0x38ef5e244cc2238c26e97ed69f8850a0dba935490bce4f98d7c4d828aaa80f7e`.
+  Signed with the key of Hardhat's account #0,
+  `0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266`, a key everyone knows, it is
+  `0xaef8afa443a9dcea89d22da2b53041af1e7363d6f863486b9fa857f76b9e2c0075302d52b3bd84f59ddd3a0aa95452feacfc57efc90e08f3c6319eda5fadc99a1b`.
+- The served form of the networks of
+  [`tests/fixtures/registry/registry-snapshot-v1.json`](./tests/fixtures/registry/registry-snapshot-v1.json)
+  has the checksum
+  `748b4d56e58efd6f44f94587c0d0ea9e63355b06faebb386a42f5eee7b3c2ba9`.
+
 ## `/registry/v1/active`
 ### description:
 
 The whole activated snapshot: networks, their markets, and the presentation
-and price-exception data an application needs to render them. This is the
-bootstrap read; everything below serves parts of the same version.
+and price-exception data an application needs to render them, with the
+signed approval that switched the version on (`activation`,
+[Signed activations](#signed-activations)). This is the bootstrap read;
+everything below serves parts of the same version.
 
 A `disabled` market is part of the version but is served by no public read,
 and a network whose every market is disabled is not listed at all: a chain
@@ -1300,9 +1449,20 @@ reachable.
 
 A validated version by id, so a session that pinned one can refetch exactly
 what it pinned even after another version was activated. It is the same
-representation as `/registry/v1/active` for the same version, with the same
-`ETag`, and a client that sends it back is answered `304` without the
-version being read again.
+representation as `/registry/v1/active` for the same version, `activation`
+included: the signed approval that last switched the version on, which a
+rollback that restores the version leaves as it was, and `null` for a
+version never switched on with signatures. The `ETag` names that approval as
+well, so the active version has the same one here as there, and a version
+switched on again by another approval has another. A client that sends it
+back is answered `304` without the version's bytes being read again.
+
+The bytes of a version never change, and a worker that holds them serves
+them while the database cannot be reached, but not its approval, which an
+activation changes: that answer carries `activation: null`,
+`Cache-Control: no-store` and an `ETag` that names no approval, and is never
+`304`. A version the worker does not hold is `503 UPSTREAM_UNAVAILABLE`
+then.
 
 ## `POST /registry/v1/admin/sync`
 ### description:
@@ -1458,13 +1618,16 @@ fault, whose `lastError` is `an unexpected error interrupted the import`.
 
 Whether the registry is healthy, in one answer: the active version, who
 switched it on (`active.activatedBy`, by the move the database recorded last
-onto it) and who approved that (`active.approvedBy`, `null` for a rollback,
-and for a move made before approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
+onto it) and who approved that (`active.approvedBy`: `approvers:` and the
+addresses of the administrators who signed it; the name of the token that
+approved it, for a move made before activations were signed; `null` for a
+rollback, and for a move made before approvals existed), whether its bytes are cached (`cache.snapshotCached`) and the
 cache could be read at all (`cache.readable`), when the source was last
 checked, the last import run, the candidates still open, the registry
 settings the environment sets to something they do not take
-(`configuration.invalid`, by name), and whether moves and approvals are
-announced (`notifications`). A database that cannot be reached answers
+(`configuration.invalid`, by name), who signs an activation here
+(`configuration.approvals`), and whether moves are announced
+(`notifications`). A database that cannot be reached answers
 `503 UPSTREAM_UNAVAILABLE`, which a monitor tells apart from a fault, a `500`.
 A daily check of the source that finds nothing to import starts no run: it
 moves `sync.upstreamCheckedAt` alone, and `sync.lastRun` stays the last
@@ -1499,12 +1662,22 @@ because of it.
 
 Each version under `candidates.validated` carries `unserved`: the markets of
 the active version whose Comet it serves under no key of the same chain, by
-their keys in the active version, or `[]`; and `approval`: the newest
-approval an activation by another admin could use now, as `id`, `actor` and
-`expiresAt`, or `null` — none given, or each expired, used, or given while
-another version was on.
+their keys in the active version, or `[]`. How far its signing has come is
+the version listing's to say (`stage`), as it reads Turnkey; the status
+reads nothing but the database and the cache.
 
-`notifications` says whether moves and approvals are announced: `webhook` is
+`configuration.approvals` is who signs an activation here, and how their
+signatures are read, for a monitor or an administrator to compare with the
+register the Compound Foundation keeps ([Signed activations](#signed-activations)):
+`signers`, the administrators, each as `address` and `subOrganizationId`,
+ordered by address, `null` while the list is unset or not taken;
+`previousSigners`, the list before an administrator change while one lasts,
+`null` otherwise; `ttlSeconds`, the longest a message may last;
+`turnkeyPublicKey`, the public key of the worker's Turnkey key, which only
+reads, `null` while the key is unset or not taken; and `serveCheck`,
+`enforce` or `report`.
+
+`notifications` says whether moves are announced: `webhook` is
 `off` when `COMET_REGISTRY_WEBHOOK_URL` is not set, `on` when it is, and
 `invalid` when it is set to something that is not an `https` URL, or to one
 with a username or a password in it — never the URL itself. A message given
@@ -1515,11 +1688,10 @@ can check that it is empty without knowing the registry's rules:
 
 | Alert | Means |
 |---|---|
-| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, or a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or carries a username or a password; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, an approval given meanwhile lasts the default day, and nothing is announced to a webhook that is not one |
+| `configuration-invalid` | a registry setting is set to something it does not take — a number that is not a whole number in its range (`COMET_REGISTRY_APPROVAL_TTL_S` is one from 1 to 604800, a week), a repository or ref that names no source, a `COMET_REGISTRY_WEBHOOK_URL` that is not an `https` URL, or carries a username or a password, a list of administrators that is not two of them, each with an address and a sub-organization of their own (`COMET_REGISTRY_APPROVAL_SIGNERS`, which has no default and is named while unset too, and `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS`), a Turnkey key that is not one (`COMET_REGISTRY_TURNKEY_API_KEY`, named while unset too), a `COMET_REGISTRY_SERVE_CHECK` that is neither `enforce` nor `report`, or an `ENVIRONMENT` whose name no message can carry; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place, a message offered meanwhile lasts the default day, a serve check it does not take enforces, and nothing is announced to a webhook that is not one. While the administrators or the key are not taken, no version can be signed or switched on (`APPROVAL_SIGNER_UNCONFIGURED`), and a serve check that enforces serves only a version the list before an administrator change signed, while one is set |
 | `no-active-version` | nothing is activated, so every market route answers `503` |
 | `candidate-awaiting-review` | a draft is held for review and no import is running: somebody has to review it and validate it, or discard it |
 | `candidate-awaiting-activation` | a version newer than any ever switched on validated, and is waiting to be — what the scheduled import produces for a new commit; `candidates.validated` lists it. It holds until a version at least that new is switched on |
-| `candidate-awaiting-approval` | the newest version `candidates.validated` lists has no approval an activation could use — none given, or each expired, used, or given while another version was on — so nobody can switch it on until an admin approves it (`POST /registry/v1/admin/versions/{version_id}/approve`). It is raised beside `candidate-awaiting-activation`, clears when the version is approved or a version at least that new is switched on, and comes back when the approval expires unused or another version goes on |
 | `candidate-drops-markets` | a version `candidates.validated` lists would stop serving a market the active version serves: its `unserved` names each, by its key in the active version — a deployment the source dropped, renamed to a key nobody has reviewed, or whose key it gave to another Comet, or a market a review switched off. Nothing holds such a version back, and it can be switched on; `GET /registry/v1/admin/versions/{version_id}/changes` says where each Comet went (`markets.unserved`). It holds until a version at least that new is switched on |
 | `commit-rejected` | the newest version imported every root of its commit and is invalid, so discovery no longer imports that commit by itself; `sync.rejectedCommit` names it. It holds until a newer version exists — a forced attempt, or a new commit |
 | `chain-drift` | the version on stores a price feed or a collateral asset its market's Comet no longer answers with: governance changed the market on chain after the import, and the source did not move; `chainCheck.drifts` names each. It holds until a check of the version on finds it agrees with the chain — a version imported again with `forceNewAttempt`, which reads the chain anew, switched on, and checked at the next hourly invocation — or the chain changes back. A version switched on is taken to drift as the one before it did until it has been checked, and a network the check could not read keeps the drifts last found there |
@@ -1529,6 +1701,8 @@ can check that it is empty without knowing the registry's rules:
 | `sync-overdue` | the source has not been checked for more than twice the configured interval, or never: a fresh environment raises it beside `no-active-version` until its first import records a check, from the hourly job or `POST /registry/v1/admin/sync` |
 | `snapshot-not-cached` | the active version's bytes are not in the cache, so every cold isolate hydrates it from D1 again |
 | `cache-unreadable` | the KV namespace did not answer at all: there is no cache, and no fallback if the database fails next |
+| `serve-check-report` | `COMET_REGISTRY_SERVE_CHECK` is `report`: a version whose signatures do not verify is served all the same, and logged as `registry serve check failed`. It is the mode an environment runs in while it moves to signed activations, and holds until the environment enforces |
+| `approval-signer-previous` | `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` is set: an administrator change is under way, and a version the administrators before it signed is served as well as one the new ones signed. It holds until the list is unset, once a version the new administrators signed is on |
 
 ```sh
 $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq
@@ -1537,13 +1711,25 @@ $ curl --disable -s "$API/registry/v1/admin/status" -H "Authorization: Bearer $T
 {
   "environment": "production",
   "checkedAt": "2026-09-23T09:12:41.004Z",
-  "configuration": { "invalid": [] },
+  "configuration": {
+    "invalid": [],
+    "approvals": {
+      "signers": [
+        { "address": "0x2b8e…", "subOrganizationId": "5c8f1a3e-…" },
+        { "address": "0xc4a1…", "subOrganizationId": "b2d47e90-…" }
+      ],
+      "previousSigners": null,
+      "ttlSeconds": 86400,
+      "turnkeyPublicKey": "02a1c3…",
+      "serveCheck": "enforce"
+    }
+  },
   "active": {
     "versionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
     "checksum": "1bd74ebe00d845e0fa5e648b22a2c39e60d9a62bf6c58190320fa01cd9a26a4a",
     "activatedAt": "2026-09-21T18:44:02.881Z",
     "activatedBy": "alice",
-    "approvedBy": "bob",
+    "approvedBy": "approvers:0x2b8e…,0xc4a1…",
     "ageSeconds": 138518
   },
   "cache": { "snapshotCached": true, "pointerAgeSeconds": 412, "readable": true },
@@ -1684,19 +1870,28 @@ so the numbers of the versions that validated can skip some.
 
 `stage` says where the version stands on its way to being served, and so
 what can be done with it next. It is never stored: each answer reads it from
-the version's status, its import, its approvals and the version that is on.
+the version's status, its import, the version that is on, and the messages
+of it the administrators have signed in Turnkey.
 
 | Stage | Means |
 |---|---|
 | `importing` | an import run is writing it: it cannot be validated until the run ends, though what the run has imported can be reviewed already |
 | `draft` | no run is writing it, and it is still open: it is reviewed through the overlay routes, and validated (`POST …/validate`) |
 | `invalid` | it failed its checks, or a newer attempt of its commit replaced it; it never changes again |
-| `validated` | it passed its checks, and waits for an admin's approval (`POST …/approve`) to be switched on; a version switched off is `validated` again |
-| `approved` | an admin approved it, and an activation by an admin of another name (`POST …/activate`) could use one of its approvals now; the activation that uses one makes it `active`, and it is `validated` again once none can — each has expired, or another version was switched on |
+| `validated` | it passed its checks, and waits for the administrators to sign it ([Signed activations](#signed-activations)); a version switched off is `validated` again |
+| `signing` | one administrator has signed a message of it that is in force, and the other has not yet |
+| `approved` | both administrators have signed one message of it that is in force, so `POST …/activate` switches it on now; it is `validated` again once no message is — each has ended, been used, or names another version than the one on |
 | `active` | it is the version on |
 
 `status` stays what the version stores: `importing` for the first two
-stages, and `validated` for the last three.
+stages, and `validated` for the last four.
+
+The signatures are read from Turnkey, at most every 30 seconds for each
+worker. While they cannot be read — Turnkey does not answer, or the
+environment names no administrators or no key to read them with — the
+versions that wait are listed as `validated`, and the answer says so with
+`"signatures": "unavailable"` beside `versions`. Nothing is read from Turnkey
+while no version waits.
 
 `createdBy` is who asked for the import that created the version, as its run
 records them in `requestedBy`: for a version an administrative sync created,
@@ -1749,10 +1944,11 @@ $ curl --disable -s "$API/registry/v1/admin/versions?status=importing" -H "Autho
 ### description:
 
 A version with its validation summary, activation history and approvals.
-`version` carries its `number` and its `stage`, as the listing gives them. All
-of it is read at one moment: a review, validation or move landing meanwhile
-is in all of it or in none, and the stage is the one `activations` and
-`approvals` give — `approved` while an approval listed is `usable`.
+`version` carries its `number` and its `stage`, as the listing gives them,
+and the answer `"signatures": "unavailable"` when the listing would. All of
+what the database holds is read at one moment: a review, validation or move
+landing meanwhile is in all of it or in none. The signatures that wait in
+Turnkey are read after it, as the listing reads them.
 
 `activations` lists every move that switched the version on or off, newest
 first in the order the database recorded them, which their `createdAt`
@@ -1761,16 +1957,22 @@ switched on, and `previousVersionId` the one it switched off — `null` when
 nothing was on before — each with its number beside it
 (`targetVersionNumber`, `previousVersionNumber`). A record whose `previousVersionId` is this version is
 the move that switched it off. `approvalId` is the approval an activation
-used, and `null` for a rollback and for a move made before approvals
-existed.
+used — for a signed one, the hash `D` of its message — and `null` for a
+rollback and for a move made before approvals existed.
 
-`approvals` lists every approval of the version, newest first: who gave it
-(`actor`) and why, the version that was on when it was given
-(`activeVersionId`, `null` for none), which the activation it lets through
-must replace, when it was given and until when it is in force (`createdAt`,
-`expiresAt`), the activation that used it (`activationId`, `null` until one
-does), and whether an activation by another admin could use it now
-(`usable`).
+`approvals` lists the approvals of the version, newest first: each signed
+message an activation used, recorded with the move, and each approval given
+before activations were signed, used or not. The messages that wait are in
+Turnkey, which `stage` reads. Each names who gave it (`actor`: `approvers:` and the addresses of the administrators who signed
+it, or, before activations were signed, the name of the token that approved
+it) and the reason of the activation, or of the approval then; the version
+that was on (`activeVersionId`, `null` for none), which the activation
+replaced; from when until when it was in force (`createdAt`, the message's
+`issuedAt`, or the activation's instant if that is earlier, and
+`expiresAt`, its `notAfter`); the activation that used it (`activationId`,
+`null` for none); and, for a signed one, the `message` both signed and the
+addresses that signed it (`signers`), both `null` for an approval given
+before activations were signed.
 
 ```json
 {
@@ -1787,21 +1989,26 @@ does), and whether an activation by another admin could use it now
       "actor": "alice",
       "reason": "switch on the new commit",
       "createdAt": "2026-10-19T08:12:44.019Z",
-      "approvalId": "5b1f0c2e-…"
+      "approvalId": "0x38ef5e24…"
     }
   ],
   "approvals": [
     {
-      "id": "5b1f0c2e-…",
+      "id": "0x38ef5e24…",
       "versionId": "c0d77dad-…",
       "snapshotChecksum": "1bd74ebe…",
       "activeVersionId": "d9698ddd-…",
-      "actor": "bob",
-      "reason": "read the changes: one market added",
-      "createdAt": "2026-10-19T07:58:10.402Z",
-      "expiresAt": "2026-10-20T07:58:10.402Z",
+      "actor": "approvers:0x2b8e…,0xc4a1…",
+      "reason": "switch on the new commit",
+      "createdAt": "2026-10-19T07:58:10.000Z",
+      "expiresAt": "2026-10-20T07:58:10.000Z",
       "activationId": "3e96812b-…",
-      "usable": false
+      "message": {
+        "environment": "production", "versionId": "c0d77dad-…", "schemaVersion": 1,
+        "servedChecksum": "0x5e0a…", "previousVersionId": "d9698ddd-…",
+        "issuedAt": 1792396690, "notAfter": 1792483090
+      },
+      "signers": [ "0x2b8e…", "0xc4a1…" ]
     }
   ],
   "unreviewed": { "networks": [], "markets": [] }
@@ -1845,7 +2052,7 @@ version the newest move switched on.
       "actor": "alice",
       "reason": "switch on the new commit",
       "createdAt": "2026-10-19T08:12:44.019Z",
-      "approvalId": "5b1f0c2e-…"
+      "approvalId": "0x38ef5e24…"
     },
     {
       "id": "8a2e5f10-…",
@@ -1882,128 +2089,123 @@ them is recorded; validate it again.
 
 It takes no body. Validation decides nothing: it checks the stored candidate
 and records every check it ran, and not who asked for it, exactly as the
-scheduled import does unattended. The decisions people make about a version,
-each with its reason, are the approval and the activation.
+scheduled import does unattended. The decisions people make about a version
+are the administrators' signatures and the activation, with its reason.
 
-## `POST /registry/v1/admin/versions/{version_id}/approve`
+## `GET /registry/v1/admin/versions/{version_id}/hash`
 ### description:
 
-Approves a validated version, so that an admin of another name may switch it
-on. Requires a `reason`, stored with the approval, and what the approver read
-in the version's changes (`GET …/versions/{version_id}/changes`):
-`expectedActiveVersionId`, the version on they were read against —
-`comparedWith` there, `null` when nothing is on — and
-`expectedSnapshotChecksum`, the snapshot they were of — `snapshotChecksum`
-there. An approval is of that snapshot, whose bytes no longer change once the
-version is validated, so it covers exactly what goes live, against that
-version, and is given only while both hold: one of changes read while the
-version still imported, which name no snapshot, or decided against a version
-somebody has replaced since, is refused, rather than given for a change
-nobody read. It lets an activation through only while that version is on.
+The message both administrators sign to switch a validated version on
+([Signed activations](#signed-activations)), its hash `D`, and who has
+signed it so far. It is the message of the version in force that an
+administrator has signed already, the one with the most signatures and then
+the newest; or, when none is, a new one, issued now against the version on
+and in force for `COMET_REGISTRY_APPROVAL_TTL_S`. Nothing is stored: once an
+administrator signs it in Turnkey, the worker finds it there, as an
+activation does. Each administrator reads it, checks it against what they
+read in the version's changes (`GET …/versions/{version_id}/changes`), and
+signs `typedData` in their own sub-organization
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#signing-an-activation)). A
+signer trusts nothing of the answer: they check the domain and the type
+against their own constants, `environment` against the environment they
+sign for, `previousVersionId` against the version the changes were compared
+with (`comparedWith`), and `servedChecksum` against the served form of the
+version, which they compute from `GET /registry/v1/versions/{version_id}` as
+a client does.
 
 ```json
 {
-  "reason": "read the changes: one market added",
-  "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414",
-  "expectedSnapshotChecksum": "1bd74ebe5f0d8a2c7c3e6b9f4a1d2e8c0b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e"
-}
-```
-
-It answers `200` with the approval, as `GET …/versions/{version_id}` lists
-it under `approvals`, `usable` included, which is read as the approval is
-written:
-
-```json
-{
-  "approval": {
-    "id": "5b1f0c2e-…",
+  "versionId": "c0d77dad-…",
+  "message": {
+    "environment": "production",
     "versionId": "c0d77dad-…",
-    "snapshotChecksum": "1bd74ebe…",
-    "activeVersionId": "d9698ddd-…",
-    "actor": "bob",
-    "reason": "read the changes: one market added",
-    "createdAt": "2026-10-19T07:58:10.402Z",
-    "expiresAt": "2026-10-20T07:58:10.402Z",
-    "activationId": null,
-    "usable": true
-  }
+    "schemaVersion": 1,
+    "servedChecksum": "0x5e0a…",
+    "previousVersionId": "d9698ddd-…",
+    "issuedAt": 1792396690,
+    "notAfter": 1792483090
+  },
+  "hash": "0x38ef5e24…",
+  "signers": [ "0x2b8e…" ],
+  "typedData": { "domain": { … }, "primaryType": "RegistryActivation", "types": { … }, "message": { … } }
 }
 ```
 
-An approval is in force for `COMET_REGISTRY_APPROVAL_TTL_S` after it is given
-— a day unless the environment sets otherwise, and a week at most — an expiry
-stored with it, so changing the setting changes no approval already given.
-Whether it is still in force is judged by the database's clock as well,
-wherever it is read: by an activation, by the status and by a version's
-detail (`usable`). It lets one activation through. It no longer counts once
-it has expired, once an activation has used it, or once a move recorded
-after it has switched its version on, in the order the database recorded
-them, whatever instants the moves carry: switching a version on again after
-a rollback needs a new approval. It is usable only while the version it was
-given against is on: another version going on suspends it, and a move back
-to that version, a rollback among them, makes it usable again. It cannot be
-withdrawn: one given by mistake, or by a token that turns out to have
-leaked, stays usable by any other admin until it expires, is used, or a move
-switches its version on.
+`typedData` carries the domain, the types — `EIP712Domain` among them, as
+Turnkey takes it — and the message, with `schemaVersion`, `issuedAt` and
+`notAfter` as numbers. A new message is issued after the version was last
+switched on, a second after at least, since a message issued before counts
+for nothing; and once another version goes on, every message of this one
+names the version it replaced, and the route offers a new one.
 
-Every request records an approval of its own, and each is announced to the
-environment's webhook, as [Registry v1](#registry-v1) describes, once its
-write has answered. One answered `503` or `500` may have been given all the
-same, and is then not announced; one not answered at all may have been
-given, and announced or not. `GET …/versions/{version_id}` lists it under
-`approvals` if it was given. Look there before asking again, since an
-approval asked again is another one, and one asked again after its version
-has been switched on since is usable where the first would have been
-overtaken. A version that does not exist is `404`; a
-version that is not validated, the version that is on — which is no change
-to approve — an `expectedSnapshotChecksum` that is not the version's and an
-`expectedActiveVersionId` that is no longer what is on are `409` with
-`details.code` `CANDIDATE_STATE_CONFLICT`; a body without a `reason`,
-`expectedActiveVersionId` or `expectedSnapshotChecksum`, with an
-`expectedSnapshotChecksum` that is not 64 lowercase hex characters — `null`,
-which the changes of a version not yet validated carry, among them — or with
-another property, is `400`.
+A version that does not exist is `404`. One that is not validated is `409`
+with `details.code` `CANDIDATE_STATE_CONFLICT` and the message `only a
+validated version is signed; this one is <status>`, and so is the version
+on, `registry version <id> is on already`. An environment that names no
+administrators or no key to read their signatures with is `403` with
+`details.code` `APPROVAL_SIGNER_UNCONFIGURED`, which the status names under
+`configuration-invalid`. A version whose rows no longer serve what its
+validation recorded, or which this release cannot compute the served form
+of, is `422` with `details.code` `APPROVAL_MISMATCH`, and no message of it is
+offered. Turnkey not answering is `503 UPSTREAM_UNAVAILABLE`.
+
+`POST …/versions/{version_id}/approve` is gone, and answers `404`: an
+approval is the two signatures now, and no token gives one.
 
 ## `POST /registry/v1/admin/versions/{version_id}/activate`
 ### description:
 
-Makes a validated version the one the API serves, once an admin of another
-name has approved it. Requires a `reason`, which is stored with the audit
-event. Activating the version that is already active changes nothing, and
-needs no approval.
+Makes a validated version the one the API serves, once both administrators
+have signed one message of it in Turnkey. Requires a `reason`, which is
+stored with the audit event, and takes nothing else: the message names the
+version it replaces. Activating the version that is already active changes
+nothing, and needs no signature.
 
-The activation uses the newest approval of the version that is in force, was
-given by another name than the activating token's, was given while the
-version now on was on, and has not been used, or overtaken by a move
-recorded after it that switched the version on. Without one it is refused
-with `409` and `details.code` `APPROVAL_REQUIRED`, and nothing moves. The
-database checks the approval again as it records the activation, its expiry
-by its own clock, so one that expires between the worker's check and the
-write refuses the activation the same way. The first activation of an
-environment needs an approval too, given while nothing was on.
+The worker reads the signatures from Turnkey as the request is made, and
+uses the newest message of the version that both administrators signed and
+that is in force ([Signed activations](#signed-activations)). Without one it
+is refused, and nothing moves:
 
-`expectedActiveVersionId` — [optional] — the version the move is decided
-against, or `null` when nothing is on yet. When it is no longer the version
-that is on, the move is refused with `409` naming the one that is, instead of
-silently undoing a move somebody else made in the meantime. A move whose
-target is already on changes nothing, whatever it expected. A move is
-decided against the version on and the moves recorded so far, and is
-written only while no other move has been recorded since: one made by
-somebody else between the activation's reading of what is on and its write
-refuses it the same way, `409` with `details.code`
-`CANDIDATE_STATE_CONFLICT`, and nothing is recorded, even when the moves in
-between bring the same version back; read the status and decide again. When
-they leave the activation's own target on, it changes nothing instead, as
-one sent a moment later would: `changed: false`. A move is recorded with the
-instant it was decided at.
+- `403` with `details.code` `APPROVAL_SIGNATURE_INVALID` when no message of
+  the version has both signatures: the message says that no administrator
+  has signed one, or names the one who signed the newest alone;
+- `409` with `details.code` `APPROVAL_REQUIRED` when the newest message both
+  signed has ended, was issued before the version was last switched on, or
+  was used by an activation already — a new message is to be signed;
+- `409` with `details.code` `CANDIDATE_STATE_CONFLICT` when it replaces
+  another version than the one on: somebody has switched a version on or
+  back since, and the changes are to be read again and a new message
+  signed;
+- `422` with `details.code` `APPROVAL_MISMATCH` when it is not of this
+  environment, this version, or what the version serves, or lasts longer
+  than `COMET_REGISTRY_APPROVAL_TTL_S`, or is issued ahead of the worker's
+  clock by more than five minutes; the message names the field. The same
+  code refuses a version whose rows no longer serve what its validation
+  recorded;
+- `403` with `details.code` `APPROVAL_SIGNER_UNCONFIGURED` in an environment
+  that names no administrators, or no key to read their signatures with;
+- `503 UPSTREAM_UNAVAILABLE` when Turnkey does not answer; nothing is
+  written.
+
+A version that does not exist is `404`, and one that is not validated is
+`409` with `details.code` `CANDIDATE_STATE_CONFLICT`. Each message switches
+its version on once: the activation writes the message and both signatures
+into its approval, in the batch that records the move, and the database
+refuses a second use of it. A move is written only while no other move has
+been recorded since the activation read what is on: one made by somebody
+else meanwhile refuses it the same way, `409` with `details.code`
+`CANDIDATE_STATE_CONFLICT`, and nothing is recorded; read the status and
+decide again. When the moves in between leave the activation's own target
+on, it changes nothing instead, as one sent a moment later would:
+`changed: false`. A move is recorded with the instant it was decided at.
 
 ```json
-{ "reason": "switch on the new commit", "expectedActiveVersionId": "d9698ddd-ab86-46bc-a412-c71df7d20414" }
+{ "reason": "switch on the new commit" }
 ```
 
-It answers with the move it made, and the approval it used. One that changed
-nothing answers `changed: false`, with `activationId`, `previousVersionId`
-and `approvalId` null.
+It answers with the move it made, and the approval it used, by the hash `D`
+of its message. One that changed nothing answers `changed: false`, with
+`activationId`, `previousVersionId` and `approvalId` null.
 
 ```json
 {
@@ -2012,7 +2214,7 @@ and `approvalId` null.
   "previousVersionId": "d9698ddd-…",
   "targetVersionId": "c0d77dad-…",
   "changed": true,
-  "approvalId": "5b1f0c2e-…",
+  "approvalId": "0x38ef5e24…",
   "registryVersion": { "id": "c0d77dad-…", "checksum": "1bd74ebe…" }
 }
 ```
@@ -2032,18 +2234,31 @@ made and announced as any other.
 From an environment's first approval on, the database refuses an activation
 without an approval it may use, a rollback the rule below does not allow,
 and a move of the active version no activation records, whoever writes it
-(migrations `0011` and `0012`). Before that first approval only the worker
-holds the rule, and the release before approvals keeps working: it is what
-is live while the migrations are applied. Someone who can write to the
-database directly can still go around the rule, as around every other.
+(migrations `0011` and `0012`); from its first signed approval on, an
+activation whose approval carries no signatures as well (`0013`). Before
+those only the worker holds the rule, and the release before keeps working:
+it is what is live while a migration is applied. SQL cannot check a
+signature, so someone who can write to the database directly can still
+record a move the administrators did not sign: the serve check is what then
+refuses to serve it ([Signed activations](#signed-activations)).
 
 ## `POST /registry/v1/admin/versions/{version_id}/rollback`
 ### description:
 
-The same move in the other direction, recorded as a rollback, taking the
-same `expectedActiveVersionId`, and announced the same way, as a rollback.
+The same move in the other direction, recorded as a rollback, and announced
+the same way, as a rollback. Requires a `reason`.
 
-A rollback needs nobody's approval, so that undoing a bad version takes one
+`expectedActiveVersionId` — [optional] — the version the rollback is decided
+against. When it is no longer the version that is on, the rollback is
+refused with `409` naming the one that is, instead of silently undoing a
+move somebody else made in the meantime. A rollback whose target is already
+on changes nothing, whatever it expected.
+
+```json
+{ "reason": "the new feed misprices WETH", "expectedActiveVersionId": "c0d77dad-b30e-495f-95aa-a9f457b39174" }
+```
+
+A rollback needs no signature, so that undoing a bad version takes one
 person: break-glass. It goes back one step. It restores only the version the
 one on replaced when an activation last switched it on — in the
 `activations` of the version on (`GET …/versions/{version_id}`), the
@@ -2056,11 +2271,21 @@ Anything else is refused with `409` and `details.code`
 restore now, or says that none may: a version two steps back or more, one
 never on, one newer than the version on, any rollback while nothing is on,
 and any from a version an activation switched on in place of a newer one.
-Such a version is switched on with an activation, once another admin has
-approved it. A rollback to the version on changes nothing, as an activation
-of it does. Its answer's `approvalId` is `null`. Moves recorded between its
-reading and its write refuse it as they refuse an activation, even when they
-bring the version on back.
+Such a version is switched on with an activation, once both administrators
+have signed it. A rollback to the version on changes nothing, as an
+activation of it does. Its answer's `approvalId` is `null`. Moves recorded
+between its reading and its write refuse it as they refuse an activation,
+even when they bring the version on back.
+
+Where the serve check enforces, a rollback is refused as well when the
+version it would restore would not be served once on — it was last switched
+on without signatures, or by others than the administrators of the list or
+of the list before a change — since every route would then answer `503`:
+`409` with `details.code` `ROLLBACK_TARGET_INVALID` and the message
+`registry version <id> would not be served after a rollback, as the serve
+check refuses it: <why>`. A version a rollback does not restore is refused
+for that alone, as above. The version restored is served with the signed
+approval that last switched it on (`activation`).
 
 ## `PUT /registry/v1/admin/versions/{version_id}/networks/{chain_id}/overlay`
 ### description:
@@ -2362,11 +2587,14 @@ and the chain, and `reviewed: false` until someone describes it. With no
 version on, `comparedWith` is `null` and everything is added. A network the
 version adds is listed under `networks.added` whole but for its markets,
 which `markets.added` lists, as `{ "chainId": …, "network": { … } }`: its
-name, presentation and price exceptions are as much what an approval covers
-as its markets are.
+name, presentation and price exceptions are as much what the administrators
+sign as its markets are.
 `snapshotChecksum` is the checksum of the snapshot these changes are of,
-which a version has once it is validated and `null` before: what an approval
-of them names (`expectedSnapshotChecksum`).
+which a version has once it is validated and `null` before. The message the
+administrators sign names what the version serves by the checksum of its
+served form (`servedChecksum`), computed from
+`GET /registry/v1/versions/{version_id}`, and the version it replaces by
+`comparedWith` (`previousVersionId`) ([Signed activations](#signed-activations)).
 
 `markets.removed` lists the keys the version no longer has; `markets.unserved`
 says what users of the version on lose. It names every Comet the version on

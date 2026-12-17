@@ -1,6 +1,6 @@
 import type { Env } from '../../entrypoint.js';
 
-import type { ActivationAction, RegistryVersionRefV1 } from '../../lib/model/comet-registry.js';
+import type { ActivationAction, Address, RegistryVersionRefV1 } from '../../lib/model/comet-registry.js';
 
 import { readChanges } from './changes.js';
 import type { FieldChange, VersionChanges } from './changes.js';
@@ -10,17 +10,16 @@ import { webhookUrlOf } from './config.js';
  * Announcements of what goes live. Every move of the active version that
  * changed what the registry serves — an activation or a rollback — is posted
  * to a webhook once it has committed, so the people who answer for what is
- * served hear of it, whoever made it, without having to look. So is every
- * approval, which lets a version be switched on by somebody else: the
- * channel most often hears of a change before it goes live, but nothing holds
- * the activation back until it has, and messages go in no promised order, so
- * each says when its move was made, or its approval given.
+ * served hear of it, whoever made it, without having to look. Messages go in
+ * no promised order, so each says when its move was made. An activation
+ * names the administrators who signed it; their signatures themselves are in
+ * Turnkey, which the worker does not watch, and announcing each as it comes
+ * is the monitor's.
  *
  * Nothing else is announced. Overlay writes, imports, validations and cancels
  * change no answer the API gives, and what the overlay writes changed reaches
- * the channel with the approval and the move that switches it on, in their
- * summaries; bringing an environment up writes a hundred documents, which
- * would drown it.
+ * the channel with the move that switches it on, in its summary; bringing an
+ * environment up writes a hundred documents, which would drown it.
  *
  * The webhook is COMET_REGISTRY_WEBHOOK_URL, a Slack incoming webhook, whose
  * URL is its credential: whoever holds it can post to the channel. It is read
@@ -30,38 +29,41 @@ import { webhookUrlOf } from './config.js';
  *
  * It is best effort. A message is sent once, to that URL alone, by a task the
  * command's answer never waits for, and nothing it meets fails the command; a
- * redirect is never followed (deliver). A command hands its move or approval
- * over once the write has answered, and what the message says is read from
- * that audit row, which is the record (GET …/versions/{id}); it is sent once
- * read, so an approval read with its changes while the activation that used
- * it is read and sent can be announced after it. A message that could not be
+ * redirect is never followed (deliver). A command hands its move over once
+ * the write has answered, and what the message says is read from that audit
+ * row, which is the record (GET …/versions/{id}). A message that could not be
  * sent is logged as `registry notification failed`, the line to alert on
  * once the worker's errors are monitored.
  */
 
-type RegistryEventKind = ActivationAction | 'approve';
+type RegistryEventKind = ActivationAction;
 
 /*
  * What a command hands over to be announced, once its write has answered:
- * the audit row of the move it made, or of the approval it gave, and the
- * version the command named, which a line logged before the row is read
- * names.
+ * the audit row of the move it made, and the version the command named,
+ * which a line logged before the row is read names.
  */
-type RegistryEvent = ({ activationId: string } | { approvalId: string }) & { versionId: string };
+type RegistryEvent = { activationId: string, versionId: string };
 
-// an approval as a message names it: who gave it, and from when until when it lets its version be switched on
+/*
+ * The approval a move used, as a message names it: its id, the digest of the
+ * message the administrators signed; its actor, `approvers:` and their
+ * addresses; from when until when it let its version be switched on; and the
+ * addresses that signed it, null for an approval given before approvals were
+ * signed, by the token it names.
+ */
 type ApprovalRefV1 = {
   id:        string,
   actor:     string,
   createdAt: string,
   expiresAt: string,
+  signers:   Address[] | null,
 };
 
 /*
- * What a message says: the move or the approval as its audit row recorded
- * it, the two versions it names — for an approval, the one it approves and
- * the one on when it was given — the approval a move used, and what changed
- * between the two versions, null when that could not be read.
+ * What a message says: the move as its audit row recorded it, the two
+ * versions it names, the approval it used, and what changed between the two
+ * versions, null when that could not be read.
  */
 type NotificationFacts = {
   environment:     string,
@@ -162,23 +164,28 @@ function versionText(version: RegistryVersionRefV1): string {
   return `${escaped(version.id)} (commit ${escaped(version.sourceCommitSha.slice(0, 7))})`;
 }
 
+// who allowed an activation: the administrators who signed it, or the name of the token that approved it before approvals were signed
+function approverOf(approval: ApprovalRefV1 | null): string {
+  if (approval === null) {
+    return '';
+  }
+  return approval.signers === null
+    ? `, approved by ${escaped(approval.actor)}`
+    : `, signed by ${approval.signers.map(escaped).join(' and ')}`;
+}
+
 /*
  * What a message says happened, and when, before what that changes and why.
- * Messages are sent in no promised order, an approval's after the activation
- * that used it among them, so each says when its move was made, or its
- * approval given, for a reader to place one that came late.
+ * Messages are sent in no promised order, so each says when its move was
+ * made, for a reader to place one that came late.
  */
 function deedOf(facts: NotificationFacts, previous: string | null): string {
-  const approver = facts.approval === null ? '' : `, approved by ${escaped(facts.approval.actor)}`;
-  const at       = `at ${escaped(facts.at)}`;
+  const at = `at ${escaped(facts.at)}`;
   switch (facts.kind) {
-    case 'approve':
-      return `approved registry version ${versionText(facts.version)} ${at} until ${escaped(facts.approval?.expiresAt ?? '')}, `
-        + (previous === null ? 'with no version on' : `against ${previous}`);
     case 'rollback':
       return `rolled the registry back to version ${versionText(facts.version)} ${at}${previous === null ? ', with no version on before' : ` from ${previous}`}`;
     case 'activate':
-      return `activated registry version ${versionText(facts.version)} ${at}, ${previous === null ? 'with no version on before' : `replacing ${previous}`}${approver}`;
+      return `activated registry version ${versionText(facts.version)} ${at}, ${previous === null ? 'with no version on before' : `replacing ${previous}`}${approverOf(facts.approval)}`;
   }
 }
 
@@ -212,10 +219,11 @@ type EventRow = {
   created_at:    string,
   activation_id: string | null,
   target_id:  string, target_repository: string, target_commit: string, target_checksum: string,
-  // null, all four, when nothing was on before the move, or when the approval was given
+  // null, all four, when nothing was on before the move
   previous_id: string | null, previous_repository: string | null, previous_commit: string | null, previous_checksum: string | null,
-  // null, all four, for a rollback, and for a move made before approvals existed
+  // null, all of them, for a rollback, and for a move made before approvals existed; the signatures null for an approval not signed
   approval_id: string | null, approval_actor: string | null, approval_created_at: string | null, approval_expires_at: string | null,
+  approval_signatures: string | null,
 };
 
 const EVENT_COLUMNS = `target.id AS target_id, target.source_repository AS target_repository,
@@ -223,36 +231,42 @@ const EVENT_COLUMNS = `target.id AS target_id, target.source_repository AS targe
                   previous.id AS previous_id, previous.source_repository AS previous_repository,
                   previous.source_commit_sha AS previous_commit, previous.snapshot_checksum AS previous_checksum,
                   approval.id AS approval_id, approval.actor AS approval_actor,
-                  approval.created_at AS approval_created_at, approval.expires_at AS approval_expires_at`;
+                  approval.created_at AS approval_created_at, approval.expires_at AS approval_expires_at,
+                  approval.signatures AS approval_signatures`;
 
 /*
- * The move or the approval as its audit row recorded it, with the two
- * versions it names and the approval, in one statement; null for an id no
- * row has. Only a validated version is ever approved or switched on, and a
- * validated version never changes, so both checksums are there and are still
- * the ones of the change the row records.
+ * The move as its audit row recorded it, with the two versions it names and
+ * the approval it used, in one statement; null for an id no row has. Only a
+ * validated version is ever switched on, and a validated version never
+ * changes, so both checksums are there and are still the ones of the change
+ * the row records.
  */
 async function readEvent(db: D1Database, event: RegistryEvent): Promise<EventRow | null> {
-  const statement = 'activationId' in event
-    ? db.prepare(
-        `SELECT activation.action AS kind, activation.actor, activation.reason, activation.created_at,
-                activation.id AS activation_id, ${EVENT_COLUMNS}
-         FROM registry_activations AS activation
-         JOIN registry_versions AS target ON target.id = activation.registry_version_id
-         LEFT JOIN registry_versions AS previous ON previous.id = activation.previous_version_id
-         LEFT JOIN registry_approvals AS approval ON approval.id = activation.approval_id
-         WHERE activation.id = ?1`
-      ).bind(event.activationId)
-    : db.prepare(
-        `SELECT 'approve' AS kind, approval.actor, approval.reason, approval.created_at,
-                NULL AS activation_id, ${EVENT_COLUMNS}
-         FROM registry_approvals AS approval
-         JOIN registry_versions AS target ON target.id = approval.registry_version_id
-         LEFT JOIN registry_versions AS previous ON previous.id = approval.active_version_id
-         WHERE approval.id = ?1`
-      ).bind(event.approvalId);
-  const row = await statement.first<EventRow>();
+  const row = await db.prepare(
+    `SELECT activation.action AS kind, activation.actor, activation.reason, activation.created_at,
+            activation.id AS activation_id, ${EVENT_COLUMNS}
+     FROM registry_activations AS activation
+     JOIN registry_versions AS target ON target.id = activation.registry_version_id
+     LEFT JOIN registry_versions AS previous ON previous.id = activation.previous_version_id
+     LEFT JOIN registry_approvals AS approval ON approval.id = activation.approval_id
+     WHERE activation.id = ?1`
+  ).bind(event.activationId).first<EventRow>();
   return row ?? null;
+}
+
+// the addresses a stored list of signatures names, or null for none, or for anything that is not such a list
+function signersOf(text: string | null): Address[] | null {
+  if (text === null) {
+    return null;
+  }
+  try {
+    const list: unknown = JSON.parse(text);
+    return Array.isArray(list) && list.every(entry => typeof(entry?.signer) === 'string')
+      ? list.map(entry => entry.signer as Address)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function previousOf(row: EventRow): RegistryVersionRefV1 | null {
@@ -270,6 +284,7 @@ function approvalOf(row: EventRow): ApprovalRefV1 | null {
     actor:     row.approval_actor!,
     createdAt: row.approval_created_at!,
     expiresAt: row.approval_expires_at!,
+    signers:   signersOf(row.approval_signatures),
   };
 }
 
@@ -337,7 +352,7 @@ type NotifyOptions = {
     warn:  (...parameters: unknown[]) => unknown,
     error: (...parameters: unknown[]) => unknown,
   },
-  // the request whose command made the move or gave the approval, which every line logged about its message names
+  // the request whose command made the move, which every line logged about its message names
   requestId?: string,
   /*
    * The runtime's own fetch unless a test brings one. Never the counting
@@ -350,12 +365,12 @@ type NotifyOptions = {
 };
 
 /*
- * Announces one move or approval its command has written, and never throws:
- * the command does not wait for this, so whatever happens here is the log's
- * to say. With no webhook set, or one set to no URL, nothing is read or
- * sent; the status names the second as `configuration-invalid`. A message
- * given up is logged as `registry notification failed`, by the id of its
- * move or approval and the version it named, with why.
+ * Announces one move its command has written, and never throws: the command
+ * does not wait for this, so whatever happens here is the log's to say. With
+ * no webhook set, or one set to no URL, nothing is read or sent; the status
+ * names the second as `configuration-invalid`. A message given up is logged
+ * as `registry notification failed`, by the id of its move and the version
+ * it named, with why.
  */
 async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: NotifyOptions): Promise<void> {
   const url = webhookUrlOf(env);
@@ -364,9 +379,7 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
   }
   const { debug } = options;
   // the event by the id of its audit row, which every line logged about it names
-  const [ named, what ] = 'activationId' in event
-    ? [ { activationId: event.activationId }, 'move' ]
-    : [ { approvalId: event.approvalId }, 'approval' ];
+  const named = { activationId: event.activationId };
   const asked = options.requestId === undefined ? {} : { requestId: options.requestId };
 
   try {
@@ -375,12 +388,12 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
       row = await readEvent(env.APP_DB, event);
     } catch (error) {
       // what D1 says of a statement carries no URL, so it is logged whole
-      debug.error(`registry notification failed`, { ...named, versionId: event.versionId, reason: `the ${what} could not be read`, error, ...asked });
+      debug.error(`registry notification failed`, { ...named, versionId: event.versionId, reason: `the move could not be read`, error, ...asked });
       return;
     }
     if (row === null) {
       // a command hands over only what it wrote: a row that is not there is a fault
-      debug.error(`registry notification failed`, { ...named, versionId: event.versionId, reason: `no ${what} has that id`, ...asked });
+      debug.error(`registry notification failed`, { ...named, versionId: event.versionId, reason: `no move has that id`, ...asked });
       return;
     }
     const about = { kind: row.kind, versionId: row.target_id, ...named };
@@ -389,7 +402,7 @@ async function notifyRegistryEvent(env: Env, event: RegistryEvent, options: Noti
     try {
       changes = await readChanges(env.APP_DB, row.target_id, row.previous_id);
     } catch (error) {
-      // who switched or approved what matters more than what it changes, so it is announced without them
+      // who switched what on matters more than what it changes, so it is announced without them
       debug.warn(`registry notification without changes`, { ...about, error, ...asked });
       changes = null;
     }

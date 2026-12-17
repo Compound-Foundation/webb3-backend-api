@@ -51,16 +51,20 @@ With neither, every read of the chain fails.
 
 Every market route answers `503 REGISTRY_NOT_ACTIVE` until a registry
 version is active. Bring one up as an operator brings up an environment: put
-the hashes of two admin tokens of your own into `.dev.vars`, as entries of
-`COMET_REGISTRY_ADMIN_TOKENS` with the role `admin` under two names — one
-approves the version and the other switches it on — before starting the
-worker ([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and follow
+into `.dev.vars` the hash of an admin token of your own, as an entry of
+`COMET_REGISTRY_ADMIN_TOKENS` with the role `admin`
+([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and the two
+administrators of a Turnkey organization of your own for tests, with the key
+the worker reads their signatures with, as `COMET_REGISTRY_APPROVAL_SIGNERS`
+and `COMET_REGISTRY_TURNKEY_API_KEY`
+([Signing an activation](./REGISTRY_RUNBOOK.md#signing-an-activation)),
+before starting the worker, and follow
 [Bringing an environment up for the first time](./REGISTRY_RUNBOOK.md#bringing-an-environment-up-for-the-first-time)
-from the root of the checkout, with your first token in `TOKEN`, and your
-second in it for step 5, the scripts its requests check the routing with
-built,
+from the root of the checkout, with your token in `TOKEN`, the scripts its
+requests check the routing and the message with built,
 `(cd c3-api && npx tsc -p tsconfig.scripts.json)`, and
-`export API=http://localhost:8787 NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`:
+`export API=http://localhost:8787 ENVIRONMENT=local NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`:
+`ENVIRONMENT` names the environment the message of step 5 is for, and
 `NO_PROXY` and `no_proxy` keep the token off any proxy set for plain http.
 
 Then hit an endpoint:
@@ -87,10 +91,12 @@ Migrations are numbered in the order they are applied, not by feature:
 `0001` is the Comet registry schema, `0002` marks the markets nobody has
 reviewed yet, `0003` adds how the frontend lists a market — its slug and
 whether it is institutional — `0004` drops the columns and indexes nothing
-uses, `0011` adds the approvals an activation needs, and `0012` takes
+uses, `0011` adds the approvals an activation needs, `0012` takes
 approvals and moves in the order the database recorded them, and an
-approval's expiry by the database's clock as well. `0005` to `0010` are left
-to work merged later, which an environment applies after `0012`:
+approval's expiry by the database's clock as well, and `0013` adds the
+administrators' signatures an approval carries, and the checksum of what a
+version serves. `0005` to `0010` are left to work merged later, which an
+environment applies after `0013`:
 `wrangler d1 migrations apply` applies every file not applied yet, by name.
 
 Apply migrations to the local Miniflare database under `.wrangler/state`:
@@ -155,18 +161,24 @@ it, open.
 The registry's numbers — `COMET_SYNC_LEASE_SECONDS`,
 `COMET_SYNC_MARKETS_PER_INVOCATION`, `COMET_UPSTREAM_CHECK_INTERVAL_S`,
 `REGISTRY_SNAPSHOT_CACHE_TTL_S`, `REGISTRY_STALE_FALLBACK_MAX_S` and
-`COMET_REGISTRY_APPROVAL_TTL_S`, how long an approval lets its version be
-switched on, a day by default and a week at most — are whole numbers, and
+`COMET_REGISTRY_APPROVAL_TTL_S`, how long a message the administrators sign
+lets its version be switched on, a day by default and a week at most — are
+whole numbers, and
 unset or empty is the default. A value that is not one is
 never used: the import refuses to start over one of its own, a read takes
 the default in its place, and `GET /registry/v1/admin/status` names it under
 the alert `configuration-invalid`, as it does a `COMET_SOURCE_REPOSITORY` or
-`COMET_SOURCE_REF` that names no source, and a `COMET_REGISTRY_WEBHOOK_URL`
+`COMET_SOURCE_REF` that names no source, a `COMET_REGISTRY_WEBHOOK_URL`
 that is not an `https` URL, or carries a username or a password, to which
-nothing is announced. That one is a
-secret: correct it by putting it again, as step 3 of
-[Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes) does, rather
-than by a deploy.
+nothing is announced, and the signing settings it does not take: the
+administrators (`COMET_REGISTRY_APPROVAL_SIGNERS` and
+`COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS`), the worker's Turnkey key
+(`COMET_REGISTRY_TURNKEY_API_KEY`) and `COMET_REGISTRY_SERVE_CHECK`
+([Signing an activation](./REGISTRY_RUNBOOK.md#signing-an-activation)). The
+webhook and the key are secrets: correct them by putting them again, as
+step 3 of [Announcing changes](./REGISTRY_RUNBOOK.md#announcing-changes) and
+step 2 of [Signing an activation](./REGISTRY_RUNBOOK.md#signing-an-activation)
+do, rather than by a deploy.
 
 The secrets, and every other value an environment sets outside
 `wrangler.toml` — the registry's among them, such as
@@ -350,8 +362,9 @@ answers "no version is active" is an answer, not an outage: it is served as
 fault, such as a table a migration has not created yet, is a `500`, never
 masked by the cache.
 
-An operator changes what the API serves by importing, reviewing, validating,
-approving and activating a version; see the admin routes in
+An operator changes what the API serves by importing, reviewing and
+validating a version, and activating it once both administrators have signed
+it; see the admin routes in
 [./API.md](./API.md). Each administrative token has a name and a role, and
 an environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
 ([The admin tokens](./REGISTRY_RUNBOOK.md#the-admin-tokens)); without that
@@ -367,26 +380,29 @@ may call. The step-by-step procedure, with what to expect at each step and
 what to do when something else happens, is
 [./REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md).
 
-A version is switched on by two people: an admin approves it, and an admin
-of another name activates it while the approval is in force, a day unless
-`COMET_REGISTRY_APPROVAL_TTL_S` says otherwise. The approval names the
-version on that its giver read the changes against and the snapshot those
-changes were of, is of the change from that version to that snapshot, and
-lets one activation through. A
-rollback needs nobody's approval, so that undoing a bad version takes one
-person, but it goes back one step only: to the version the one on replaced
-when it was last activated, if that is older. Going further back takes
-another rollback, and each is announced. The code holds these rules for
-every move, and migrations `0011` and `0012` hold them in the database too
-from an environment's first approval on.
+A version is switched on once both administrators of the environment have
+signed one message of it, each with an Ethereum key of their own held in
+Turnkey ([Signing an activation](./REGISTRY_RUNBOOK.md#signing-an-activation)).
+The message names the environment, the version, the checksum of every byte
+it serves and the version it replaces, and is in force for a day unless
+`COMET_REGISTRY_APPROVAL_TTL_S` says otherwise; any `admin` token then
+activates it, once. The worker reads the signatures in Turnkey itself,
+serves them with the version, and checks them again whenever it serves it
+(`COMET_REGISTRY_SERVE_CHECK`). A rollback needs no signature, so that
+undoing a bad version takes one person, but it goes back one step only: to
+the version the one on replaced when it was last activated, if that is
+older. Going further back takes another rollback, and each is announced.
+The code holds these rules for every move, migrations `0011` and `0012` hold
+them in the database too from an environment's first approval on, and
+`0013` that an activation's approval is signed, from its first signed one.
 
 Every activation and rollback that changes what is served is announced
 once its command has answered — one whose command failed is not, even one
 the database made — to the webhook `COMET_REGISTRY_WEBHOOK_URL` names — a
 Slack incoming webhook for the team's channel: who switched which version
-on, in place of which, who approved it, which networks and markets that
+on, in place of which, who signed it, which networks and markets that
 added, removed or changed, and last, why ([API.md](./API.md#registry-v1)).
-So is every approval, once it is given. The message is best
+The message is best
 effort, sent once and given up after 5 seconds, and fails no command; the
 audit is the record, and a message given up is logged as
 `registry notification failed`
@@ -437,16 +453,14 @@ curl --disable -X PUT .../registry/v1/admin/versions/$VERSION/overlays \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   --data-binary @registry/seed/production.json
 
-# 4. validate; one admin reads the changes and approves them, by the
-#    snapshot they are of, and another activates. The first approval and
-#    activation expect nothing to be on; later ones name the version that is
+# 4. validate; each administrator reads the changes and the message to sign,
+#    checks it, and signs its typedData in Turnkey; then an admin activates
+#    it, and the worker reads both signatures in Turnkey itself
 curl --disable -X POST .../registry/v1/admin/versions/$VERSION/validate ...
 curl --disable .../registry/v1/admin/versions/$VERSION/changes ...
-curl --disable -X POST .../registry/v1/admin/versions/$VERSION/approve ... \
-  -H "Authorization: Bearer $APPROVER_TOKEN" \
-  -d '{"reason": "read its changes", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}'
+curl --disable .../registry/v1/admin/versions/$VERSION/hash ...
 curl --disable -X POST .../registry/v1/admin/versions/$VERSION/activate ... \
-  -d '{"reason": "first registry version", "expectedActiveVersionId": null}'
+  -d '{"reason": "first registry version"}'
 ```
 
 An administrative sync imports up to fifty markets per request (`markets`
@@ -769,7 +783,7 @@ Markets do not belong there any more. Comet deployments, their base,
 collateral and reward tokens, and their price feeds come from the Comet
 registry: add the network to the allowlist in
 `src/registry/source/roots.ts`, import it, review its overlay, validate the
-version, have it approved, and activate it. Nothing about a new market
+version, have it signed, and activate it. Nothing about a new market
 requires a Worker release.
 
 What a new network still needs here is everything the registry does not
