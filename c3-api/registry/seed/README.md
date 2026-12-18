@@ -120,8 +120,10 @@ request's.
 
 Every value is one the API acted on before the registry, taken from where it
 was decided then. The static constants below are `lib/well-known/contracts`
-as the file was frozen from them, at `56d75ff`: their Comets, and the feeds
-only those named, have been removed since.
+as the file was frozen from them, at `56d75ff`: their Comets, their price
+feeds and their tokens have been removed since, but for COMP, WETH on
+Ethereum, Optimism and Base, V2's tokens, Arbitrum's USDC.e, and the tokens
+and the two feeds of Ethereum they write in lowercase.
 
 | Field | Where it comes from |
 |---|---|
@@ -136,7 +138,7 @@ only those named, have been removed since.
 | `baseAsset.isWrappedNative` | The base asset is the chain's wrapped native token: WETH on Ethereum and its L2s, WPOL, WMNT, WRON |
 | `rewardPriceFeed` | The COMP feed the constants name for the market. Its quote is `usd`, but `base` where the feed's `description()` reads COMP / ETH: the WETH markets of Ethereum and Linea. Decimals cannot tell them apart — mainnet's COMP / ETH answers with 18, Linea's with 8, as COMP / USD does. None where rewards are off |
 | A network's `displayName` | Its name as the frontend shows it |
-| `assetDisplayOverrides`, `unwrappedCollateralAssets` | How the frontend shows a network's assets, and the collateral a user may supply unwrapped for the bulker to wrap: copied from the same frontend commit's `src/constants/chains.ts`, the only place they existed. Nothing in the API reads them; the registry serves them so the frontend stops deciding them on its own. A display address of zero shows a wrapped native token as the chain's own |
+| `assetDisplayOverrides`, `unwrappedCollateralAssets` | How the frontend shows a network's assets, and the collateral a user may supply unwrapped for the bulker to wrap: copied from the same frontend commit's `src/constants/chains.ts`, the only place they existed. The API reads of them only the overrides that rename a token in place, at its own address, for the names transaction history gives; the registry serves them so the frontend stops deciding them on its own. A display address of zero shows a wrapped native token as the chain's own |
 | `priceExceptions` | The feeds `asset-price.ts` refused to read, each with the provenance it was added with. None expires |
 
 Where a value departs from those rules, or they need saying for one market:

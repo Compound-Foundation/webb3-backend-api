@@ -504,6 +504,50 @@ $ curl 'localhost:8787/market/mainnet/0xc3d688B66703497DAA19211EEdff47f25384cdc3
 
 Aggregate of all governance proposals across Governors alpha and bravo.
 
+Each action of the page is described against the contracts this API knows
+by name, with the markets of the active registry version merged in, every
+token they name and every price feed they read, and the disabled markets it
+holds, with theirs: a market is named by its contract name, or its label
+where it has none, a token by its symbol and a feed as `PriceFeed`, each
+linked at its checksummed address, and a cap or an amount of a token is
+written at the decimals the version read for it. COMP, WETH on Ethereum,
+Optimism and Base, ETH and the other underlyings of the V2 cTokens,
+Arbitrum's bridged USDC (USDC.e), and on Ethereum the tokens and the two
+feeds the constants write in lowercase (cbBTC, USDe, tBTC, LBTC, pumpBTC,
+wstETH, cbETH, KNC and stETH) keep the names and links the constants give
+them, a token at the decimals the version read where it holds one. A
+market, token or feed that the version does not hold and the constants do
+not name reads as its address. When the registry cannot be read, or no
+version is active, every action is described against the constants alone:
+every market, and every token and feed the constants do not name, then
+reads as its address. The cap `updateAssetSupplyCap` sets for such a token,
+and an amount of it bridged, are then written at 18 decimals, and any other
+call that needs its scale, such as a transfer, is shown as it was made.
+`addAsset` writes the new asset's cap at the decimals its configuration
+states. `updateAssetSupplyCap` and the calls that bridge a token state
+none, so the cap or the bridged amount of a token neither the constants nor
+the version know — such as one added to a market since the version was
+imported — is written at 18 decimals until a version describes it. A
+contract the version lists as a token is named as the token even where it
+is a price feed too. A Comet the version holds is a token too, at the
+decimals of its base asset: a cap or an amount of it is written as a
+token's is. Where another market lists such a Comet as a collateral, it
+keeps its market's name if the version serves that market, and is named as
+that token if it holds it disabled. A transfer of uint256's maximum is
+shown as it was made, whatever the token: a Comet reads that amount as the
+whole balance. An amount transferred, a cap or a V2 market's reserve
+reduction that two decimals would write as 0.00, although it is not zero, is
+written in full. Three feeds read as their address whether the registry
+answers or not, since the constants no longer name them and no market of
+the version reads them: COMP / wstETH on Ethereum
+(`0x39b44c5d7469f50E9500A2de36d9e3DbB6f9278e`), AERO / USD on Base
+(`0x4EC5970fC728C5f65ba413992CD5fF6FD70fcfF0`) and USDe / USD on Mantle
+(`0xc49E06B50FCA57751155DA78803DCa691AfcDB22`). Every name in the text of a
+link, a constant's as well as one from the version, has a backslash before
+each `\`, `` ` ``, `*`, `_`, `~`, `[`, `]`, `<`, `>` and `&` it holds,
+which a Markdown renderer does not show, and a line break in it is written
+as a space.
+
 Query parameters:
 - Pagination: `page_size`, `page_number`
 - `proposal_ids=123,124,...` [optional] - filter proposals to only those
@@ -578,7 +622,8 @@ Query parameters:
   - `false` filters receipts to votes `Against`;
   - `undefined` returns receipts regardless of vote direction
 - `with_proposal_data` - `true` or `false` - [optional] - [default false]
-  - `true` populates the `"proposal"` field of the response
+  - `true` populates the `"proposal"` field of the response; each proposal
+    is described as the proposal list describes it
   - `false` sets the `"proposal"` field to `null` (this is the default)
 
 Proposal:
@@ -899,7 +944,8 @@ that is not `disabled`, so a collateral a market listed after the version
 was imported takes the symbol and decimals of another market that has it. A
 token none of them has — such a collateral, or a reward token a market
 started paying after the import — has an empty `symbol`, and its amount is
-read at the decimals the token itself reports, until a version describes it.
+read at the decimals the token itself reports, until a version describes it
+for one of them.
 
 A cursor holds a position in the logs of every market whose history its
 version serves, whatever `markets[]` keeps. Markets that share a rewards
