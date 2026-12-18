@@ -253,26 +253,55 @@ What that means for the endpoints:
   pagination. So is a cursor issued before the registry, which carries no
   version, whatever it reads;
 - a market summary, and each day of its history, takes the feed that prices
-  its base asset from the version; what the Comet holds, the feed it reads
-  for each collateral at the block, and the prices are read on chain.
-  Transaction history reads the amounts of a token no version describes at
-  the decimals the token reports ([API.md](./API.md));
+  its base asset in the market's unit from the version, or, where that one
+  reverts, the one its Comet names at the block, and, on a market quoted in
+  its base asset, the USD feed from the version alone; what the Comet holds,
+  the feed it reads for each collateral at the block, and the prices are
+  read on chain.
+  Transaction history reads a token's amounts at the decimals the version
+  states for it on a market of the network that is not disabled, or, where
+  no such market has it, at those the token reports ([API.md](./API.md));
 - routes that resolve no market — V2 and gas price — never read `APP_DB`,
-  and governance reads it only to name the markets of proposal actions,
-  which the static constants do not. The proposal list, and the vote
-  receipts with their proposals (`with_proposal_data`), describe the
-  actions of the page they answer again, with the markets of the active
-  version merged in, so they read the registry once on every request that
-  answers an action. The version names the markets it serves, with their
-  base and reward tokens, and the disabled markets it holds without serving
-  them, each by its contract name, or its label where it has none, linked
-  at its address checksummed. A Comet the active version does not hold
-  shows as its address. While the registry cannot be read, so does every
-  market: the actions keep the description the proposal list computed,
-  which names no market, or the constants' name where the list cached it
-  before they stopped naming markets; the answer is given all the same. A
-  governance path that names a Comet as its contract, such as
-  `/governance/ethereum-mainnet/{comet}/proposals`, is refused with `400`
+  and governance reads it only to describe proposal actions: to name their
+  markets, and the tokens and price feeds the static constants do not name,
+  and to take the decimals of every token the version holds. The proposal
+  list, and the vote receipts with their proposals (`with_proposal_data`),
+  describe the actions of the page they answer again, with the markets of
+  the active version merged in, with every token they name and every feed
+  they read, so they read the registry once on every request that answers
+  an action. The version names the markets it serves and the disabled
+  markets it holds without serving them, each by its contract name, or its
+  label where it has none, their tokens by their symbols and their feeds as
+  `PriceFeed`, each linked at its address checksummed, and a cap or an
+  amount of a token is written at the decimals the version read. Of a
+  mainnet's tokens and feeds, the constants keep only these: COMP on every
+  chain that has one, WETH on Ethereum, Optimism and Base, ETH and the other
+  underlyings of the V2 cTokens, Arbitrum's bridged USDC (USDC.e), which
+  its chain names as it does native USDC, and on Ethereum the tokens and
+  the two feeds they write in lowercase — cbBTC, USDe, tBTC, LBTC, pumpBTC,
+  wstETH, cbETH, KNC and stETH — whose links keep that case. Such a token
+  keeps the constants' name and link, and takes the version's decimals
+  where the version holds it. A Comet the version holds is a token too, at
+  the decimals of its base asset: a cap or an amount of it is written as a
+  token's is. Where another market lists such a Comet as a collateral, it
+  keeps its market's name if the version serves that market, and is named as
+  that token if it holds it disabled. A transfer of uint256's maximum is
+  shown as it was made, whatever the token: a Comet reads that amount as the
+  whole balance. An amount transferred, a cap or a V2 market's reserve
+  reduction that two decimals would write as 0.00, although it is not zero,
+  is written in full. A market the active version does not hold, and a token
+  or feed neither it nor the constants name, shows as its address. While the
+  registry cannot be read, or no version is active, so does every one the
+  constants do not keep, and the cap `updateAssetSupplyCap` sets for such a
+  token, or an amount of it bridged, is written at 18 decimals: every action
+  is then described against the constants alone, by the build answering
+  rather than the one that cached it, and the answer is given all the same.
+  Three feeds show as their address whether the registry answers or not,
+  since the constants no longer name them and no market of the version reads
+  them: COMP / wstETH on Ethereum, AERO / USD on Base and USDe / USD on
+  Mantle. A governance path that names as its contract an address the
+  constants do not keep — a Comet, a token or a feed, such as
+  `/governance/ethereum-mainnet/{comet}/proposals` — is refused with `400`
   `Error: Contract address not known`, as any address the constants do not
   know is.
 
@@ -405,7 +434,8 @@ decision, inherited from the active version, a market's for the Comet they
 were made for. A market no version has reviewed — a deployment key the source
 has given another Comet among them — is written disabled, with every
 capability off, and marked unreviewed: its rows exist and can be reviewed in
-place, and until then it changes nothing the API serves.
+place, and until then it changes nothing the API serves but the descriptions
+of proposal actions that name its Comet, its tokens or its feeds.
 
 The first import of an environment has nothing to inherit, so every market
 arrives unreviewed. That run imports the whole source and then holds the
@@ -463,9 +493,10 @@ came from, and why a value departs from its rule where one does. The quote
 units were read from the chain rather than the constants, which were wrong
 about them in places; labels and presentation data — asset display overrides
 and unwrapped collateral pairs — existed nowhere but the frontend, and were
-copied once from it at a named commit. Nothing in this API reads the
-presentation, but the first version already serves it, and the frontend stops
-being where it is decided.
+copied once from it at a named commit. Of the presentation, this API reads
+only the overrides that rename a token in place, at its own address:
+transaction history names such a token as the website does. The first version
+already serves all of it, and the frontend stops being where it is decided.
 
 Each document is complete, in the form the registry stores it, which is how
 `GET …/overlay` answers. The `PUT` writes all of them or none, in one D1
@@ -782,7 +813,10 @@ requires a Worker release.
 
 What a new network still needs here is everything the registry does not
 describe: the governance contracts, a `BridgeReceiver` corollary where
-governance is bridged, and any V2 or tooling contracts the API names.
+governance is bridged, and any V2 or tooling contracts the API names. Its
+COMP stays here too, because the governance routes find COMP by name; its
+other tokens and its price feeds do not belong here, because the registry
+names them.
 
 See `lib/well-known/contracts/polygon-mainnet.ts` for an example.
 
