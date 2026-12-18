@@ -58,8 +58,8 @@ const {
  * reports itself (erc20Decimals): its scale is what makes a raw amount a
  * number of tokens, and the 18 this used to assume made a 6-decimal token's
  * amounts a trillionth of what they were. Nothing names it until a version
- * describes it, so it is reported with its address and no symbol, rather
- * than dropped.
+ * describes it for one of them, so it is reported with its address and no
+ * symbol, rather than dropped.
  */
 
 /*
@@ -130,7 +130,7 @@ function createTransactionAction({
   contractAddress: Eth.Address,
   proxyAddresses: Eth.Address[],
   catalog: RegistryLookup,
-  // the scale of a token's amounts: the version's, or the one an undescribed token reports
+  // the scale of a token's amounts: the version's, or the one it reports where no market of the network that is not disabled has it
   decimalsOf: (address: Eth.Address) => number,
 }): RawTransactionHistoryAction | null {
   const lowerCasedProxyAddresses = proxyAddresses.map(address => address.toLowerCase());
@@ -337,7 +337,7 @@ function createTransactionAction({
 };
 
 const rawTransactionHistoryItems = implement({
-  // 7: a token the version does not describe is read at the decimals it reports, not at 18
+  // 7: where no market of the network that is not disabled has a token, its amounts are read at the decimals it reports, not at 18
   version: 7,
   index: Index.TransactionHistoryIndex,
   /*
@@ -467,8 +467,9 @@ const rawTransactionHistoryItems = implement({
           });
         const decodedLogs = finalLogs.map(log => ({ log, decoded: coders.decode(log) }));
         /*
-         * The tokens the logs name that the version does not describe, each
-         * read once for the decimals it reports, at the block the page ends at.
+         * The tokens the logs name that no market of the network that is not
+         * disabled has, each read once for the decimals it reports, at the
+         * block the range of logs ends at.
          */
         const undescribed = [ ...new Set(decodedLogs
           .flatMap(({ decoded }) => tokensNamedBy(decoded))
