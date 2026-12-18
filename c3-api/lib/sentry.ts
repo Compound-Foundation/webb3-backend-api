@@ -127,7 +127,6 @@ interface SentryEnv {
   SENTRY_DSN?: string;
   ENVIRONMENT: string;
   TALLY_API_KEY: string;
-  BLOCK_NATIVE_API_KEY?: string;
   NODE_PROXY_HOST: string;
   NODE_PROXY_KEY: string;
   /*
@@ -147,7 +146,6 @@ interface SentryEnv {
 function sentryOptions(env: SentryEnv): CloudflareOptions {
   const { redact, redactEvent } = makeRedactor([
     env.TALLY_API_KEY,
-    env.BLOCK_NATIVE_API_KEY,
     env.NODE_PROXY_KEY,
     env.COMET_GITHUB_TOKEN,
     env.COMET_REGISTRY_WEBHOOK_URL,
@@ -160,8 +158,8 @@ function sentryOptions(env: SentryEnv): CloudflareOptions {
     // beforeSendSpan only runs for streamed spans, so SENTRY_TRACE_LIFECYCLE
     // must not switch to static transactions.
     traceLifecycle: 'stream',
-    // Send trace headers only to our node-provider-proxy, never to Tally or
-    // Blocknative: the baggage header carries the DSN public key.
+    // Send trace headers only to our node-provider-proxy, never to Tally: the
+    // baggage header carries the DSN public key.
     tracePropagationTargets: env.NODE_PROXY_HOST ? [env.NODE_PROXY_HOST] : [],
     dataCollection: {
       // Do not attach client IP addresses to events.
