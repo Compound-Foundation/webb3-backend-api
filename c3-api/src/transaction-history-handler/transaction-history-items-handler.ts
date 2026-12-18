@@ -7,6 +7,7 @@ import { BigFixnum } from '../../lib/bigfixnum.js';
 
 import * as KnownNetwork  from '../../lib/well-known/networks/network.js';
 
+import { jsonResponse } from '../http/json.js';
 import { ApiError } from '../http/errors.js';
 import type { Catalog } from '../registry/catalog.js';
 import { refuseTestnet } from '../testnets.js';
@@ -719,7 +720,7 @@ async function getTransactionHistory(
         latestBlocks
       )
     );
-    return new Response(JSON.stringify(
+    return jsonResponse(
       formatTransactionHistoryResponse(
         transactionHistoryResponse,
         populateDefiSaverProxyProfiles(
@@ -727,7 +728,7 @@ async function getTransactionHistory(
           defiSaverProxies
         )
       )
-    ), { status: 200 });
+    );
   } else {
     // a cursor the version reads on goes on only with the filters it was handed out with
     const changed = changedFilter(resumed, { markets, actions, initiatedBy });
@@ -746,7 +747,7 @@ async function getTransactionHistory(
       )
     );
     // Manually add DefiSaver to profilesByAddress
-    return new Response(JSON.stringify(
+    return jsonResponse(
       formatTransactionHistoryResponse(
         transactionHistoryResponse,
         populateDefiSaverProxyProfiles(
@@ -754,7 +755,7 @@ async function getTransactionHistory(
           defiSaverProxies
         )
       )
-    ), { status: 200 });
+    );
   }
 }
 
