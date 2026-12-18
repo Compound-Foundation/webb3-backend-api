@@ -252,6 +252,11 @@ What that means for the endpoints:
   whatever mainnet market its `markets[]` names, and the client restarts
   pagination. So is a cursor issued before the registry, which carries no
   version, whatever it reads;
+- a market summary, and each day of its history, takes the feed that prices
+  its base asset from the version; what the Comet holds, the feed it reads
+  for each collateral at the block, and the prices are read on chain.
+  Transaction history reads the amounts of a token no version describes at
+  the decimals the token reports ([API.md](./API.md));
 - routes that resolve no market — V2 and gas price — never read `APP_DB`,
   and governance reads it only to name the markets of proposal actions,
   which the static constants do not. The proposal list, and the vote
@@ -528,8 +533,9 @@ npm test dist/tests/lib/computations/market/historical-market-day-summaries.test
 ```
 
 Tests that need real Workers bindings run the worker in workerd with local
-D1, KV, and rate-limit bindings through Wrangler's test harness, applying
-the migrations to fresh storage for every test. They need no Cloudflare
+D1, KV, and rate-limit bindings through Wrangler's test harness
+([`registryHarness`](./tests/util/registry-harness.ts)), applying the
+migrations to fresh storage for every test. They need no Cloudflare
 account or network access:
 
 ```sh
@@ -539,7 +545,11 @@ npm run test:worker
 Node-side tests build their worker environment with
 [`makeTestEnv`](./tests/util/test-env.ts). Its D1 and rate-limit bindings
 throw when used, so code that needs them must be tested through the
-harness.
+harness, or be handed them: a database from
+[`activeRegistryDatabase`](./tests/util/registry-database.ts), and, for
+the administrative routes, `adminTestEnv`, whose token list takes
+`ADMIN_TOKEN`, and `APPROVER_TOKEN` for an approval by another name, and
+whose limiters let every request through.
 
 Every test that needs neither a node provider nor the R2 dumps runs with one
 command, which is what CI runs: the registry suites above, and the unit tests
