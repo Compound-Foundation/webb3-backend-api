@@ -3,7 +3,8 @@
 # Runs every compiled test that needs neither a node provider nor the R2 test
 # dumps: the registry suites, which run the worker in workerd with local D1,
 # KV and rate-limit bindings, and the unit tests of everything else. This is
-# what CI runs.
+# what CI runs. First it deletes each compiled test whose source under tests/
+# is gone, which tsc leaves in dist when a change deletes or renames a test.
 #
 # A test runs here unless it is excluded below by its own file name, so a new
 # test is covered by default, in whichever directory it lives. One that reads
@@ -16,11 +17,12 @@
 # - tests that read a live chain through a node provider: the all-networks
 #   and mainnet market summaries, account rewards, and the market day,
 #   minutely, rewards and rewards summary computations;
-# - the legacy gas price, which reads blocknative;
-# - timestamp-estimate, which reads a dump and a live chain.
+# - the legacy gas price, which reads blocknative.
 #
 # Arguments are passed on to tap.
 set -eu
+
+sh tests/delete-stale-tests.sh
 
 exec npx tap --disable-coverage --timeout=600 \
   --include='dist/tests/**/*.test.js' \
@@ -46,5 +48,4 @@ exec npx tap --disable-coverage --timeout=600 \
   --exclude='dist/tests/lib/computations/market/market-rewards.test.js' \
   --exclude='dist/tests/lib/computations/market/rewards-summary.test.js' \
   --exclude='dist/tests/e2e/legacy/gas-price.test.js' \
-  --exclude='dist/tests/lib/timestamp-estimate.test.js' \
   "$@"
