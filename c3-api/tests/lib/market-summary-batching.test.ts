@@ -26,6 +26,7 @@ import {
 
 import { consoleLines } from '../util/console.js';
 import { type Call, type FakeNode, type NodeScript, fakeNode, headerReads, serve } from '../util/fake-node.js';
+import { packedCount, readsOf } from '../util/multicall.js';
 import { fixtureCatalog, loadRegistrySnapshotFixture } from '../util/registry-fixture.js';
 import { REGISTRY_KEYS } from '../util/summary-registry-fields.js';
 import { COLLATERAL_KEYS, scaled } from '../util/summary-token-fields.js';
@@ -204,6 +205,8 @@ t.test('the summary of every market makes four node requests per network, the he
     const distinct = new Set(calls.map(({ method, params }) => JSON.stringify([ method, params ])));
     t.equal(distinct.size, calls.length, `${network}: no call is sent twice in one batch`);
   }
+  t.strictSame(node.requests.map(({ sent }) => sent), node.requests.map(({ calls }) => packedCount(calls)),
+    'and the reads of each block go in one call of Multicall3');
 
   node.requests.length = 0;
   t.equal((await marketHandlers.latestSummary(everyMarket(), cached)).status, 200);
@@ -309,7 +312,7 @@ for (const [ route, handler ] of FAILING) {
       ...node,
       fetch: async (input: string | Request, init?: RequestInit) => {
         const request = new Request(input, init);
-        const calls   = [ await request.clone().json() as Call | Call[] ].flat();
+        const calls   = [ await request.clone().json() as Call | Call[] ].flat().flatMap(call => readsOf(call) as Call[]);
         return calls.some(call => call.params[0]?.to?.toLowerCase() === WBTC)
           ? new Response('upstream error', { status: 503, headers: { 'Retry-After': '5' } })
           : node.fetch(request);

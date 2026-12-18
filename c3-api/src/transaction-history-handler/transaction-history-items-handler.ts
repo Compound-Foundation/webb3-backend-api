@@ -82,10 +82,7 @@ type Dependencies = (
 
 function Api({ env, debug, flags = {} }: Context) {
   return Evaluator.instantiate<Dependencies>({
-    ...evm.applyIndexBias(
-      Flags.defaults(flags).ethComputationIndexBias,
-      evm,
-    ),
+    ...evm.applyFlags(Flags.defaults(flags), evm),
     ...comet,
     ...account,
     ...defisaver,

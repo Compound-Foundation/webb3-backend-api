@@ -178,10 +178,7 @@ function prepare(env: Env, waitUntil: (work: Promise<unknown>) => void) {
     requestId: crypto.randomUUID(),
     quota,
     computations: {
-      ...evm.applyIndexBias(
-        Flags.defaults(flags).ethComputationIndexBias,
-        evm
-      ),
+      ...evm.applyFlags(Flags.defaults(flags), evm),
       ...v2,
       ...comet,
       ...market,

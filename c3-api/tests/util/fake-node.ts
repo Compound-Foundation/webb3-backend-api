@@ -5,6 +5,8 @@ import { BigNumber } from '@ethersproject/bignumber';
 
 import * as Eth from '../../lib/eth-constants.js';
 
+import { answerAggregate3, isAggregate3, readsOf } from './multicall.js';
+
 import type * as KnownNetwork from '../../lib/well-known/networks/network.js';
 import type { RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
 
@@ -29,6 +31,12 @@ import type { RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
  *
  * It is a fetch: a test serves it in place of the global one, or puts it
  * behind the node proxy's service binding.
+ *
+ * It answers Multicall3's aggregate3 as a node does, read by read
+ * (multicall.ts), so a script and a test see reads either way. A request is
+ * kept with its reads, those of an aggregate3 call in its place, and with how
+ * many calls it sent, each aggregate3 call counting once, as a provider
+ * bills them.
  */
 const COMET = new Interface([
   'function numAssets() view returns (uint8)',
@@ -81,7 +89,7 @@ type NodeScript = {
 
 type FakeNode = {
   fetch:    (input: string | Request, init?: RequestInit) => Promise<Response>,
-  requests: Array<{ network: string, calls: Call[] }>,
+  requests: Array<{ network: string, calls: Call[], sent: number }>,
 };
 
 const REVERTED: NodeError = { code: 3, message: 'execution reverted', data: '0x' };
@@ -152,9 +160,12 @@ function fakeNode(snapshot: RegistrySnapshotV1, latest: Block, script: NodeScrip
     const request = new Request(input, init);
     const network = new URL(request.url).pathname.split('/')[1]!;
     const body = await request.json() as Call | Call[];
-    const calls = body instanceof Array ? body : [ body ];
-    requests.push({ network, calls });
-    const responses = calls.map(call => answer(network, call));
+    const sent  = body instanceof Array ? body : [ body ];
+    const calls = sent.flatMap(call => readsOf(call) as Call[]);
+    requests.push({ network, calls, sent: sent.length });
+    const responses = sent.map(call => isAggregate3(call)
+      ? { jsonrpc: '2.0', id: call.id, ...answerAggregate3(call, read => answer(network, read as Call)) }
+      : answer(network, call));
     return new Response(JSON.stringify(body instanceof Array ? responses : responses[0]));
   };
   return { fetch, requests };
