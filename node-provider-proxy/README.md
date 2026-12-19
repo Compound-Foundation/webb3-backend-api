@@ -4,6 +4,7 @@ CloudFlare worker to proxy JSON-RPC requests needed for the v3 App.
 
 ## Important Notes
 - A batch of JSON-RPC calls goes to the provider in pieces of at most 100 calls, and a batch of one call as that call alone. When the provider fails some pieces and answers the others, and `retryIndividualFailedRpcs` or `retryWithActiveFallback` is on, the answers are kept and only the calls of the failed pieces are asked of the next provider. With both settings off, on a network with no other provider, or when the next provider fails those calls too, the batch is answered `503` with `Retry-After`, as a request that fails whole is.
+- When a provider fails a request and `pinActiveFallback` is on (the default), the next-ranked provider is pinned as the network's active fallback (KV key `provider:<app>:<network>:active-fallback`) for `defaultFallbackExpirationTtlSeconds`. `production-v3-api` turns it off because QuickNode cannot serve c3-api's workloads: each request starts at the top-ranked provider, and the retry settings still ask the fallback within the request. An `active-fallback` key an operator writes is read either way.
 - When inspecting an RPC request, we currently only filter on the first element, if `params` is an array.
 
 ## Getting Started
@@ -63,6 +64,12 @@ The Sentry token only uploads releases and source maps; it cannot deploy.
 `wrangler deploy` still needs your own Cloudflare access to the worker, through
 `wrangler login` or `CLOUDFLARE_API_TOKEN`. Access to the 1Password vault alone
 is not enough to deploy.
+
+## Logs
+
+`production-v3-api` has Workers Logs on, so its console output can be queried in the Cloudflare dashboard. Each failed upstream call is one entry with `message: "upstream request failed"` and its provider, network, attempt (`primary`, `fallback-retry-all` or `fallback-retry-failed`), call counts, latency, the provider's HTTP status and `Retry-After`, and the error text.
+
+Log text is redacted as Sentry events are: every non-`SENTRY_*` string binding of 8 characters or more becomes `[Filtered]`, and endpoint URIs are never logged. A path's app key is redacted at any length and logged as `[app-key]` where the app is named. Invocation logs are off because the runtime would record each request URL, app key included; Workers metrics still count requests and errors.
 
 ## Running Locally
 

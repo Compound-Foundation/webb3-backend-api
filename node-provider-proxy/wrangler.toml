@@ -37,6 +37,7 @@ quicknodeEthMainnetSubdomain = 'QUICK_NODE_XXX'
 # environments. To try it locally, put SENTRY_DSN in .dev.vars (gitignored).
 
 [vars.settings]
+pinActiveFallback                     = true  # pin a fallback in KV on failure
 maskUpstreamErrors                    = false # show errors for debugging
 retryWithActiveFallback               = false # do not retry for clients
 retryIndividualFailedRpcs             = false # do not retry single rpcs
@@ -48,11 +49,12 @@ allowedHosts = ["v2-app.compound.xyz", "v2-pinata-host.compound.xyz"]
 
 # secrets: ^^^ same as above, manage with wrangler
 [env.production-v2.vars.settings]
+pinActiveFallback                     = true  # pin a fallback in KV on failure
 maskUpstreamErrors                    = true  # obscure upstream errors
 retryWithActiveFallback               = false # do not retry for clients
 retryIndividualFailedRpcs             = true  # retry single failed rpcs
 defaultFallbackExpirationTtlSeconds   = 600   # 10 * 60s = 10m
-defaultRetryAfterUpstreamErrorSeconds = 10    # 30s backoff Retry-After
+defaultRetryAfterUpstreamErrorSeconds = 10    # 10s backoff Retry-After
 
 [env.production-v2]
 name = "node-provider-v2"
@@ -69,11 +71,12 @@ SENTRY_DSN = 'https://cf950b4a513253ff3822b58ee4eb5fa5@o4512414468669440.ingest.
 SENTRY_ENVIRONMENT = 'production-v3-app'
 
 [env.production-v3-app.vars.settings]
+pinActiveFallback                     = true  # pin a fallback in KV on failure
 maskUpstreamErrors                    = true  # obscure upstream errors
 retryWithActiveFallback               = false # do not retry for clients
 retryIndividualFailedRpcs             = true  # retry single failed rpcs
 defaultFallbackExpirationTtlSeconds   = 600   # 10 * 60s = 10m
-defaultRetryAfterUpstreamErrorSeconds = 10    # 30s backoff Retry-After
+defaultRetryAfterUpstreamErrorSeconds = 10    # 10s backoff Retry-After
 
 [env.production-v3-app]
 name = "node-provider-v3-app"
@@ -93,12 +96,17 @@ allowedHosts = []
 SENTRY_DSN = 'https://cf950b4a513253ff3822b58ee4eb5fa5@o4512414468669440.ingest.us.sentry.io/4512421119655936'
 SENTRY_ENVIRONMENT = 'production-v3-api'
 
+# pinActiveFallback = false: QuickNode cannot serve c3-api's workloads, so one
+# failed Alchemy request pinning it answered every request 503 for 10m. Failed
+# calls are still retried on QuickNode within the request; an operator can pin
+# by writing provider:default:<network>:active-fallback to KV.
 [env.production-v3-api.vars.settings]
+pinActiveFallback                     = false # never pin a fallback in KV (see above)
 maskUpstreamErrors                    = true  # obscure upstream errors
 retryWithActiveFallback               = false # do not retry for clients
 retryIndividualFailedRpcs             = true  # retry single failed rpcs
 defaultFallbackExpirationTtlSeconds   = 600   # 10 * 60s = 10m
-defaultRetryAfterUpstreamErrorSeconds = 10    # 30s backoff Retry-After
+defaultRetryAfterUpstreamErrorSeconds = 10    # 10s backoff Retry-After
 
 [env.production-v3-api]
 name = "node-provider-v3-api"
@@ -113,3 +121,14 @@ kv_namespaces = [
 # Sentry reads the release from this binding
 [env.production-v3-api.version_metadata]
 binding = "CF_VERSION_METADATA"
+
+# Workers Logs: keep console output ('upstream request failed' entries), which
+# the worker redacts. Invocation logs are off: the runtime would record each
+# request URL, whose /<network>/<app-key> path the worker cannot redact.
+[env.production-v3-api.observability]
+enabled = true
+
+[env.production-v3-api.observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = false

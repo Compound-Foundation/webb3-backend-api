@@ -1,8 +1,8 @@
 import * as Sentry       from '@sentry/cloudflare';
 import { Settings      } from './settings.js';
-import { handleRequest } from './handler.js';
+import { handleRequest, pathSegmentsOf } from './handler.js';
 import * as providers    from './providers.js'
-import { sentryOptions } from './sentry.js';
+import { sentryOptions, secretsOf, makeRedactor } from './sentry.js';
 
 export interface Env extends providers.Secrets {
   // kv for storing provider and application metadata
@@ -48,6 +48,13 @@ const handler = {
     if (request.method === 'OPTIONS') { // 200: OK
       return cors(origin, new Response());
     }
+    /*
+     * Workers Logs keeps console output, so log text is redacted as Sentry
+     * events are. The path's app key is redacted at any length: without
+     * allowedAppKey it is whatever the caller sent. 'default' is no secret.
+     */
+    const pathKey = pathSegmentsOf(request)[1];
+    const { redactText } = makeRedactor(secretsOf(env), pathKey === 'default' ? [] : [ pathKey ]);
     // Validate the request, then forward it to the node provider.
     let response; try {
       /*
@@ -64,9 +71,11 @@ const handler = {
         allowedHosts: env.allowedHosts,
         // waitUntil is a method: the runtime refuses a call made off the context
         defer:    promise => context.waitUntil(promise),
+        redact:   redactText,
       });
     } catch (error) {
-      console.error(`unexpected error:`, error);
+      const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error);
+      console.error(`unexpected error: ${redactText(text)}`);
       // The 500 below is unexpected, so report it as unhandled.
       Sentry.captureException(error, { mechanism: { handled: false, type: 'node-provider-proxy.fetch' } });
       return cors(origin, new Response(`unexpected error`, { status: 500 }));
