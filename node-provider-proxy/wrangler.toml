@@ -122,13 +122,10 @@ kv_namespaces = [
 [env.production-v3-api.version_metadata]
 binding = "CF_VERSION_METADATA"
 
-# Workers Logs: keep console output ('upstream request failed' entries), which
-# the worker redacts. Invocation logs are off: the runtime would record each
-# request URL, whose /<network>/<app-key> path the worker cannot redact.
+# Workers Logs: capture invocation telemetry (status, timing, network) and
+# redacted console output ('upstream request failed' entries). Safe here
+# because this worker is private (service binding only) and has no
+# allowedAppKey; disable invocation_logs on any env that takes path keys.
 [env.production-v3-api.observability]
 enabled = true
-
-[env.production-v3-api.observability.logs]
-enabled = true
 head_sampling_rate = 1
-invocation_logs = false

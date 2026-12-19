@@ -69,7 +69,9 @@ is not enough to deploy.
 
 `production-v3-api` has Workers Logs on, so its console output can be queried in the Cloudflare dashboard. Each failed upstream call is one entry with `message: "upstream request failed"` and its provider, network, attempt (`primary`, `fallback-retry-all` or `fallback-retry-failed`), call counts, latency, the provider's HTTP status and `Retry-After`, and the error text.
 
-Log text is redacted as Sentry events are: every non-`SENTRY_*` string binding of 8 characters or more becomes `[Filtered]`, and endpoint URIs are never logged. A path's app key is redacted at any length and logged as `[app-key]` where the app is named. Invocation logs are off because the runtime would record each request URL, app key included; Workers metrics still count requests and errors.
+Log text is redacted as Sentry events are: every non-`SENTRY_*` string binding of 8 characters or more becomes `[Filtered]`, and endpoint URIs are never logged. A path's app key is redacted at any length and logged as `[app-key]` where the app is named.
+
+Invocation logs are on, so each request's status, duration and URL (and with it the network) is recorded. The runtime cannot redact the request URL, which is safe here only because `production-v3-api` has no public route (callers reach it through a service binding) and no `allowedAppKey`, so no caller sends an app key in the path. Any environment that accepts path app keys must set `invocation_logs = false` under `[env.<name>.observability.logs]`.
 
 ## Running Locally
 
