@@ -260,18 +260,24 @@ t.test('a read under way is not shared: a listing made meanwhile reads for itsel
   const fake = fakeTurnkey();
   fake.signAll(messageOf(), { createdAt: NOW });
   let release: () => void = () => undefined;
-  const held  = new Promise<void>(resolve => { release = resolve; });
-  let asked   = 0;
+  let reached: () => void = () => undefined;
+  const held    = new Promise<void>(resolve => { release = resolve; });
+  const waiting = new Promise<void>(resolve => { reached = resolve; });
+  let asked     = 0;
   // the first request is answered only once released
   const { deps } = depsOf(async request => {
     if (asked++ === 0) {
+      reached();
       await held;
     }
     return fake.fetch(request);
   });
   const registry = {};
 
+  // the second read starts once the first waits: each read stamps its own requests,
+  // and a stamp begun later can be done first, which would hold the second read instead
   const first  = cachedSignedMessages(deps, registry);
+  await waiting;
   const second = await cachedSignedMessages(deps, registry);
   t.equal(second.length, 1, 'the second read answers while the first waits');
   release();
