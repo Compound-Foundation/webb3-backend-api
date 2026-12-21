@@ -140,8 +140,10 @@ function secured(response: Response, requestId: string, cors: Record<string, str
  * What a request is answered with, whichever router answers it: its context,
  * what it may spend, and every computation the legacy router's evaluators
  * evaluate. The registry router is handed the context alone.
+ *
+ * It takes the request's waitUntil, so no call can drop it by leaving it out.
  */
-function prepare(env: Env) {
+function prepare(env: Env, waitUntil: (work: Promise<unknown>) => void) {
   /*
    * What one request may spend before the counting fetch and the
    * computation cache refuse it themselves. No environment sets either
@@ -160,7 +162,12 @@ function prepare(env: Env) {
   fetch.resetCount();
   const debug = Debug.MakeLogger([]).configure(env);
   const flags = Flags.parse(env);
-  const context: Evaluator.Context = { env, debug, flags };
+  const context: Evaluator.Context = {
+    env,
+    debug,
+    flags,
+    waitUntil,
+  };
   return {
     context,
     quota,
@@ -186,7 +193,7 @@ function prepare(env: Env) {
  * The answer to a request, under the id fetch() gave it, whichever router
  * gives it.
  */
-async function answer(request: Request, env: Env, requestId: string, execution?: ExecutionContext): Promise<Response> {
+async function answer(request: Request, env: Env, requestId: string, waitUntil: (work: Promise<unknown>) => void): Promise<Response> {
   const { pathname } = new URL(request.url);
   /*
    * The path decides which router answers, here and nowhere else. The
@@ -195,13 +202,8 @@ async function answer(request: Request, env: Env, requestId: string, execution?:
    * authenticated writes no script on any origin may read.
    */
   if (isRegistryPath(pathname)) {
-    const { context } = prepare(env);
-    return secured(await routeRegistry(request, {
-      ...context,
-      requestId,
-      // what a command leaves to finish after its answer, such as announcing what it switched on
-      defer: task => execution?.waitUntil(task),
-    }), requestId);
+    const { context } = prepare(env, waitUntil);
+    return secured(await routeRegistry(request, { ...context, requestId }), requestId);
   }
   /*
    * Every other path is a legacy route's. Its preflight reads nothing, so
@@ -210,7 +212,7 @@ async function answer(request: Request, env: Env, requestId: string, execution?:
   if (request.method === 'OPTIONS') {
     return secured(new Response(null, { status: 204 }), requestId, corsHeaders('legacy', { preflight: true }));
   }
-  const { context, quota, computations } = prepare(env);
+  const { context, quota, computations } = prepare(env, waitUntil);
   const response = await route(
     request,
     { ...context, requestId },
@@ -221,9 +223,11 @@ async function answer(request: Request, env: Env, requestId: string, execution?:
 
 const handler = {
   /*
-   * The runtime always passes the invocation's context; a test that calls the
-   * worker with the request and the environment alone leaves what the
-   * registry defers to run on, unawaited.
+   * The runtime always gives an execution context. A call without one, as a
+   * test makes, is answered once everything the request handed to waitUntil
+   * has finished, so what a request writes past its answer is there for the
+   * request after it. A test that holds such work back passes its own context
+   * (tests/util/execution-context.ts).
    *
    * The request's id is made first, so every answer carries it, a preflight
    * too: in X-Request-Id, and in an error's body and the log line about it.
@@ -231,9 +235,19 @@ const handler = {
    * node provider proxy carry it as well. The worker makes the id; one a
    * caller sends is not taken.
    */
-  async fetch(request: Request, env: Env, execution?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, executionContext?: ExecutionContext): Promise<Response> {
     const requestId = crypto.randomUUID();
-    return withRequestId(requestId, () => answer(request, env, requestId, execution));
+    const handed: Array<Promise<unknown>> = [];
+    // the context's method in a closure: called on its own, it throws
+    const waitUntil = executionContext === undefined
+      ? (work: Promise<unknown>) => { handed.push(work); }
+      : (work: Promise<unknown>) => executionContext.waitUntil(work);
+    const response = await withRequestId(requestId, () => answer(request, env, requestId, waitUntil));
+    // until nothing is left, should what was handed over hand over more
+    while (handed.length > 0) {
+      await Promise.allSettled(handed.splice(0));
+    }
+    return response;
   },
 
   /*
@@ -274,10 +288,7 @@ const handler = {
      * metrics and past events show it, rather than a success that only the
      * log contradicts. A market that failed fails only its root.
      */
-    const result = await withRequestId(requestId, () => runRegistrySync(env, {}, { requestId }));
-    if (result.kind === 'failed') {
-      throw new Error(`registry sync failed: ${result.reason}`);
-    }
+    await withRequestId(requestId, () => runRegistrySync(env, {}, { requestId }));
   },
 };
 
