@@ -109,7 +109,7 @@ function preInstantiate<Scope extends Compute.Spec>(
           ),
           context.debug,
         ),
-      ], context.debug),
+      ], context.debug, context.waitUntil),
       ...context,   // spread comes last: may overwrite cache value
       ...overrides, // finally, optional overrides may overwrite anything
     });
