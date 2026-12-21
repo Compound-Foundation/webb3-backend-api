@@ -23,7 +23,9 @@ import { nowOf } from './clock.js';
 import type { CollateralOfComet } from './collateral-decision-repository.js';
 import { DEPRECATED_RECORD, HIDDEN_RECORD } from './collateral-decisions.js';
 import { decisionSetOf, markedDecisions } from './decision-records.js';
-import type { DecisionRead } from './decision-records.js';
+import type { DecisionRead, RecordedKind } from './decision-records.js';
+import type { MarketOfChain } from './inactive-market-repository.js';
+import { INACTIVE_RECORD } from './inactive-markets.js';
 import { readStrategicTokensByChain } from './token-policy-repository.js';
 import { visibilityHere } from './token-visibility.js';
 
@@ -56,6 +58,7 @@ type SummaryDecisions = {
   deprecated: DecisionRead<CollateralOfComet> | null,
   hidden:     DecisionRead<CollateralOfComet> | null,
   strategic:  StrategicTokens | null,
+  inactive:   DecisionRead<MarketOfChain> | null,
 };
 
 /*
@@ -69,15 +72,18 @@ const unreadDue = throttleBy<D1Database>(60_000);
 /*
  * The decisions, every kind read at once. No read fails the summary: on the
  * legacy router a database fault would be a 500 of every market's summary. A
- * read that failed leaves out the fields it decides on every request, and is
- * logged under the id of the request that found it (unreadDue). The
- * deprecated and the hidden decisions are read as /registry/v1/active reads
- * them, and come from the records the worker keeps while D1 cannot be
- * reached; the strategic ones have no such record. A record answers only
- * beside a version from the cache, `staleFor` old, whose age the legacy
- * router puts on the answer (request-catalog.ts): beside the version D1 named
- * just now, decisions D1 did not give are decisions not read, as on
- * /registry/v1/active (handlers.ts).
+ * read that failed leaves out the fields it decides on every request, but for
+ * the inactive markets, without which every market is answered active
+ * (inactiveOf), and is logged under the id of the request that found it
+ * (unreadDue). The deprecated and the hidden decisions are read as
+ * /registry/v1/active reads them, and come from the records the worker keeps
+ * while D1 cannot be reached, as the inactive markets, which only the summary
+ * reads, come from theirs; the strategic ones have no such record. A record
+ * answers only beside a version from the cache, `staleFor` old, whose age the
+ * legacy router puts on the answer (request-catalog.ts): beside the version
+ * D1 named just now, decisions D1 did not give are decisions not read, as on
+ * /registry/v1/active (handlers.ts). The inactive markets are read last, so
+ * the other kinds' statements go to D1 in the order they always have.
  */
 async function summaryDecisions(deps: CacheDeps, requestId: string, staleFor: number | null): Promise<SummaryDecisions> {
   const unread = (decisions: string) => (error: unknown) => {
@@ -86,18 +92,30 @@ async function summaryDecisions(deps: CacheDeps, requestId: string, staleFor: nu
     }
     return null;
   };
-  const marked = (kind: typeof DEPRECATED_RECORD, decisions: string) => markedDecisions(kind, deps).then(read => {
+  const marked = <Subject>(kind: RecordedKind<Subject>, decisions: string) => markedDecisions(kind, deps).then(read => {
     if (read.recorded && staleFor === null) {
       throw new RegistryUnavailable(`the database named the version but did not give the ${decisions}`);
     }
     return read;
   }).catch(unread(decisions));
-  const [ deprecated, hidden, strategic ] = await Promise.all([
+  const [ deprecated, hidden, strategic, inactive ] = await Promise.all([
     marked(DEPRECATED_RECORD, 'deprecated collateral decisions'),
     marked(HIDDEN_RECORD, 'hidden collateral decisions'),
     readStrategicTokensByChain(deps.db).catch(unread('token policies')),
+    marked(INACTIVE_RECORD, 'inactive market decisions'),
   ]);
-  return { deprecated, hidden, strategic };
+  return { deprecated, hidden, strategic, inactive };
+}
+
+/*
+ * Whether an administrator has marked a market inactive. A market is active
+ * unless a decision in force says otherwise, so every market is answered one
+ * way or the other, and as active wherever no such decision is known: where
+ * none was made or it was reversed, and where the decisions could not be
+ * read, which is logged (summaryDecisions).
+ */
+function inactiveOf({ inactive }: SummaryDecisions, contract: RegistryComet): boolean {
+  return inactive !== null && inactive.decisions.has({ chainId: contract.registry.chainId, cometAddress: normalizeAddress(contract.address) });
 }
 
 // what /summary says of a token across its chain but its strategic mark, which collateralFields looks up beside what the collateral's own market decides
@@ -365,4 +383,4 @@ function withTokenFields<Entry extends ReadMarket>(
 }
 
 export type { SummaryDecisions };
-export { chainTokens, summaryDecisions, withTokenFields };
+export { chainTokens, inactiveOf, summaryDecisions, withTokenFields };

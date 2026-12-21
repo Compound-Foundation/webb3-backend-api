@@ -658,10 +658,11 @@ type HiddenCollateralApplyV1    = CollateralDecisionApplyV1<'isHidden', 'hiddenC
  * (`isInactive`). The app takes no new deposits or loans in an inactive
  * market and lists it apart, while those who hold positions in it still
  * withdraw and repay. It is neither the market's lifecycle `status`, which a
- * version sets, nor a collateral's `isDeprecated`, and no public read carries
- * it: nothing the registry serves changes. A decision names the market by its
- * chain and its Comet, so it outlives every version as the decisions about
- * collaterals do, and its types are theirs without a token.
+ * version sets, nor a collateral's `isDeprecated`, and only /summary carries
+ * it (`is_inactive`): nothing else the registry serves changes. A decision
+ * names the market by its chain and its Comet, so it outlives every version
+ * as the decisions about collaterals do, and its types are theirs without a
+ * token.
  *
  * The decision in force for a market. A market nobody has decided about is
  * not inactive, and has no time or author to name.

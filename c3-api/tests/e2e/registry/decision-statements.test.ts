@@ -8,6 +8,7 @@ import {
   readCollateral,
 } from '../../../src/registry/collateral-decision-repository.js';
 import { exportInactiveMarkets, readInactiveMarket } from '../../../src/registry/inactive-market-repository.js';
+import { INACTIVE_RECORD } from '../../../src/registry/inactive-markets.js';
 import {
   exportTokenPolicies,
   readStrategicTokensByChain,
@@ -434,6 +435,9 @@ const INACTIVE_MARKET_STATEMENTS: Record<string, string> = {
        WHERE chain_id = ?1 AND comet_address = ?2
        ORDER BY rowid DESC
        LIMIT ?3`,
+  marked: `SELECT chain_id, comet_address FROM inactive_markets
+     WHERE is_inactive = 1
+     ORDER BY chain_id, comet_address`,
   pointer: POINTER,
   listed: `SELECT network.chain_id AS chain_id, contract.address AS comet_address, market.deployment_key AS deployment_key,
               COALESCE(decision.is_inactive, 0) AS is_inactive
@@ -517,6 +521,7 @@ const KINDS: Array<[ kind: DecisionKindUnderTest, statements: Record<string, str
   [ INACTIVE_MARKETS, INACTIVE_MARKET_STATEMENTS, [
     [ 'a read of one decision', db => readInactiveMarket(db, { chainId: 1, cometAddress: INACTIVE_MARKETS.subject.cometAddress }), [ 'states', 'history' ] ],
     [ 'the export',             db => exportInactiveMarkets(db), [ 'pointer', 'listed', 'kept' ] ],
+    [ 'the decisions in force', db => INACTIVE_RECORD.read(db), [ 'marked' ] ],
   ] ],
 ];
 
