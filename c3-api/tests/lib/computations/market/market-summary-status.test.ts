@@ -341,18 +341,43 @@ t.test('a collateral is named as the version names it, never by its token', asyn
 /*
  * At a past block a Comet may not have listed every collateral the version
  * describes yet, and at the latest one it may have listed one the version
- * does not describe yet. Neither is summarized: the first was not a
- * collateral then, and nothing says what the second is until a version does.
+ * does not describe yet. The first is not summarized: it was not a
+ * collateral then. The second is reported by the address the Comet holds,
+ * with an empty symbol, as a collateral that could not be valued: nothing
+ * says what it is until a version does, and a summary whose totals leave it
+ * out is partial, not a success.
  */
-t.test('a summary holds the collateral the version describes that the Comet had listed', async t => {
+t.test('a summary holds every collateral the Comet had listed, the version describing it or not', async t => {
   const earlier = collateralsAt(usdt, { numAssets: 14 });
   t.same((await earlier.collaterals).map(collateral => collateral.symbol), usdt.registry.market.collateralAssets.slice(0, 14).map(asset => asset.token.symbol),
     'a block before the last two were listed summarizes the first fourteen');
   t.notOk(earlier.reads.includes('assetInfo:14'), 'and reads nothing of the others');
 
-  const later = collateralsAt(usdt, { numAssets: 17 });
-  t.equal((await later.collaterals).length, 16, 'a seventeenth the Comet listed after the import is left out');
-  t.notOk(later.reads.some(entry => entry.endsWith(':16')), 'and never read');
+  const ADDED = checksumAddress(`0x${'9'.repeat(40)}`);
+  for (const algorithm of ALGORITHMS) {
+    const later = collateralsAt(usdt, { numAssets: 17 }, algorithm);
+    const all   = await later.collaterals;
+    t.equal(all.length, 17, `${algorithm}: a seventeenth the Comet listed after the import is reported`);
+    t.strictSame(all[16], {
+      asset:           ADDED,
+      symbol:          '',
+      totalCollateral: null,
+      price:           { status: 'error', message: `asset 16 of the Comet is ${ADDED}, which the registry version does not describe`, exception: null },
+    }, 'by the address the Comet holds, without a symbol, as one that could not be valued');
+    t.ok(later.reads.includes('assetInfo:16'), 'its address read from the Comet');
+    t.notOk(later.reads.includes('assetTotalCollateral:16') || later.reads.includes('assetPrice:16'), 'and nothing of what it is worth');
+    t.equal(collateralValue(all as any).toString(), String(2 * 136), 'the total counts the sixteen the version describes: indices 1 to 16, at two each');
+  }
+
+  const summary = await summaryOf({ collaterals: await collateralsAt(usdt, { numAssets: 17 }).collaterals }) as any;
+  t.equal(summary.status, 'partially', 'so the summary is partial');
+  t.equal(summary.collateralAssetSymbols.length, 17, 'and lists it among its collaterals');
+  t.strictSame(summary.collaterals[16], {
+    address: ADDED,
+    symbol:  '',
+    status:  'error',
+    message: `asset 16 of the Comet is ${ADDED}, which the registry version does not describe`,
+  }, 'naming why it could not be valued');
 });
 
 /*

@@ -30,8 +30,10 @@ const { implement, pipe1 } = Compute.Functor<MarketDaySummary>({});
  */
 const marketDaySummary = implement({
   /*
-   * 13: the market's totals in USD as well, and its collaterals as the
-   * registry version names them (marketSummary, version 12). 12: a day whose
+   * 14: a collateral the Comet lists at an index the registry version does
+   * not describe makes a day `partially` (marketSummary, version 13). 13: the
+   * market's totals in USD as well, and its collaterals as the registry
+   * version names them (marketSummary, version 12). 12: a day whose
    * base feed reverted is summarized again, through the feed the Comet named
    * that day (base-price.ts), rather than kept as the `error` cached before.
    * 11: a day is summarized at the block it is given, the first block of its
@@ -39,7 +41,7 @@ const marketDaySummary = implement({
    * 9 the block was projected onto a grid a day's worth of blocks apart, by an
    * average block time per network, and the timestamp estimated from it.
    */
-  version: 13,
+  version: 14,
   /*
    * Every day the market has reached is kept: the history asks for a day
    * once it has ended, at the first block of the day, which does not change.

@@ -153,11 +153,13 @@ function valueStatusOf({ valueUsd, exception }: CollateralValue): CollateralValu
 const { implement, pipe } = Compute.Functor<MarketLatestSummary>({});
 const marketLatestSummary = implement({
   /*
-   * 9: the market's totals in USD as well, and what discovery reads of it:
+   * 10: a collateral the Comet lists at an index the registry version does
+   * not describe makes the summary `partially` (collaterals.ts). 9: the
+   * market's totals in USD as well, and what discovery reads of it:
    * the value of each collateral and the block it was read at. 8: an empty
    * market's APRs come from its Comet's rate model (#23).
    */
-  version: 9,
+  version: 10,
   compute({ apiHost, nodeHost, nodeKey, network, contract, block }) {
     const { chainId } = Fallible.must(
       KnownNetwork.lookup({ name: network })

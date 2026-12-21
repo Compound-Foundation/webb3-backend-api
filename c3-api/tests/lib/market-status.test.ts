@@ -258,8 +258,8 @@ t.test('the rewards summary reads the reward feed its version states', async t =
   t.equal(asked.length, 1, 'one summary is asked for');
   t.equal(asked[0].rewardsTokenPriceFeed, feed, 'of the feed the version states');
   t.equal(
-    await rewards.rewardsSummary.key('rewardsSummary-v5', asked[0]),
-    `rewardsSummary-v5:(block:${asked[0].block.number};contract:${usdc.key()};network:${MAINNET};`
+    await rewards.rewardsSummary.key('rewardsSummary-v6', asked[0]),
+    `rewardsSummary-v6:(block:${asked[0].block.number};contract:${usdc.key()};network:${MAINNET};`
       + `rewardsTokenPriceFeed:(address:${feed.address};decimals:${feed.decimals}))`,
     'and kept under that feed',
   );

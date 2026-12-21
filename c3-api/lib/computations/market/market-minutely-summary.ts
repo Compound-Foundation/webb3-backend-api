@@ -14,8 +14,8 @@ type MarketMinutelySummary = Compute.Spec<{
 
 const { implement, pull1 } = Compute.Functor<MarketMinutelySummary>({});
 const marketMinutelySummary = implement({
-  // 13: the latest summary of version 9 (market-latest-summary.ts), with what discovery reads of the market
-  version: 13,
+  // 14: the latest summary of version 10 (market-latest-summary.ts), with what discovery reads of the market
+  version: 14,
   index: Index.MinutelyBlockIndex,
   key(name, {block, ...context}) {
     const { block: projected } = Fallible.must(this.index.project({ block, ...context }));

@@ -31,11 +31,15 @@ import type { AssetPriceRead } from '../comet/asset-price.js';
  * What the market holds of it, and the feed it is priced with, are the
  * Comet's at the block summarized, which for a past block may be a feed the
  * market has since moved off (asset-price.ts). A collateral the Comet had not
- * listed yet at that block is left out, as is one the version does not
- * describe: until a version does, nothing says what it is.
+ * listed yet at that block is left out. One it lists at an index the version
+ * does not describe, such as one added since the version was imported, is
+ * reported by the address the Comet holds there, with an empty symbol, as a
+ * collateral that could not be valued: until a version describes it, nothing
+ * says what it is, and its summary is `partially` rather than a success that
+ * leaves it out of the totals.
  */
 type Collateral = { asset: Eth.Address, symbol: string } & (
-  // the Comet holds another asset at the collateral's index, so what it holds of this one was not read, nor its price
+  // the Comet holds another asset at the collateral's index, or one the version does not describe, so what it holds of it was not read, nor its price
   | { totalCollateral: null, price: Extract<AssetPriceRead, { status: 'error' }> }
   | { totalCollateral: BigFixnum, price: AssetPriceRead }
 );
@@ -50,27 +54,42 @@ type Collaterals = Compute.Spec<{
 
 const { implement, join, pipe, pipe1, value } = Compute.Functor<Collaterals>({});
 const collaterals = implement({
-  // 4: where a remap fell back, its price naming the remap
-  version: 4,
+  /*
+   * 5: a collateral at an index the registry version does not describe is
+   * reported as one that could not be valued, where it was left out. 4: where
+   * a remap fell back, its price naming the remap.
+   */
+  version: 5,
   compute({ apiHost, nodeHost, nodeKey, blockNumber, contract, network }) {
     const frame = { apiHost, nodeHost, nodeKey, blockNumber, contract, network };
     return pipe1([
       { numAssets: frame },
       numAssets => join([
-        contract.registry.market.collateralAssets
-          .filter(position => position.assetIndex < numAssets)
-          .map(position => {
-            const assetNumber = position.assetIndex;
-            const identity    = { asset: checksumAddress(position.token.address), symbol: position.token.symbol };
-            return pipe1([
-              { assetInfo: { ...frame, assetNumber } },
+        Array.from({ length: numAssets }, (_, assetNumber) => {
+          const position = contract.registry.market.collateralAssets.find(position => position.assetIndex === assetNumber);
+          return pipe1([
+            { assetInfo: { ...frame, assetNumber } },
+            ({ asset }) => {
+              if (position === undefined) {
+                return value<Collateral>({
+                  asset:           checksumAddress(asset),
+                  symbol:          '',
+                  totalCollateral: null,
+                  price: {
+                    status:    'error',
+                    message:   `asset ${assetNumber} of the Comet is ${asset}, which the registry version does not describe`,
+                    exception: null,
+                  },
+                });
+              }
+              const identity = { asset: checksumAddress(position.token.address), symbol: position.token.symbol };
               /*
                * A Comet keeps an asset at its index, so another asset there
                * is a version that no longer describes the market: what the
                * Comet holds there is not the token reported, and is neither
                * named nor valued as it.
                */
-              ({ asset }) => normalizeAddress(asset) !== position.token.address
+              return normalizeAddress(asset) !== position.token.address
                 ? value<Collateral>({
                     ...identity,
                     totalCollateral: null,
@@ -90,9 +109,10 @@ const collaterals = implement({
                       totalCollateral: assetTotalCollateral,
                       price:           assetPrice,
                     }),
-                  ]),
-            ]);
-          }),
+                  ]);
+            },
+          ]);
+        }),
         results => results as Collateral[],
       ]),
     ]);

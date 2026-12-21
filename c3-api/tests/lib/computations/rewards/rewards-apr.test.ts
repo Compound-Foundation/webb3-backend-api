@@ -59,22 +59,26 @@ t.test('a rewards APR is the annual value of the rewards over the value of the s
 
 /*
  * baseMinForRewards is held against the side's principal, not against the
- * amount that is valued.
+ * amount that is valued, and a principal at the minimum earns, as the Comet
+ * accrues rewards once totalSupplyBase or totalBorrowBase reaches it.
  */
-t.test('a side whose principal is not above baseMinForRewards has a rate of 0', async t => {
-  t.equal(aprOf(rewardsAprOf({ ...side, baseMin: BigNumber.from(2_000) })), '0', 'a principal at baseMinForRewards, however much is valued');
-  t.equal(aprOf(rewardsAprOf({ ...side, baseMin: BigNumber.from(1_999) })), '0.0015768', 'one above it has its rate');
-  t.equal(aprOf(rewardsAprOf({ ...side, baseMin: BigNumber.from(1_999), total: BigFixnum.from({ value: 1_000 }) })), '1.5768',
+t.test('a side whose principal is below baseMinForRewards has a rate of 0', async t => {
+  t.equal(aprOf(rewardsAprOf({ ...side, baseMin: BigNumber.from(2_001) })), '0', 'a principal below baseMinForRewards, however much is valued');
+  t.equal(aprOf(rewardsAprOf({ ...side, baseMin: BigNumber.from(2_000) })), '0.0015768', 'one at it has its rate');
+  t.equal(aprOf(rewardsAprOf({ ...side, baseMin: BigNumber.from(1_999) })), '0.0015768', 'and one above it');
+  t.equal(aprOf(rewardsAprOf({ ...side, baseMin: BigNumber.from(2_000), total: BigFixnum.from({ value: 1_000 }) })), '1.5768',
     'however little is valued: 1576.8 a year over 1,000');
+  t.equal(aprOf(rewardsAprOf({ ...side, principal: BigNumber.from(0), total: BigFixnum.from({ value: 0 }), baseMin: BigNumber.from(0) })), '0',
+    'a side without principal has a rate of 0, even at a minimum of 0');
 });
 
 t.test('a price that could not be read is the answer, the reward price first', async t => {
   t.strictSame(rewardsAprOf({ ...side, rewardPrice: reverted('reward'), basePrice: reverted('base') }), reverted('reward'),
     'the reward price, where neither could be read');
   t.strictSame(rewardsAprOf({ ...side, basePrice: reverted('base') }), reverted('base'), 'then the base price');
-  t.strictSame(rewardsAprOf({ ...side, rewardPrice: reverted('reward'), baseMin: BigNumber.from(2_000) }), reverted('reward'),
+  t.strictSame(rewardsAprOf({ ...side, rewardPrice: reverted('reward'), baseMin: BigNumber.from(2_001) }), reverted('reward'),
     'even where the rate would be 0');
-  t.strictSame(rewardsAprOf({ ...side, basePrice: reverted('base'), baseMin: BigNumber.from(2_000) }), reverted('base'),
+  t.strictSame(rewardsAprOf({ ...side, basePrice: reverted('base'), baseMin: BigNumber.from(2_001) }), reverted('base'),
     'the base price too');
 });
 
@@ -131,6 +135,12 @@ t.test('each APR measures its own side', async t => {
   reads.length = 0;
   t.strictSame(await aprsOf(usdt, 1_500), { supply: '0.0015768', borrow: '0' },
     'each against its own principal: 2,000 supplied, 1,000 borrowed');
+  t.strictSame(await aprsOf(usdt, 1_000), { supply: '0.0015768', borrow: '0.0063072' },
+    'a principal at the minimum has its rate: 1,000 borrowed at 1,000');
+  t.strictSame(await aprsOf(usdt, 2_000), { supply: '0.0015768', borrow: '0' },
+    '2,000 supplied at 2,000, while 1,000 borrowed is below it');
+  t.strictSame(await aprsOf(usdt, 2_001), { supply: '0', borrow: '0' },
+    'and neither below it');
 
   reads.length = 0;
   t.strictSame(await aprsOf(wbtc, 500), { supply: '0.00000002628', borrow: '0.00000010512' },

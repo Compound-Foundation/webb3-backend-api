@@ -533,8 +533,10 @@ async function reviewDecisions<Subject extends object, Decision extends Subject 
  * row to hold what the list says once it is done. Each row carries the
  * reason it is written with, or null for a row only asserted, and the list's
  * own reason is bound once for the rows that give it. A list that met a
- * concurrent activation or change writes nothing: the kind says how the
- * activation is refused (`left`), and every kind refuses the change alike.
+ * concurrent activation, or a change to a row it only asserts, writes
+ * nothing: the kind says how the activation is refused (`left`), and every
+ * kind refuses the change alike. A concurrent change to what a row it writes
+ * says is no conflict: the row is not written again, and counts as unchanged.
  */
 async function writeDecisionList<Subject extends object, Decision extends Subject & DecisionBase, Listed extends Decision, State extends StateRow>(
   db: D1Database,

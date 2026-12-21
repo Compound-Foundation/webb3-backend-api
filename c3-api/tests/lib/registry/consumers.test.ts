@@ -808,8 +808,8 @@ t.test('a market the version holds without serving it names its tokens and feeds
     defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ USDT, xaut.token.address, 2_500_000_000_000n ]));
   const feed = describedByConstants(configurator, 'updateAssetPriceFeed(address,address,address)',
     defaultAbiCoder.encode([ 'address', 'address', 'address' ], [ USDT, xaut.token.address, xaut.priceFeed.address ]));
-  t.match(cap.title, new RegExp(`^Set supply cap for ${XAUT} on ${cUSDTv3} .* to 0\\.0000025$`),
-    'the constants alone leave XAUt its address, and write its cap at 18 decimals');
+  t.match(cap.title, new RegExp(`\\.updateAssetSupplyCap\\("${cUSDTv3}", "${XAUT}", 2500000000000\\)$`),
+    'the constants alone leave XAUt its address, and its cap as the call was made, without a scale');
 
   const disabled = catalogOf(withMarket('usdt', market => ({ ...market, status: 'disabled' })));
   t.equal(await readsDescribing([ cap, feed ], async () => disabled), 1, 'the registry is read once');
@@ -1019,7 +1019,8 @@ t.test('a proposal names the collateral and the feeds the version describes, at 
   const cap    = 'updateAssetSupplyCap(address,address,uint128)';
   const capped = defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ USDC, LISTED, 2_500_000_000_000n ]);
   t.match(titleOf(MAINNET, Eth.wellKnownContractsByNetwork as never, configuratorOf(MAINNET), cap, capped),
-    new RegExp(`Set supply cap for ${LISTED} .* to 0\\.0000025$`), 'the constants alone name it by its address, at 18 decimals');
+    new RegExp(`\\.updateAssetSupplyCap\\("${catalog.marketAt(MAINNET, USDC)!.comet.address}", "${LISTED}", 2500000000000\\)$`),
+    'the constants alone name it by its address, and show its cap as the call was made');
   t.match(titleOf(MAINNET, merged, configuratorOf(MAINNET), cap, capped),
     new RegExp(`Set supply cap for \\[LST\\]\\(https://etherscan\\.io/address/${LISTED}\\) .* to 2500000\\.00$`),
     'the version names it, at its own 6 decimals');
@@ -1045,7 +1046,8 @@ t.test('a proposal names the collateral and the feeds the version describes, at 
   const CBBTC     = '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf';
   const onBase    = defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ BASE_AERO, CBBTC, 1_000_000_000n ]);
   t.match(titleOf('base-mainnet', Eth.wellKnownContractsByNetwork as never, configuratorOf('base-mainnet'), cap, onBase),
-    new RegExp(`Set supply cap for ${CBBTC} .* to 0\\.000000001$`), 'the constants alone leave cbBTC on Base its address, and a cap of ten of it a billionth');
+    new RegExp(`\\.updateAssetSupplyCap\\("${catalog.marketAt('base-mainnet', BASE_AERO)!.comet.address}", "${CBBTC}", 1000000000\\)$`),
+    'the constants alone leave cbBTC on Base its address, and its cap as the call was made, never ten of it as a billionth');
   t.match(titleOf('base-mainnet', merged, configuratorOf('base-mainnet'), cap, onBase),
     new RegExp(`Set supply cap for \\[cbBTC\\]\\(https://basescan\\.org/address/${CBBTC}\\) .* to 10\\.00$`),
     'the version names it, and its 8 decimals write the cap as ten');
@@ -1602,4 +1604,48 @@ t.test('without the registry, every action is described again by the constants',
     'an action on the Configurator is described again against the constants');
   t.match(onConfigurator.title, /\*\*supplyCap\*\*: 2500000\.00/, 'by this build, which writes the cap at the decimals its configuration states');
   t.equal(onNobody.title, `${NOBODY}.pause(true, false, false, false, false)`, 'and so is every other action');
+});
+
+/*
+ * A proposal that bridges actions to Arbitrum describes each of them on
+ * Arbitrum, where the constants keep COMP and USDC.e alone: the scale of any
+ * other token there, such as WBTC's 8 decimals, is the registry version's.
+ * While the registry cannot be read, a cap of such a token, or an amount of
+ * one bridged, is shown as the call was made, in the token's smallest unit,
+ * rather than at a scale that may be wrong: 100000000 is one WBTC, which 18
+ * decimals would write as 0.0000000001.
+ */
+t.test('without the registry, an amount of a token the constants do not scale is shown as it was made', async t => {
+  const ARBITRUM  = 'arbitrum-mainnet' as const;
+  // checksummed, as a decoded call gives them: WBTC on Arbitrum, and its USDC market's Comet
+  const WBTC      = '0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f';
+  const cUSDCv3   = '0x9c4ec768c28520B50860ea7a15bd7213a9fF58bf';
+  const constants = Eth.wellKnownContractsByNetwork as any;
+  const inbox     = constants[MAINNET]['ArbitrumInbox']['default'].address as string;
+  const receiver  = constants[ARBITRUM]['BridgeReceiver']['default'].address as string;
+  const configurator = (Object.values(constants[ARBITRUM]['Configurator'])[0] as { address: string }).address;
+  t.notOk(TokenLike.is(lookupInWellKnown({ network: ARBITRUM, address: WBTC as never }, constants)), 'the constants give WBTC on Arbitrum no scale');
+
+  const wrapped = defaultAbiCoder.encode([ 'address[]', 'uint256[]', 'string[]', 'bytes[]' ], [
+    [ configurator ],
+    [ 0n ],
+    [ 'updateAssetSupplyCap(address,address,uint128)' ],
+    [ defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ cUSDCv3, WBTC, 100_000_000n ]) ],
+  ]);
+  const ticket = describedByConstants(inbox, 'createRetryableTicket(address,uint256,uint256,address,address,uint256,uint256,bytes)',
+    defaultAbiCoder.encode([ 'address', 'uint256', 'uint256', 'address', 'address', 'uint256', 'uint256', 'bytes' ],
+      [ receiver, 0n, 0n, RECIPIENT, RECIPIENT, 0n, 0n, wrapped ]));
+  const router  = constants[MAINNET]['ArbitrumGatewayRouter']['default'].address as string;
+  const UNKNOWN = '0x7777777777777777777777777777777777777777';
+  const bridged = describedByConstants(router, 'outboundTransferCustomRefund(address,address,address,uint256,uint256,uint256,bytes)',
+    defaultAbiCoder.encode([ 'address', 'address', 'address', 'uint256', 'uint256', 'uint256', 'bytes' ],
+      [ UNKNOWN, RECIPIENT, RECIPIENT, 100_000_000n, 0n, 0n, '0x' ]));
+
+  await readsDescribing([ ticket, bridged ], async () => { throw new Error('D1 is down'); });
+  t.match(ticket.title, /^Bridge wrapped actions to Arbitrum with /, 'the proposal still bridges its actions to Arbitrum');
+  t.match(ticket.subtitles, [ new RegExp(`\\.updateAssetSupplyCap\\("${cUSDCv3}", "${WBTC}", 100000000\\)$`) ],
+    'and shows the cap of WBTC as the call was made');
+  t.notOk(ticket.subtitles.some(subtitle => subtitle.includes('0.0000000001')), 'never as a ten-billionth of a token');
+  t.match(bridged.title, new RegExp(`\\.outboundTransferCustomRefund\\("${UNKNOWN}", "${RECIPIENT}", "${RECIPIENT}", 100000000, 0, 0, 0x\\)$`),
+    'and so is an amount bridged of a token the constants do not keep');
 });

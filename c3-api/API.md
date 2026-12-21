@@ -103,9 +103,10 @@ summaries, their history, the rewards routes and `/account/{address}/rewards`
 
 - `success`: everything was read.
 - `partially` (summaries and history only): the base asset was priced, and at
-  least one collateral was not — its feed reverted, or the Comet holds
-  another asset at its index than the registry version describes. The totals
-  leave that collateral out, and `collaterals` says which it was.
+  least one collateral was not — its feed reverted, the Comet holds another
+  asset at its index than the registry version describes, or the Comet lists
+  one at an index the version does not describe. The totals leave that
+  collateral out, and `collaterals` says which it was.
 - `error`: the base asset could not be priced, or — for the rewards routes —
   a price the rewards are valued in: the reward token's, the base asset's, or
   the USD price a base-quoted reward is converted with. The base asset is
@@ -314,11 +315,14 @@ for `all-contracts`, of every market the active version serves on
 `{network}`, an empty one where it serves none; and of every market of every
 network for `/market/all-networks/all-contracts/summary`.
 
-The collaterals are those the active registry version describes for the
-market, in the order the Comet numbers them, and named as the version names
-them: a collateral the Comet listed after the version was imported is left
-out until a version describes it, and the registry's chain check raises it
-meanwhile ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#a-market-that-changed-on-chain)).
+The collaterals are those the Comet lists at the block, in the order it
+numbers them, and named as the active registry version names them. A
+collateral the Comet listed after the version was imported is `error` until
+a version describes it: it has the address the Comet holds and an empty
+`symbol`, no token fields, and a `message` that says the version does not
+describe it, so the market is `partially` and its totals leave it out; the
+registry's chain check raises it meanwhile
+([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#a-market-that-changed-on-chain)).
 Where the Comet now holds another asset at a collateral's index, that
 collateral is `error`, and its `message` names the asset the Comet holds
 there. Each is priced through the feed the Comet reads for it at the block
@@ -331,8 +335,9 @@ block.
 After what was read of it, each collateral says what holds of its token on
 its chain, what this market's own decisions make of it, and what this market
 holds of it, in fields of its own, in every form of the route. The base asset
-has none of them. The market says once, right before `collaterals`, the
-block it read those values at (`collateral_value_block`, below).
+has none of them, nor does a collateral the version does not describe. The
+market says once, right before `collaterals`, the block it read those values
+at (`collateral_value_block`, below).
 
 | Field | Says it of | What it is |
 |---|---|---|
@@ -757,14 +762,14 @@ market, token or feed that the version does not hold and the constants do
 not name reads as its address. When the registry cannot be read, or no
 version is active, every action is described against the constants alone:
 every market, and every token and feed the constants do not name, then
-reads as its address. The cap `updateAssetSupplyCap` sets for such a token,
-and an amount of it bridged, are then written at 18 decimals, and any other
-call that needs its scale, such as a transfer, is shown as it was made.
+reads as its address, and a call that needs the scale of such a token, such
+as a transfer of it, the cap `updateAssetSupplyCap` sets for it or an amount
+of it bridged, is shown as it was made, in the token's smallest unit.
 `addAsset` writes the new asset's cap at the decimals its configuration
 states. `updateAssetSupplyCap` and the calls that bridge a token state
 none, so the cap or the bridged amount of a token neither the constants nor
 the version know — such as one added to a market since the version was
-imported — is written at 18 decimals until a version describes it. A
+imported — is shown in its smallest unit until a version describes it. A
 contract the version lists as a token is named as the token even where it
 is a price feed too. A Comet the version holds is a token too, at the
 decimals of its base asset: a cap or an amount of it is written as a
@@ -1345,7 +1350,7 @@ overlay write below is any of `PUT …/overlay` and `PUT …/overlays`:
 | `REWARD_FEED_WITHOUT_REWARD` | an overlay write | a market's document names a `rewardPriceFeed`, and its rewards contract names no reward token |
 | `TOKEN_LEFT_REGISTRY` | `PATCH …/policy`, `POST …/token-policies/apply` | a version without the token, or without a token of the list, was activated while it was being written |
 | `COLLATERAL_LEFT_REGISTRY` | `PATCH …/deprecated`, `POST …/deprecated-collaterals/apply`, `PATCH …/hidden`, `POST …/hidden-collaterals/apply` | a version whose market does not take the collateral, or a collateral of the list, was activated while it was being written |
-| `DECISION_CHANGED` | `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply`, `POST …/hidden-collaterals/apply` | someone else changed a decision of the list while it was being applied |
+| `DECISION_CHANGED` | `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply`, `POST …/hidden-collaterals/apply` | a decision apply found already as the list says, and so only checked, was no longer so when the list was written |
 
 Public reads carry `X-Registry-Version` and `X-Registry-Checksum`, which a
 browser can read. Every one of them is cacheable by its version, carries
@@ -2972,10 +2977,10 @@ done. A list is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its tokens activated while the list is being
-  written answers `409` with `TOKEN_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  tokens is activated while it is being written (`TOKEN_LEFT_REGISTRY`), or if
+  a decision apply found already as the list says, and so only checks, is no
+  longer so when the list is written (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -2985,7 +2990,9 @@ changes, which is what the runbook applies
 ([A reviewed list of strategic tokens](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-strategic-tokens)),
 leaves every other decision as it is. A row the comparison finds unchanged is
 not written, only checked, so a decision made on that token while the list is
-being written is never reverted by it. Applying the same list again changes
+being written is never reverted by it. A row it finds to change is written only
+if it still differs then: someone else making that change meanwhile is no
+conflict, and the row counts as unchanged. Applying the same list again changes
 nothing while its decisions hold. After an answer that was lost, review the
 list again rather than apply it: rows the apply wrote show as unchanged, and
 for a row still shown as a change, its decision's `GET` tells whether someone
@@ -3230,10 +3237,11 @@ is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its collaterals activated while the list is being
-  written answers `409` with `COLLATERAL_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  collaterals is activated while it is being written
+  (`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the
+  list says, and so only checks, is no longer so when the list is written
+  (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -3243,7 +3251,9 @@ changes, which is what the runbook applies
 ([A reviewed list of deprecated collaterals](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-deprecated-collaterals)),
 leaves every other decision as it is. A row the comparison finds unchanged is
 not written, only checked, so a decision made on that collateral while the
-list is being written is never reverted by it. Applying the same list again
+list is being written is never reverted by it. A row it finds to change is
+written only if it still differs then: someone else making that change meanwhile
+is no conflict, and the row counts as unchanged. Applying the same list again
 changes nothing while its decisions hold. After an answer that was lost,
 review the list again rather than apply it: rows the apply wrote show as
 unchanged, and for a row still shown as a change, its decision's `GET` tells
@@ -3518,10 +3528,11 @@ list is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its collaterals activated while the list is being
-  written answers `409` with `COLLATERAL_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  collaterals is activated while it is being written
+  (`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the
+  list says, and so only checks, is no longer so when the list is written
+  (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -3531,7 +3542,9 @@ changes, which is what the runbook applies
 ([A reviewed list of hidden collaterals](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-hidden-collaterals)),
 leaves every other decision as it is. A row the comparison finds unchanged is
 not written, only checked, so a decision made on that collateral while the
-list is being written is never reverted by it. Applying the same list again
+list is being written is never reverted by it. A row it finds to change is
+written only if it still differs then: someone else making that change meanwhile
+is no conflict, and the row counts as unchanged. Applying the same list again
 changes nothing while its decisions hold. After an answer that was lost,
 review the list again rather than apply it: rows the apply wrote show as
 unchanged, and for a row still shown as a change, its decision's `GET` tells

@@ -261,11 +261,13 @@ t.test('the WBTC market\'s base price is WBTC in BTC, which values its total', a
  * While a registry version no longer describes its market — the Comet listed
  * a collateral after the import, and holds another asset at an index the
  * version describes — the summary of the latest block and the history both
- * list the collateral of the version, by the same rules (collaterals.ts). The
- * chain drift check raises the difference, and a
- * new import ends it.
+ * report every collateral the Comet lists, by the same rules (collaterals.ts):
+ * the one the version describes at each index, and the newcomer, which it
+ * does not describe, by its address alone, each of the two that differ as a
+ * collateral that could not be valued. The chain drift check raises the
+ * difference, and a new import ends it.
  */
-t.test('while the version and the chain differ, the summary and the history both follow the version', async t => {
+t.test('while the version and the chain differ, the summary and the history both report the difference alike', async t => {
   const STRANGER  = '0x1111111111111111111111111111111111111111';
   const NEWCOMER  = '0x2222222222222222222222222222222222222222';
   const versioned = usdt.registry.market.collateralAssets;
@@ -295,21 +297,28 @@ t.test('while the version and the chain differ, the summary and the history both
 
   for (const [ name, summary ] of [ [ 'the summary', asMarketSummary(latest) ], [ 'the history', history ] ]) {
     t.equal(summary.status, 'partially', `${name}: partial`);
-    t.strictSame(summary.collateralAssetSymbols, versioned.map(asset => asset.token.symbol), `${name}: with the sixteen collaterals of the version`);
-    t.strictSame(summary.collaterals.map((each: any) => each.status), versioned.map((_, assetNumber) => assetNumber === 3 ? 'error' : 'success'),
-      `${name}: each priced but one`);
+    t.strictSame(summary.collateralAssetSymbols, [ ...versioned.map(asset => asset.token.symbol), '' ],
+      `${name}: with the sixteen collaterals of the version, and the seventeenth without a symbol`);
+    t.strictSame(summary.collaterals.map((each: any) => each.status), [ ...versioned.map((_, assetNumber) => assetNumber === 3 ? 'error' : 'success'), 'error' ],
+      `${name}: each priced but two`);
     t.strictSame(summary.collaterals[3], {
       address: checksumAddress(versioned[3]!.token.address),
       symbol:  'UNI',
       status:  'error',
       message: `asset 3 of the Comet is ${STRANGER}, not the UNI the registry version describes`,
     }, `${name}: the one at whose index the Comet holds another asset as an error`);
+    t.strictSame(summary.collaterals[16], {
+      address: checksumAddress(NEWCOMER),
+      symbol:  '',
+      status:  'error',
+      message: `asset 16 of the Comet is ${checksumAddress(NEWCOMER)}, which the registry version does not describe`,
+    }, `${name}: and the seventeenth, which the version does not describe`);
     t.equal(summary.totalCollateralValue, String(2 * (136 - 4)),
       `${name}: and the total leaves it and the seventeenth out: indices 1 to 16 but 4, at two each`);
   }
-  t.strictSame(latest.collaterals[3], { ...history.collaterals[3], valueUsd: null, exception: null },
-    'the summary: its value not known, since what the Comet holds of it was never read, though the Comet holds something there');
-  t.strictSame(latest.collaterals.filter((_: unknown, assetNumber: number) => assetNumber !== 3).map((each: any) => each.valueUsd.toString()),
+  t.strictSame([ latest.collaterals[3], latest.collaterals[16] ], [ 3, 16 ].map(assetNumber => ({ ...history.collaterals[assetNumber], valueUsd: null, exception: null })),
+    'the summary: their values not known, since what the Comet holds of either was never read, though it holds something of both');
+  t.strictSame(latest.collaterals.filter((_: unknown, assetNumber: number) => assetNumber !== 3 && assetNumber !== 16).map((each: any) => each.valueUsd.toString()),
     versioned.map((_, assetNumber) => String(2 * (assetNumber + 1))).filter((_, assetNumber) => assetNumber !== 3),
     'and every other at what the Comet holds of it, at two each');
 });
