@@ -1,15 +1,16 @@
 import type { Env } from '../../entrypoint.js';
 
-import { SyncOutcome, parseMarketKey } from '../../lib/model/comet-registry.js';
+import { Address, isAddress, isChainId, normalizeAddress, parseMarketKey } from '../../lib/model/comet-registry.js';
 
 import { allows, authenticateAdmin, refuseRole } from '../http/bearer-auth.js';
 import { clientOf } from '../http/client-address.js';
 import { ApiError, methodNotAllowed } from '../http/errors.js';
 import { MAX_BODY_BYTES, jsonResponse, readJsonObject } from '../http/json.js';
 
-import { cacheDepsOf } from './cache.js';
+import { cacheDepsOf, isUnreachable } from './cache.js';
 import { registryConfig } from './config.js';
 import { readCreationBlocks, readFeeds } from './enrichment.js';
+import { isRegistryError, isTransportFailure } from './errors.js';
 import { registryStatus } from './status.js';
 import {
   CreationReader,
@@ -19,11 +20,28 @@ import {
   replaceNetworkOverlay,
   replaceOverlays,
 } from './admin.js';
+import type { CollateralDecisionKind, CollateralOfComet, ListedCollateralDecision } from './collateral-decision-repository.js';
+import {
+  DEPRECATED_COLLATERAL_KIND,
+  HIDDEN_COLLATERAL_KIND,
+  applyCollaterals,
+  exportCollaterals,
+  readCollateral,
+  reviewCollaterals,
+  setCollateral,
+} from './collateral-decision-repository.js';
+import { DEPRECATED_RECORD, HIDDEN_RECORD } from './collateral-decisions.js';
+import type { DecisionCommands } from './decision-handlers.js';
+import { getDecision, getDecisionExport, patchDecision, postDecisionApply, postDecisionReview } from './decision-handlers.js';
+import type { RecordedKind } from './decision-records.js';
+import type { DecisionList } from './decision-store.js';
+import { member } from './decision-store.js';
 import {
   AdminContext,
   RegistryContext,
   cancelSyncRun,
   chainIdOf,
+  collateralOf,
   getChanges,
   getMarketOverlay,
   getNetworkOverlay,
@@ -33,10 +51,22 @@ import {
   postActivation,
   postApproval,
   postValidate,
+  tokenOfChain,
 } from './handlers.js';
 import { isExplicit } from './importer.js';
 import type { InvocationResult } from './importer.js';
+import type { SyncOutcome } from './rows.js';
 import { runRegistrySync, transportFor } from './scheduled.js';
+import { getTokenPolicies } from './token-handlers.js';
+import type { ListedDecision } from './token-policy-repository.js';
+import {
+  TOKEN_POLICY_KIND,
+  applyTokenPolicies,
+  exportTokenPolicies,
+  readTokenPolicy,
+  reviewTokenPolicies,
+  setTokenPolicy,
+} from './token-policy-repository.js';
 
 /*
  * Reads the decimals of the feeds an overlay introduces, through the same
@@ -54,6 +84,110 @@ function feedReader(env: Env): FeedReader {
 function creationReader(env: Env): CreationReader {
   const transport = transportFor(env);
   return (network, markets) => readCreationBlocks(transport(network), markets, network);
+}
+
+/*
+ * A route reads the subject from its path's captures only once it runs
+ * (`subjectOf`), so a command whose body is wrong is refused for its body,
+ * whatever its path says.
+ */
+type RoutedKind<Subject extends object, Flag extends string, Listed extends { chainId: number }> = DecisionCommands<Subject, Flag, Listed> & {
+  one:       RegExp,
+  subjectOf: (...captures: string[]) => Subject,
+  listPath:  string,
+  list:      DecisionListSpec<Listed>,
+};
+
+/*
+ * The routes of a kind of decision: one subject's decision, read and set, and
+ * the list of every subject's, exported, reviewed and applied, under the
+ * kind's own path, each path's verbs in the order a 405 names them. Each
+ * route answers for the kind it was made for (`decision`), so one case of
+ * routeAdmin answers it for every kind.
+ *
+ * Reading a decision, exporting the list and reviewing an edited one change
+ * nothing, and are a reader's; setting a decision and applying a list change
+ * what the API serves, and are an admin's, who is their actor (AdminContext).
+ */
+function decisionRoutes<Subject extends object, Flag extends string, Listed extends { chainId: number }>(
+  kind: RoutedKind<Subject, Flag, Listed>,
+) {
+  const list = `^/registry/v1/admin/${kind.listPath}`;
+  const decision = {
+    // the member of a command's body that holds the decision
+    flag:   kind.flag,
+    read:   (context: RegistryContext, match: RegExpExecArray) => getDecision(context, kind, kind.subjectOf(...match.slice(1))),
+    set:    (context: AdminContext, match: RegExpExecArray, decided: { flag: boolean, reason: string }) =>
+      patchDecision(context, kind, kind.subjectOf(...match.slice(1)), decided),
+    export: (context: RegistryContext) => getDecisionExport(context, kind),
+    review: (context: RegistryContext, body: Record<string, unknown>) => postDecisionReview(context, kind, decisionListOf(body, kind.list)),
+    apply:  (context: AdminContext, body: Record<string, unknown>) => postDecisionApply(context, kind, decisionListOf(body, kind.list)),
+  };
+  return [
+    { pattern: kind.one,                      method: 'GET',   handler: 'decision',        family: 'read',   role: 'reader', decision },
+    { pattern: kind.one,                      method: 'PATCH', handler: 'setDecision',     family: 'policy', role: 'admin',  decision },
+    { pattern: new RegExp(`${list}$`),        method: 'GET',   handler: 'exportDecisions', family: 'read',   role: 'reader', decision },
+    { pattern: new RegExp(`${list}/review$`), method: 'POST',  handler: 'reviewDecisions', family: 'read',   role: 'reader', decision },
+    { pattern: new RegExp(`${list}/apply$`),  method: 'POST',  handler: 'applyDecisions',  family: 'policy', role: 'admin',  decision },
+  ] as const;
+}
+
+const TOKEN_POLICY_ROUTES = decisionRoutes({
+  one:       new RegExp(`^/registry/v1/admin/networks/([^/]+)/tokens/([^/]+)/${TOKEN_POLICY_KIND.segment}$`),
+  subjectOf: tokenOfChain,
+  flag:      TOKEN_POLICY_KIND.flag,
+  listPath:  TOKEN_POLICY_KIND.listPath,
+  list:      listSpecOf<ListedDecision>(TOKEN_POLICY_KIND, {
+    retained:    false,
+    names:       [ [ 'tokenAddress', 'address' ], [ 'symbol', 'name' ] ],
+    decisionOf:  (value, reason) => ({
+      chainId:      value.chainId as number,
+      tokenAddress: normalizeAddress(value.tokenAddress as string),
+      symbol:       (value.symbol as string | null | undefined) ?? null,
+      isStrategic:  value.isStrategic as boolean,
+      reason,
+    }),
+    addressesOf: decision => [ decision.tokenAddress ],
+  }),
+  read:      (db, { chainId, tokenAddress }) => readTokenPolicy(db, chainId, tokenAddress),
+  set:       setTokenPolicy,
+  export:    exportTokenPolicies,
+  review:    reviewTokenPolicies,
+  apply:     applyTokenPolicies,
+  // no outage answers with token policies, so they keep no record
+  record:    null,
+});
+
+function collateralRoutes<Flag extends string, Column extends string, Rows extends string>(
+  kind: CollateralDecisionKind<Flag, Column, Rows>,
+  record: RecordedKind<CollateralOfComet>,
+) {
+  return decisionRoutes({
+    one:       new RegExp(`^/registry/v1/admin/networks/([^/]+)/markets/([^/]+)/collaterals/([^/]+)/${kind.segment}$`),
+    subjectOf: collateralOf,
+    flag:      kind.flag,
+    listPath:  kind.listPath,
+    list:      listSpecOf<ListedCollateralDecision<Flag>>(kind, {
+      retained:    true,
+      names:       [ [ 'cometAddress', 'address' ], [ 'deploymentKey', 'name' ], [ 'tokenAddress', 'address' ], [ 'symbol', 'name' ] ],
+      decisionOf:  (value, reason) => ({
+        chainId:       value.chainId as number,
+        cometAddress:  normalizeAddress(value.cometAddress as string),
+        deploymentKey: (value.deploymentKey as string | null | undefined) ?? null,
+        tokenAddress:  normalizeAddress(value.tokenAddress as string),
+        symbol:        (value.symbol as string | null | undefined) ?? null,
+        ...member(kind.flag, value[kind.flag] as boolean),
+        reason,
+      }),
+      addressesOf: decision => [ decision.cometAddress, decision.tokenAddress ],
+    }),
+    read:      (db, collateral) => readCollateral(db, kind, collateral),
+    set:       (db, change) => setCollateral(db, kind, change),
+    export:    db => exportCollaterals(db, kind),
+    review:    (db, list) => reviewCollaterals(db, kind, list),
+    apply:     (db, list, actor) => applyCollaterals(db, kind, list, actor),
+    record,
+  });
 }
 
 /*
@@ -80,7 +214,10 @@ function creationReader(env: Env): CreationReader {
  * needs; approving has a budget of its own. So is validation, which ends the
  * review of a draft a sync held open. That role gates this route alone: a
  * sync not held for review validates its own draft once the import
- * completes, and what goes live is decided by an activation all the same.
+ * completes, and what goes live is decided by an activation all the same. A
+ * decision about a token or a collateral, set or applied, changes what is
+ * served as soon as it is made, and is an admin's too; reading one, and
+ * reviewing a list of them, are a reader's (decisionRoutes).
  */
 const ROUTES = [
   { pattern: /^\/registry\/v1\/admin\/sync$/,                                                  method: 'POST', handler: 'sync',               family: 'sync',     role: 'operator' },
@@ -99,6 +236,10 @@ const ROUTES = [
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/markets\/([^/]+)\/([^/]+)\/overlay$/, method: 'PUT',  handler: 'marketOverlay',      family: 'overlay',  role: 'operator' },
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/markets\/([^/]+)\/([^/]+)\/overlay$/, method: 'GET',  handler: 'readMarketOverlay',  family: 'read',     role: 'reader' },
   { pattern: /^\/registry\/v1\/admin\/versions\/([^/]+)\/overlays$/,                            method: 'PUT',  handler: 'overlays',           family: 'overlay',  role: 'operator' },
+  { pattern: /^\/registry\/v1\/admin\/networks\/([^/]+)\/tokens$/,                             method: 'GET',  handler: 'tokenPolicies',      family: 'read',     role: 'reader' },
+  ...TOKEN_POLICY_ROUTES,
+  ...collateralRoutes(DEPRECATED_COLLATERAL_KIND, DEPRECATED_RECORD),
+  ...collateralRoutes(HIDDEN_COLLATERAL_KIND, HIDDEN_RECORD),
 ] as const;
 
 const MAX_REASON = 1000;
@@ -128,16 +269,72 @@ const MAX_OVERLAYS_PER_REQUEST = 100;
 const MAX_OVERLAYS_BODY_BYTES  = 512 * 1024;
 
 /*
+ * A list of one kind's decisions in one request: every subject of every
+ * network of the registry today fits, with a reason on each row, and a longer
+ * export is reviewed and applied in parts (API.md). The list is written as a
+ * handful of statements whatever its length, and its reason is bound once,
+ * so the bound is the body, not D1.
+ */
+const MAX_DECISIONS_PER_REQUEST = 500;
+const MAX_DECISIONS_BODY_BYTES  = 1024 * 1024;
+
+// the bodies larger than an ordinary command, by the handler of the route that takes them
+const BODY_BYTES: Partial<Record<typeof ROUTES[number]['handler'], number>> = {
+  overlays:        MAX_OVERLAYS_BODY_BYTES,
+  reviewDecisions: MAX_DECISIONS_BODY_BYTES,
+  applyDecisions:  MAX_DECISIONS_BODY_BYTES,
+};
+
+/*
+ * A value as a reason, trimmed, or what keeps it from being one. A command
+ * and a list are held to this one rule, so they take the same reasons.
+ */
+function reasonOf(value: unknown): { reason: string } | { problem: 'malformed' | 'nul' } {
+  if (typeof(value) !== 'string' || value.trim().length === 0 || value.length > MAX_REASON) {
+    return { problem: 'malformed' };
+  }
+  /*
+   * SQLite's text functions stop at a NUL, so the audit tables' checks would
+   * read a reason that starts with one as empty and refuse it with a database
+   * error, and would measure any other only up to its NUL.
+   */
+  return value.includes('\u0000') ? { problem: 'nul' } : { reason: value.trim() };
+}
+
+/*
  * A reason is required wherever an operator changes what the registry serves,
  * because the audit row that records the change is only as useful as the
  * reason stored with it.
  */
 function requireReason(body: Record<string, unknown>): string {
-  const reason = body.reason;
-  if (typeof(reason) !== 'string' || reason.trim().length === 0 || reason.length > MAX_REASON) {
-    throw new ApiError('BAD_REQUEST', `a non-empty reason of at most ${MAX_REASON} characters is required`);
+  const checked = reasonOf(body.reason);
+  if ('problem' in checked) {
+    throw new ApiError('BAD_REQUEST', {
+      malformed: `a non-empty reason of at most ${MAX_REASON} characters is required`,
+      nul:       `a reason cannot contain a NUL character`,
+    }[checked.problem]);
   }
-  return reason.trim();
+  return checked.reason;
+}
+
+/*
+ * An optional reason: absent or null, or a reason as requireReason accepts
+ * one. A problem is collected rather than thrown, so a list reports every
+ * problem of every row at once.
+ */
+function optionalReason(value: unknown, where: string, problems: string[]): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const checked = reasonOf(value);
+  if ('problem' in checked) {
+    problems.push({
+      malformed: `${where} must be null or a non-empty string of at most ${MAX_REASON} characters`,
+      nul:       `${where} cannot contain a NUL character`,
+    }[checked.problem]);
+    return null;
+  }
+  return checked.reason;
 }
 
 function requireExactKeys(body: Record<string, unknown>, allowed: string[]): void {
@@ -288,28 +485,16 @@ async function limit(env: Env, fingerprint: string, family: string): Promise<voi
   }
 }
 
-type SyncFailure = Extract<InvocationResult, { kind: 'invalid' | 'failed' }>;
-
 /*
- * The error an administrative sync answers with when the invocation failed.
- *
- * A registry error is answered as the routes answer it everywhere: a request
- * the registry has to refuse, such as a commit the tracked ref cannot reach,
- * is the client's to fix. A candidate that failed its checks would fail the
- * same way again, so it is refused with the ids to inspect it by rather than
- * offered as something to retry. A database or a source that did not answer
- * is a 503; a fault never reaches here — it is raised, and answered 500.
+ * The error an administrative sync answers with when its candidate failed its
+ * checks. It would fail the same way again, so it is refused with the ids to
+ * inspect it by rather than offered as something to retry.
  */
-function syncFailure(result: SyncFailure): Error {
-  switch (result.kind) {
-    case 'invalid':
-      return new ApiError('UNPROCESSABLE', result.reason, {
-        syncRunId:         result.runId,
-        registryVersionId: result.versionId,
-      });
-    case 'failed':
-      return result.error ?? new ApiError('UPSTREAM_UNAVAILABLE', result.reason);
-  }
+function syncFailure(result: Extract<InvocationResult, { kind: 'invalid' }>): ApiError {
+  return new ApiError('UNPROCESSABLE', result.reason, {
+    syncRunId:         result.runId,
+    registryVersionId: result.versionId,
+  });
 }
 
 /*
@@ -318,7 +503,7 @@ function syncFailure(result: SyncFailure): Error {
  * candidate completed its import as one that validated did, and says that it
  * is held, and how many of its checks failed.
  */
-function syncAnswer(result: Exclude<InvocationResult, SyncFailure>): {
+function syncAnswer(result: Exclude<InvocationResult, { kind: 'invalid' }>): {
   status:        'idle' | 'running' | 'completed',
   outcome:       SyncOutcome | null,
   heldForReview: boolean,
@@ -396,9 +581,22 @@ async function postSync(
     env,
     isExplicit(request) ? { ...request, reason: requireReason(body) } : request,
     { requestId },
-  );
+  ).catch((error: unknown) => {
+    /*
+     * A registry error is answered as the routes answer it everywhere: a
+     * request the registry has to refuse, such as a commit the tracked ref
+     * cannot reach, is the client's to fix. A database or a source that did
+     * not answer, with no registry error to say so, is worth trying again
+     * whatever it said: a 503, whose cause the line runRegistrySync logged
+     * names. A fault is raised as it is, and answered 500.
+     */
+    if (!isRegistryError(error) && (isTransportFailure(error) || isUnreachable(error))) {
+      throw new ApiError('UPSTREAM_UNAVAILABLE', `the import was interrupted by a service that did not answer`);
+    }
+    throw error;
+  });
 
-  if (result.kind === 'invalid' || result.kind === 'failed') {
+  if (result.kind === 'invalid') {
     throw syncFailure(result);
   }
   const { status, outcome, heldForReview, checksFailed } = syncAnswer(result);
@@ -498,6 +696,115 @@ function overlayDocuments(body: Record<string, unknown>, versionId: string, acto
   return { versionId, actor, reason, networks, markets };
 }
 
+const DECISION_FIELDS = {
+  chainId: { must: 'must be a positive integer', valid: (value: unknown) => isChainId(value) },
+  address: { must: 'must be an address',         valid: (value: unknown) => isAddress(value) },
+  name:    { must: 'must be null or a string',   valid: (value: unknown) => value === undefined || value === null || typeof(value) === 'string' },
+  flag:    { must: 'must be a boolean',          valid: (value: unknown) => typeof(value) === 'boolean' },
+};
+
+/*
+ * A kind of decision list, as its review and apply take it: the members of
+ * the body, the one that holds the rows, what the list is called, a row's
+ * fields in the order they are checked, and the decision a valid row is. Two
+ * rows about the same addresses on one chain are one decision.
+ */
+type DecisionListSpec<Listed extends { chainId: number }> = {
+  bodyKeys:    string[],
+  listKey:     string,
+  what:        string,
+  fields:      Array<[ keyof Listed & string, keyof typeof DECISION_FIELDS ]>,
+  decisionOf:  (value: Record<string, unknown>, reason: string | null) => Listed,
+  addressesOf: (decision: Listed) => Address[],
+};
+
+/*
+ * A kind's list under the kind's own names, its rows under a member of their
+ * own, so that no kind's review takes another's export. `retained` says
+ * whether the kind's export also lists the decisions the active version does
+ * not hold, which a list sent back carries and nothing reads.
+ */
+function listSpecOf<Listed extends { chainId: number }>(
+  kind: { listOf: string, listKey: string, flag: keyof Listed & string },
+  { retained, names, decisionOf, addressesOf }: Pick<DecisionListSpec<Listed>, 'decisionOf' | 'addressesOf'> & {
+    retained: boolean,
+    names:    DecisionListSpec<Listed>['fields'],
+  },
+): DecisionListSpec<Listed> {
+  return {
+    bodyKeys:    [ 'registryVersion', 'reason', kind.listKey, ...(retained ? [ 'retained' ] : []) ],
+    listKey:     kind.listKey,
+    what:        kind.listOf,
+    fields:      [ [ 'chainId', 'chainId' ], ...names, [ kind.flag, 'flag' ] ],
+    decisionOf,
+    addressesOf,
+  };
+}
+
+/*
+ * The body of a list's review and apply (`POST /<the kind's list>/review`
+ * and `/apply`): a list as the export answers it, edited. `registryVersion`
+ * says where it was exported from and is not checked, since a decision
+ * belongs to no version. Every problem of every row is reported at once, so a
+ * file is fixed in one pass.
+ */
+function decisionListOf<Listed extends { chainId: number }>(
+  body: Record<string, unknown>,
+  spec: DecisionListSpec<Listed>,
+): DecisionList<Listed> {
+  requireExactKeys(body, spec.bodyKeys);
+  const problems: string[] = [];
+  const reason = optionalReason(body.reason, 'reason', problems);
+
+  const rows = body[spec.listKey];
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > MAX_DECISIONS_PER_REQUEST) {
+    throw new ApiError('BAD_REQUEST', `${spec.listKey} must be a list of 1 to ${MAX_DECISIONS_PER_REQUEST} decisions`);
+  }
+
+  const keys = [ ...spec.fields.map(([ name ]) => name), 'reason' ];
+  const seen = new Map<string, number>();
+  const decisions: Listed[] = [];
+  rows.forEach((entry: unknown, index: number) => {
+    const row = `row ${index + 1}`;
+    if (typeof(entry) !== 'object' || entry === null || Array.isArray(entry)) {
+      problems.push(`${row} must be an object`);
+      return;
+    }
+    const value  = entry as Record<string, unknown>;
+    const before = problems.length;
+
+    const unexpected = Object.keys(value).filter(key => !keys.includes(key));
+    if (unexpected.length > 0) {
+      problems.push(`${row} has unexpected properties: ${unexpected.sort().join(', ')}`);
+    }
+    for (const [ name, field ] of spec.fields) {
+      if (!DECISION_FIELDS[field].valid(value[name])) {
+        problems.push(`${row}: ${name} ${DECISION_FIELDS[field].must}`);
+      }
+    }
+    const rowReason = optionalReason(value.reason, `${row}: reason`, problems);
+    if (problems.length > before) {
+      return;
+    }
+
+    const decision  = spec.decisionOf(value, rowReason);
+    const addresses = spec.addressesOf(decision);
+    const key       = `${decision.chainId}:${addresses.join(':')}`;
+    const first     = seen.get(key);
+    if (first !== undefined) {
+      problems.push(`${row} repeats row ${first} (chain ${decision.chainId}, ${addresses.join(', ')})`);
+      return;
+    }
+    seen.set(key, index + 1);
+    decisions.push(decision);
+  });
+
+  if (problems.length > 0) {
+    throw new ApiError('BAD_REQUEST', `the list of ${spec.what} is invalid`, { problems });
+  }
+  return { reason, decisions };
+}
+
 async function routeAdmin(
   request: Request,
   env: Env,
@@ -545,7 +852,7 @@ async function routeAdmin(
   const [ , versionId, second, third ] = route.match!;
   const body = route.method === 'GET'
     ? {}
-    : await readJsonObject(request, { maxBytes: route.handler === 'overlays' ? MAX_OVERLAYS_BODY_BYTES : MAX_BODY_BYTES });
+    : await readJsonObject(request, { maxBytes: BODY_BYTES[route.handler] ?? MAX_BODY_BYTES });
 
   switch (route.handler) {
     case 'status':
@@ -616,7 +923,31 @@ async function routeAdmin(
       }, feedReader(env), creationReader(env)));
     case 'overlays':
       return jsonResponse(await replaceOverlays(admin.db, overlayDocuments(body, versionId!, admin.actor), feedReader(env), creationReader(env)));
+    case 'tokenPolicies':
+      // the first capture of a network route is a chain id, not a version id
+      return await getTokenPolicies(context, versionId!);
+    case 'decision':
+      return await route.decision.read(context, route.match!);
+    case 'setDecision': {
+      /*
+       * A decision changes what the API serves, so it carries a reason, and
+       * the audit event stores it beside the actor.
+       */
+      const { flag } = route.decision;
+      requireExactKeys(body, [ flag, 'reason' ]);
+      const value = body[flag];
+      if (typeof(value) !== 'boolean') {
+        throw new ApiError('BAD_REQUEST', `${flag} must be a boolean`);
+      }
+      return await route.decision.set(admin, route.match!, { flag: value, reason: requireReason(body) });
+    }
+    case 'exportDecisions':
+      return await route.decision.export(context);
+    case 'reviewDecisions':
+      return await route.decision.review(context, body);
+    case 'applyDecisions':
+      return await route.decision.apply(admin, body);
   }
 }
 
-export { ROUTES, overlayDocuments, routeAdmin, syncAnswer, syncFailure };
+export { ROUTES, overlayDocuments, routeAdmin, syncAnswer };
