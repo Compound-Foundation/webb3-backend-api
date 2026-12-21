@@ -9,9 +9,10 @@ import { registryHeaders } from './version-headers.js';
 /*
  * The decisions an administrator makes about what the registry serves, with
  * the audit of every change to each: token policies
- * (token-policy-repository.ts), and the deprecated and the hidden collaterals
- * of Comets (collateral-decision-repository.ts, which describes both kinds).
- * All are written, read, reviewed and applied here, the same way: each kind
+ * (token-policy-repository.ts), the deprecated and the hidden collaterals of
+ * Comets (collateral-decision-repository.ts, which describes both kinds), and
+ * the markets marked inactive (inactive-market-repository.ts). All are
+ * written, read, reviewed and applied here, the same way: each kind
  * describes itself to the store (DecisionKind), and its module answers in the
  * types lib/model/comet-registry.ts gives it.
  *

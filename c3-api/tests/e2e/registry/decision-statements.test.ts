@@ -7,6 +7,7 @@ import {
   exportCollaterals,
   readCollateral,
 } from '../../../src/registry/collateral-decision-repository.js';
+import { exportInactiveMarkets, readInactiveMarket } from '../../../src/registry/inactive-market-repository.js';
 import {
   exportTokenPolicies,
   readStrategicTokensByChain,
@@ -17,7 +18,7 @@ import {
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 
 import type { DecisionKindUnderTest } from './decision-scenarios.js';
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
+import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 /*
  * The statements each kind of decision prepares, held as their text. What
@@ -372,6 +373,97 @@ const HIDDEN_COLLATERAL_STATEMENTS: Record<string, string> = {
        ORDER BY decision.chain_id, decision.comet_address, decision.token_address`,
 };
 
+const INACTIVE_MARKET_STATEMENTS: Record<string, string> = {
+  states: `SELECT state.active_version_id AS version_id, version.snapshot_checksum AS checksum,
+            network.id AS network_id, market.id AS market_id, market.deployment_key AS deployment_key,
+            decision.is_inactive AS is_inactive, decision.updated_at AS updated_at, decision.updated_by AS updated_by,
+            written.id AS written_id
+     FROM json_each(?1) AS row
+     JOIN registry_state AS state ON state.singleton_id = 1
+     LEFT JOIN registry_versions AS version ON version.id = state.active_version_id
+     LEFT JOIN registry_networks AS network
+       ON network.registry_version_id = state.active_version_id
+      AND network.chain_id = json_extract(row.value, '$.c')
+     LEFT JOIN markets AS market
+       ON market.id = (
+         SELECT candidate.id
+         FROM markets AS candidate
+         JOIN market_contracts AS contract
+           ON contract.market_id = candidate.id
+          AND contract.role = 'comet'
+         WHERE candidate.registry_version_id = state.active_version_id
+           AND candidate.network_id = network.id
+           AND contract.address = json_extract(row.value, '$.m')
+       )
+     LEFT JOIN inactive_markets AS decision
+       ON decision.chain_id = json_extract(row.value, '$.c')
+      AND decision.comet_address = json_extract(row.value, '$.m')
+     LEFT JOIN inactive_market_events AS written ON written.id = json_extract(row.value, '$.i')
+     ORDER BY row.key`,
+  events: `
+  INSERT INTO inactive_market_events (
+    id, chain_id, comet_address, previous_is_inactive, is_inactive, actor, reason, created_at
+  )
+  SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.m'),
+         decision.is_inactive, json_extract(row.value, '$.s'), ?2,
+         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
+  FROM json_each(?1) AS row
+  LEFT JOIN inactive_markets AS decision
+    ON decision.chain_id = json_extract(row.value, '$.c')
+   AND decision.comet_address = json_extract(row.value, '$.m')
+  WHERE json_extract(row.value, '$.r') IS NOT NULL
+    AND COALESCE(decision.is_inactive, 0) <> json_extract(row.value, '$.s')
+  ORDER BY row.key`,
+  rows: `
+  INSERT INTO inactive_markets (chain_id, comet_address, is_inactive, updated_at, updated_by)
+  SELECT json_extract(row.value, '$.c'), json_extract(row.value, '$.m'), json_extract(row.value, '$.s'), ?3, ?2
+  FROM json_each(?1) AS row
+  LEFT JOIN inactive_markets AS decision
+    ON decision.chain_id = json_extract(row.value, '$.c')
+   AND decision.comet_address = json_extract(row.value, '$.m')
+  WHERE json_extract(row.value, '$.r') IS NOT NULL
+    AND COALESCE(decision.is_inactive, 0) <> json_extract(row.value, '$.s')
+  ORDER BY row.key
+  ON CONFLICT (chain_id, comet_address) DO UPDATE
+  SET is_inactive = excluded.is_inactive, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+  expectations: `
+  INSERT INTO inactive_market_expectations (chain_id, comet_address, is_inactive)
+  SELECT json_extract(row.value, '$.c'), json_extract(row.value, '$.m'), json_extract(row.value, '$.s')
+  FROM json_each(?1) AS row`,
+  history: `SELECT * FROM inactive_market_events
+       WHERE chain_id = ?1 AND comet_address = ?2
+       ORDER BY rowid DESC
+       LIMIT ?3`,
+  pointer: POINTER,
+  listed: `SELECT network.chain_id AS chain_id, contract.address AS comet_address, market.deployment_key AS deployment_key,
+              COALESCE(decision.is_inactive, 0) AS is_inactive
+       FROM registry_state AS state
+       JOIN registry_networks AS network ON network.registry_version_id = state.active_version_id
+       JOIN markets AS market
+         ON market.registry_version_id = state.active_version_id AND market.network_id = network.id
+       JOIN market_contracts AS contract ON contract.market_id = market.id AND contract.role = 'comet'
+       LEFT JOIN inactive_markets AS decision
+         ON decision.chain_id = network.chain_id
+        AND decision.comet_address = contract.address
+       WHERE state.singleton_id = 1
+       ORDER BY network.chain_id, market.deployment_key`,
+  kept: `SELECT decision.chain_id AS chain_id, decision.comet_address AS comet_address,
+              decision.is_inactive AS is_inactive, decision.updated_at AS updated_at, decision.updated_by AS updated_by
+       FROM inactive_markets AS decision
+       WHERE NOT EXISTS (
+         SELECT 1
+         FROM registry_state AS state
+         JOIN registry_networks AS network
+           ON network.registry_version_id = state.active_version_id AND network.chain_id = decision.chain_id
+         JOIN markets AS market
+           ON market.registry_version_id = state.active_version_id AND market.network_id = network.id
+         JOIN market_contracts AS contract
+           ON contract.market_id = market.id AND contract.role = 'comet' AND contract.address = decision.comet_address
+         WHERE state.singleton_id = 1
+       )
+       ORDER BY decision.chain_id, decision.comet_address`,
+};
+
 function recording(db: D1Database): { db: D1Database, prepared: string[] } {
   const prepared: string[] = [];
   const wrapped = new Proxy(db, {
@@ -421,6 +513,10 @@ const KINDS: Array<[ kind: DecisionKindUnderTest, statements: Record<string, str
     [ 'a read of one decision', db => readCollateral(db, HIDDEN_COLLATERAL_KIND, collateralOf(HIDDEN_COLLATERALS)), [ 'states', 'history' ] ],
     [ 'the export',             db => exportCollaterals(db, HIDDEN_COLLATERAL_KIND), [ 'pointer', 'listed', 'kept' ] ],
     [ 'the decisions in force', db => HIDDEN_RECORD.read(db), [ 'marked' ] ],
+  ] ],
+  [ INACTIVE_MARKETS, INACTIVE_MARKET_STATEMENTS, [
+    [ 'a read of one decision', db => readInactiveMarket(db, { chainId: 1, cometAddress: INACTIVE_MARKETS.subject.cometAddress }), [ 'states', 'history' ] ],
+    [ 'the export',             db => exportInactiveMarkets(db), [ 'pointer', 'listed', 'kept' ] ],
   ] ],
 ];
 

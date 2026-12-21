@@ -13,7 +13,7 @@ import { registryWorker } from '../../util/registry-worker.js';
 import { ADMIN_TOKEN } from '../../util/test-env.js';
 
 import type { DecisionKindUnderTest } from './decision-scenarios.js';
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
+import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 /*
  * What protects the administrative API, exercised through the worker: the
@@ -307,7 +307,7 @@ type RouteRow = { method: string, path: string, body?: unknown, role: Role };
  * With nothing on, a read answers that nothing is, and a command is refused
  * for its empty body.
  */
-const DECISION_KINDS = [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS ];
+const DECISION_KINDS = [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS ];
 
 const decisionRows = (kind: DecisionKindUnderTest): RouteRow[] => [
   { method: 'GET',   path: kind.path(1, kind.subject),           role: 'reader' },
@@ -382,9 +382,9 @@ t.test('a token reaches the routes of its role and of every role before it, and 
 });
 
 /*
- * A decision about a token or a collateral changes what the API serves as
- * soon as it is made, and needs nobody's approval, so only an admin makes
- * one, and its audit names the token it was made with. A reader and an
+ * A decision about a token, a collateral or a market changes what the API
+ * serves as soon as it is made, and needs nobody's approval, so only an admin
+ * makes one, and its audit names the token it was made with. A reader and an
  * operator read the decisions, export a kind's list and review it, and are
  * refused setting a decision or applying a list, whatever the request holds.
  */

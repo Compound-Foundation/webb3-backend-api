@@ -1317,12 +1317,12 @@ read, an overlay, a move of the active version — carries its own code in
 a database that could not be reached, and a database without the migration of
 the tables a route reads — the token policies' on the token policy routes,
 the deprecated collaterals' on `/active`, the market reads and the deprecated
-collateral routes, and the hidden collaterals' on the same reads and the
-hidden collateral routes — are a `503`, here as on every endpoint
-([Errors](#errors)): those are the answers worth trying again, but for a move
-or an approval, which may have been made all the same:
-`GET …/versions/{version_id}` lists it if it was, and is where to look before
-sending it again.
+collateral routes, the hidden collaterals' on the same reads and the hidden
+collateral routes, and the inactive markets' (`0009`) on the inactive market
+routes alone — are a `503`, here as on every endpoint ([Errors](#errors)):
+those are the answers worth trying again, but for a move or an approval,
+which may have been made all the same: `GET …/versions/{version_id}` lists it
+if it was, and is where to look before sending it again.
 
 Every `CONFLICT` names in `details.code` the conflict it met, which is what a
 script matches; the message says the same to a person, and may change. An
@@ -1345,7 +1345,8 @@ overlay write below is any of `PUT …/overlay` and `PUT …/overlays`:
 | `REWARD_FEED_WITHOUT_REWARD` | an overlay write | a market's document names a `rewardPriceFeed`, and its rewards contract names no reward token |
 | `TOKEN_LEFT_REGISTRY` | `PATCH …/policy`, `POST …/token-policies/apply` | a version without the token, or without a token of the list, was activated while it was being written |
 | `COLLATERAL_LEFT_REGISTRY` | `PATCH …/deprecated`, `POST …/deprecated-collaterals/apply`, `PATCH …/hidden`, `POST …/hidden-collaterals/apply` | a version whose market does not take the collateral, or a collateral of the list, was activated while it was being written |
-| `DECISION_CHANGED` | `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply`, `POST …/hidden-collaterals/apply` | someone else changed a decision of the list while it was being applied |
+| `MARKET_LEFT_REGISTRY` | `PATCH …/inactive`, `POST …/inactive-markets/apply` | a version without the market, or without a market of the list, was activated while it was being written |
+| `DECISION_CHANGED` | `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply`, `POST …/hidden-collaterals/apply`, `POST …/inactive-markets/apply` | a decision apply found already as the list says, and so only checked, was no longer so when the list was written |
 
 Public reads carry `X-Registry-Version` and `X-Registry-Checksum`, which a
 browser can read. Every one of them is cacheable by its version, carries
@@ -1420,19 +1421,19 @@ registry's state or of who changed it.
 Each token has a name and a role. The name is who holds the token, and every
 change the token makes is recorded under it: the `actor` of an approval, an
 activation, a rollback, an overlay event or the event of a decision about a
-token or a collateral, the `updatedBy` of that decision, the `requestedBy` of
-an import it asks for and the `createdBy` of that import's version, and the
-name in a cancelled run's `cancelled by <name>: <reason>`. A validation,
-which decides nothing, is the one command that records no name: it records
-the checks it ran. The role is what the token may call, and each role may
-call everything the one before it may:
+token, a collateral or a market, the `updatedBy` of that decision, the
+`requestedBy` of an import it asks for and the `createdBy` of that import's
+version, and the name in a cancelled run's `cancelled by <name>: <reason>`.
+A validation, which decides nothing, is the one command that records no
+name: it records the checks it ran. The role is what the token may call,
+and each role may call everything the one before it may:
 
 | Role | May call |
 |---|---|
 | `monitor` | `GET /registry/v1/admin/status` |
-| `reader` | every `GET` under `/registry/v1/admin`, and the reviews of a list of decisions, which write nothing: `POST …/token-policies/review`, `POST …/deprecated-collaterals/review` and `POST …/hidden-collaterals/review` |
+| `reader` | every `GET` under `/registry/v1/admin`, and the reviews of a list of decisions, which write nothing: `POST …/token-policies/review`, `POST …/deprecated-collaterals/review`, `POST …/hidden-collaterals/review` and `POST …/inactive-markets/review` |
 | `operator` | besides, `POST …/sync`, `POST …/sync-runs/{sync_run_id}/cancel`, and the overlay writes: `PUT …/networks/{chain_id}/overlay`, `PUT …/markets/{chain_id}/{deployment_key}/overlay` and `PUT …/overlays` |
-| `admin` | besides, `POST …/validate`, `POST …/approve`, `POST …/activate` and `POST …/rollback`, and the decisions about tokens and collaterals: `PATCH …/policy`, `PATCH …/deprecated`, `PATCH …/hidden`, `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply` and `POST …/hidden-collaterals/apply` |
+| `admin` | besides, `POST …/validate`, `POST …/approve`, `POST …/activate` and `POST …/rollback`, and the decisions about tokens, collaterals and markets: `PATCH …/policy`, `PATCH …/deprecated`, `PATCH …/hidden`, `PATCH …/inactive`, `POST …/token-policies/apply`, `POST …/deprecated-collaterals/apply`, `POST …/hidden-collaterals/apply` and `POST …/inactive-markets/apply` |
 
 `POST …/validate` is not the only way a version validates: an import that is
 not held for review validates its draft by itself once it completes, whoever
@@ -1451,10 +1452,10 @@ activated, if that is older. Going further back is another rollback, and
 going anywhere else is an activation. Every approval, and every move that
 changes what is served, is announced (below).
 
-A decision about a token or a collateral is one admin's: a token marked
-strategic, a collateral marked deprecated or hidden, one at a time or by a
-list applied. It takes effect as soon as it is made, needs nobody's approval,
-and is not announced.
+A decision about a token, a collateral or a market is one admin's: a token
+marked strategic, a collateral marked deprecated or hidden, a market marked
+inactive, one at a time or by a list applied. It takes effect as soon as it
+is made, needs nobody's approval, and is not announced.
 
 An environment lists its tokens in the secret `COMET_REGISTRY_ADMIN_TOKENS`
 ([REGISTRY_RUNBOOK.md](./REGISTRY_RUNBOOK.md#the-admin-tokens)), and takes
@@ -1496,15 +1497,17 @@ commands:
 - Then, once its token is checked and its role reaches the route, by its
   token: 30 a minute for each token and each family of routes. Every read
   shares one budget, and each kind of command has one of its own.
-  `POST …/token-policies/review`, `POST …/deprecated-collaterals/review` and
-  `POST …/hidden-collaterals/review`, which write nothing, count as reads;
+  `POST …/token-policies/review`, `POST …/deprecated-collaterals/review`,
+  `POST …/hidden-collaterals/review` and `POST …/inactive-markets/review`,
+  which write nothing, count as reads;
   the decisions an administrator makes about what the app offers and what
   discovery shows — `PATCH …/policy`, `POST …/token-policies/apply`,
   `PATCH …/deprecated`, `POST …/deprecated-collaterals/apply`,
-  `PATCH …/hidden` and `POST …/hidden-collaterals/apply` — share one
-  `policy` budget. The budgets are the token's: a monitor polling the status
-  with a token of its own spends nothing of an operator's, and callers who
-  share a token share its budgets.
+  `PATCH …/hidden`, `POST …/hidden-collaterals/apply`, `PATCH …/inactive`
+  and `POST …/inactive-markets/apply` — share one `policy` budget. The
+  budgets are the token's: a monitor polling the status with a token of its
+  own spends nothing of an operator's, and callers who share a token share
+  its budgets.
 
 Past either budget the answer is `429` `RATE_LIMITED`, saying in
 `Retry-After` how many seconds to wait, and in its message which budget ran
@@ -1532,10 +1535,10 @@ bytes, and twice the guesses come no nearer to one.
 
 A command's body is at most 64 KiB — 512 KiB for `PUT …/overlays`, and 1 MiB
 for `POST …/token-policies/review`, `POST …/deprecated-collaterals/review`,
-`POST …/hidden-collaterals/review` and their `…/apply` — and a larger one is
-refused with `413`. A `reason`, wherever a command takes one, is at most 1,000
-characters and holds no NUL character: a longer one, or one with a NUL, is
-refused with `400`.
+`POST …/hidden-collaterals/review`, `POST …/inactive-markets/review` and their
+`…/apply` — and a larger one is refused with `413`. A `reason`, wherever a
+command takes one, is at most 1,000 characters and holds no NUL character: a
+longer one, or one with a NUL, is refused with `400`.
 
 The body is JSON, sent as `application/json` or as a `+json` type such as
 `application/merge-patch+json`, or without a `Content-Type`. The type is read
@@ -1551,8 +1554,8 @@ before it goes live: nothing holds the activation back until it has. Nothing
 else is: not a move that changed nothing or was refused, nor a refused
 approval, an import, a validation, a cancel or an overlay write, whose
 changes the approval and the move that switches them on report, nor a
-decision about a token or a collateral. Once the move or the approval has
-committed, the worker posts:
+decision about a token, a collateral or a market. Once the move or the
+approval has committed, the worker posts:
 
 ```json
 {
@@ -2972,10 +2975,10 @@ done. A list is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its tokens activated while the list is being
-  written answers `409` with `TOKEN_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  tokens is activated while it is being written (`TOKEN_LEFT_REGISTRY`), or if
+  a decision apply found already as the list says, and so only checks, is no
+  longer so when the list is written (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -3230,10 +3233,11 @@ is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its collaterals activated while the list is being
-  written answers `409` with `COLLATERAL_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  collaterals is activated while it is being written
+  (`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the
+  list says, and so only checks, is no longer so when the list is written
+  (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -3518,10 +3522,11 @@ list is applied completely or not at all:
 
 - a list with any `problem` answers `422`, naming each such row in
   `details.problems`, and writes nothing;
-- a version without one of its collaterals activated while the list is being
-  written answers `409` with `COLLATERAL_LEFT_REGISTRY`, and a decision of the
-  list changed by someone else meanwhile `409` with `DECISION_CHANGED`; either
-  writes nothing.
+- a list answers `409` and writes nothing if a version without one of its
+  collaterals is activated while it is being written
+  (`COLLATERAL_LEFT_REGISTRY`), or if a decision apply found already as the
+  list says, and so only checks, is no longer so when the list is written
+  (`DECISION_CHANGED`).
 
 The list is compared with the decisions in force when it is applied, not when
 it was reviewed, so review it right before applying it: a decision someone
@@ -3576,3 +3581,282 @@ fields they decide, `is_hidden` and `hidden_in`, and without
 where the other decisions settle it, on a collateral its Comet has deprecated
 and on one that is not strategic and is worth less than the threshold in its
 market ([Collateral tokens](#collateral-tokens)).
+
+## `PATCH /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/inactive`
+### description:
+
+Marks a market inactive, or takes that decision back. An inactive market is
+one the app takes no new deposits or loans in and lists apart, while those who
+hold positions in it still withdraw and repay; the decision is how the app
+tells it apart, in place of a list of chains of its own. No public read
+carries it, and nothing the registry serves changes: no `ETag` moves, and the
+market's collaterals are decided and valued as any market's. Under
+`/registry/v1/admin/`, only the inactive market routes answer it, as
+`isInactive`.
+
+It is not the market's `status`, which a registry version sets: a market
+marked inactive keeps its status, `enabled` as a rule, and one whose status is
+`deprecated` is not inactive unless it is marked so. A `disabled` market is
+served by no read, and would cut off those who hold positions in it, so a
+market the app should list apart is marked inactive, never disabled
+([Marking a market inactive](./REGISTRY_RUNBOOK.md#marking-a-market-inactive)).
+
+A decision belongs to the market as the chain knows it — a chain id and the
+Comet's address — and not to a registry version, as a decision about a
+collateral does: it survives every activation, and a version that drops the
+market and a later one that brings it back bring the decision back with it.
+The chain is part of it: one Comet can stand at the same address on two
+chains, and is two markets, decided apart. It is decided only for a market
+the active version holds, of any status: a chain the version does not hold,
+or a Comet no market of that chain has there, answers `404`, and no active
+version answers `503 REGISTRY_NOT_ACTIVE`. A decision is about one market at
+a time: nothing marks every market of a chain, and the default market is
+decided about as any other. The address may be in any case; it is stored and
+answered lowercase.
+
+A change takes an `admin` token, whose name the audit records as its actor,
+and takes effect as soon as it is made: it needs nobody's approval, and is
+not announced ([Registry v1](#registry-v1)).
+
+The body is exactly a boolean and the reason, which is required and stored
+with the audit event beside the actor:
+
+```json
+{ "isInactive": true, "reason": "Inactive market the app listed apart by its own list of chains until the registry served it" }
+```
+
+```json
+{
+  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
+  "chainId": 534352,
+  "cometAddress": "0xb2f97c1bd3bf02f5e74d13f02e3e26f93d77ce44",
+  "isInactive": true,
+  "changed": true,
+  "updatedAt": "2026-10-28T10:00:00.000Z"
+}
+```
+
+A market nobody has decided about is not inactive. Asking for the decision
+already in force answers `changed: false`, writes no decision or event and
+keeps `updatedAt`, so a request sent again changes nothing while that
+decision holds. Sent after someone has decided otherwise, it takes their
+decision back: after an answer that was lost, read the decision with `GET` on
+the same path, which lists who made each change and when, before sending it
+again. `updatedAt` is `null` for a market nobody has ever decided about. A
+change is committed with its audit event before it is answered, and the
+answer names the version it was checked against, in the body and in
+`X-Registry-Version`. If a version without the market is activated while the
+change is being written, the write is rolled back, event and all, and the
+request answers `409` with `MARKET_LEFT_REGISTRY`.
+
+It answers, besides:
+
+- `400` for a chain id or an address that is not one, a body with any other
+  member (`unexpected properties: …`), `isInactive must be a boolean`, and a
+  missing, blank, longer than 1,000 characters or NUL-holding reason;
+- `401` without a token the environment lists, `403` with a `reader` one,
+  `405` with `Allow: GET, PATCH, OPTIONS` for another method, `413` for a
+  body past 64 KiB, and `429` past the `policy` budget, which it shares with
+  every decision command;
+- `503 UPSTREAM_UNAVAILABLE` when the database does not answer, or has no
+  migration `0009` yet (below).
+
+```sh
+$ curl --disable -X PATCH 'localhost:8787/registry/v1/admin/networks/534352/markets/0xB2f97c1Bd3bf02f5e74d13f02E3e26F93D77CE44/inactive' \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"isInactive": true, "reason": "Inactive market the app listed apart by its own list of chains until the registry served it"}'
+```
+
+## `GET /registry/v1/admin/networks/{chain_id}/markets/{comet_address}/inactive`
+### description:
+
+One market's inactive decision and the changes that led to it, at most 100,
+newest first in the order they were committed, so the first is always the
+change that set the decision in force. `previousIsInactive` is `null` for the
+first decision about a market.
+
+`inActiveVersion` says whether the active version holds the market, whatever
+its status. It is not whether the market is inactive, which `isInactive`
+says, nor whether a version is active. A decision stays readable while the
+active version does not hold the market, with `inActiveVersion: false`; it
+applies again once a version that holds it is activated and serves it. Only a
+market the active version does not hold and nobody has decided about answers
+`404`.
+
+```json
+{
+  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
+  "chainId": 534352,
+  "cometAddress": "0xb2f97c1bd3bf02f5e74d13f02e3e26f93d77ce44",
+  "inActiveVersion": true,
+  "isInactive": true,
+  "updatedAt": "2026-10-28T10:00:00.000Z",
+  "updatedBy": "alice",
+  "events": [
+    {
+      "id": "3b8f2c1d-5e6a-4f7b-8c9d-0e1f2a3b4c5d",
+      "previousIsInactive": null,
+      "isInactive": true,
+      "actor": "alice",
+      "reason": "Inactive market the app listed apart by its own list of chains until the registry served it",
+      "createdAt": "2026-10-28T10:00:00.000Z"
+    }
+  ]
+}
+```
+
+## `GET /registry/v1/admin/inactive-markets`
+### description:
+
+Every market of the active version with the inactive decision in force, as a
+list review and apply take back: the file an operator edits instead of
+writing Comets by hand. Rows are ordered by chain, then by deployment key,
+and a disabled market is listed too: a decision about one applies once the
+market is served. The rows are under `inactiveMarkets`, so that no other
+kind's review takes the file: one sent to another kind's review or apply is
+refused with `400`, `unexpected properties: …`, and so is another kind's
+file sent here.
+
+`retained` lists the decisions kept for markets the active version does not
+hold on their chain, each with when and by whom it was made. Each applies
+again as soon as a version that holds the market, and serves it, is
+activated, so it is worth reviewing before one is.
+
+```json
+{
+  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
+  "reason": null,
+  "inactiveMarkets": [
+    { "chainId": 1, "cometAddress": "0xc3d688b66703497daa19211eedff47f25384cdc3", "deploymentKey": "usdc", "isInactive": false },
+    { "chainId": 130, "cometAddress": "0x2c7118c4c88b9841fcf839074c26ae8f035f2921", "deploymentKey": "usdc", "isInactive": true }
+  ],
+  "retained": []
+}
+```
+
+## `POST /registry/v1/admin/inactive-markets/review`
+### description:
+
+What applying a list would change, row by row, without writing anything. The
+body is a list as the export answers it, edited, of 1 to 500 rows and at most
+1 MiB:
+
+- `inactiveMarkets[]`: `chainId`, `cometAddress` (in any case) and
+  `isInactive` are required; `deploymentKey` is optional and only checked — a
+  market the active version calls by another key is reported as the mistake
+  it usually is; `reason` is optional. A row takes no other member: a
+  `tokenAddress` or a `symbol`, which a list of collaterals has, is refused.
+- `reason` at the top is the reason for every row that changes and has none
+  of its own. A row that changes a decision needs one or the other; a row that
+  leaves its market as it is needs neither.
+- `registryVersion` and `retained` say where the list was exported from and
+  what the active version does not hold, and are not read: a decision belongs
+  to no version.
+
+An export longer than that is reviewed and applied in parts, each a list of
+at most 500 rows: a market a list does not name keeps its decision.
+
+`registry/seed/production.inactive-markets.json` is such a list, the first
+one an environment applies
+([The initial list of inactive markets](./REGISTRY_RUNBOOK.md#the-initial-list-of-inactive-markets)).
+
+A malformed body answers `400`, `the list of inactive markets is invalid`,
+with every problem of every row in `details.problems` — `row 2 has unexpected
+properties: tokenAddress`, `row 3: cometAddress must be an address`,
+`row 6 repeats row 5 (chain 1, 0x…)` — and a body without 1 to 500 rows
+`inactiveMarkets must be a list of 1 to 500 decisions`. A well-formed one
+answers `200`, with each row's `problem` in place of refusing:
+
+```json
+{
+  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
+  "summary": { "change": 1, "unchanged": 0, "problems": 0 },
+  "inactiveMarkets": [
+    {
+      "row": 1,
+      "chainId": 130,
+      "cometAddress": "0x2c7118c4c88b9841fcf839074c26ae8f035f2921",
+      "deploymentKey": "usdc",
+      "current": false,
+      "requested": true,
+      "action": "change",
+      "reason": "Inactive market the app listed apart by its own list of chains until the registry served it",
+      "problem": null
+    }
+  ]
+}
+```
+
+A `problem` is one of: a chain the active version does not hold
+(`chain 130 is not part of the active registry`), a Comet no market of that
+chain has there (`0x… is not a market of the active registry on chain 1`),
+a deployment key that names another market
+(`the list names 0x… usdt, which the active registry calls usdc`), or a
+change without a reason (`0x… (usdc) changes, and needs a reason: its own or
+the list's`).
+
+## `POST /registry/v1/admin/inactive-markets/apply`
+### description:
+
+Applies a list — the same body as review — in one transaction, as
+`POST …/hidden-collaterals/apply` applies one: every decision it changes is
+written with its own audit event, and the transaction requires every row, the
+unchanged ones included, to hold what the list says once it is done. A list is
+applied completely or not at all:
+
+- a list with any `problem` answers `422`, `<n> row(s) of the list cannot be
+  applied; nothing was written`, naming each such row in `details.problems`
+  as `{ row, chainId, cometAddress, problem }`, and writes nothing;
+- a list answers `409` and writes nothing if a version without one of its
+  markets is activated while it is being written (`MARKET_LEFT_REGISTRY`), or
+  if a decision apply found already as the list says, and so only checks, is
+  no longer so when the list is written (`DECISION_CHANGED`).
+
+The list is compared with the decisions in force when it is applied, not when
+it was reviewed, so review it right before applying it: a decision someone
+made in between is changed like any other row the list contradicts, and shows
+in the answer as a change. A list of only the rows the review shows as
+changes, which is what the runbook applies
+([A reviewed list of inactive markets](./REGISTRY_RUNBOOK.md#a-reviewed-list-of-inactive-markets)),
+leaves every other decision as it is. A row the comparison finds unchanged is
+not written, only checked, so a decision made on that market while the list is
+being written is never reverted by it. Applying the same list again changes
+nothing while its decisions hold. After an answer that was lost, review the
+list again rather than apply it: rows the apply wrote show as unchanged, and
+for a row still shown as a change, its decision's `GET` tells whether someone
+decided it since. It spends the `policy` budget, as every decision command
+does.
+
+```json
+{
+  "registryVersion": { "id": "d9698ddd-ab86-46bc-a412-c71df7d20414", "checksum": "…" },
+  "summary": { "changed": 1, "unchanged": 0 },
+  "inactiveMarkets": [
+    {
+      "row": 1,
+      "chainId": 130,
+      "cometAddress": "0x2c7118c4c88b9841fcf839074c26ae8f035f2921",
+      "deploymentKey": "usdc",
+      "isInactive": true,
+      "changed": true,
+      "updatedAt": "2026-10-28T10:00:00.000Z"
+    }
+  ]
+}
+```
+
+```sh
+$ curl --disable -X POST 'localhost:8787/registry/v1/admin/inactive-markets/apply' \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    --data @inactive-markets.json
+```
+
+When an environment is brought up, the first list is applied right after its
+first version is activated
+([The initial list of inactive markets](./REGISTRY_RUNBOOK.md#the-initial-list-of-inactive-markets)):
+the markets of the chains the app listed apart by its own list.
+
+Every inactive market route answers `503 UPSTREAM_UNAVAILABLE` naming the D1
+migrations when the environment's database does not have migration `0009`
+yet — a release deployed before its migration. Nothing else reads the
+decisions, so every other route answers as before.

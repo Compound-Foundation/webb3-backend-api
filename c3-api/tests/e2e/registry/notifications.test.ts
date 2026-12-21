@@ -13,7 +13,7 @@ import type { RegistryDatabase } from '../../util/registry-database.js';
 import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
 import { makeTestEnv } from '../../util/test-env.js';
 
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
+import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 import '../../../shim/node-self.js';
 
@@ -469,17 +469,17 @@ t.test('an approval refused is not announced', async t => {
 });
 
 /*
- * A decision about a token or a collateral takes effect at once and is one
- * admin's (decision-handlers.ts): nothing announces it, whether it is set on
- * its own or a list that changes it is applied.
+ * A decision about a token, a collateral or a market takes effect at once and
+ * is one admin's (decision-handlers.ts): nothing announces it, whether it is
+ * set on its own or a list that changes it is applied.
  */
-t.test('a decision about a token or a collateral is not announced', async t => {
+t.test('a decision about a token, a collateral or a market is not announced', async t => {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
   const env = await envWith(registry);
   const { posted } = webhook(t);
 
-  for (const kind of [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS ]) {
+  for (const kind of [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, INACTIVE_MARKETS ]) {
     const set = invocation();
     const decided = await C3Api.fetch(new Request(`https://api.test.local${kind.path(1, kind.subject)}`, {
       method:  'PATCH',
