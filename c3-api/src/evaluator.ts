@@ -22,8 +22,13 @@ interface Context {
   flags: Flags.SomeFlags;
   // a custom cache may be passed in, but typically should not be.
   cache?: Cache.Cache;
-  // what the computation cache leaves to finish after the answer: its writes to KV (Cache.Layers)
-  defer?: (task: Promise<unknown>) => void;
+  /*
+   * Keeps work alive past the response, which the runtime otherwise cancels
+   * once the request has answered. Every request has one: without an
+   * execution context, as a test calls the worker, the entrypoint answers
+   * only once that work is done.
+   */
+  waitUntil: (work: Promise<unknown>) => void;
 }
 
 /*
@@ -104,7 +109,7 @@ function preInstantiate<Scope extends Compute.Spec>(
           ),
           context.debug,
         ),
-      ], context.debug, context.defer),
+      ], context.debug, context.waitUntil),
       ...context,   // spread comes last: may overwrite cache value
       ...overrides, // finally, optional overrides may overwrite anything
     });

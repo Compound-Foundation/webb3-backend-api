@@ -1,4 +1,3 @@
-import * as Fallible     from '../../lib/fallible/fallible.js';
 import * as KnownNetwork from '../../lib/well-known/networks/network.js';
 
 import { canonicalJson } from '../../lib/canonical-json.js';
@@ -24,9 +23,11 @@ import {
   RegistryAnnotation,
   RegistryComet,
   RegistrySnapshotV1,
+  ServedMarket,
   TokenV1,
   checksumAddress,
 } from '../../lib/model/comet-registry.js';
+import { feedContract, tokenContract } from '../../lib/model/registry-contracts.js';
 
 /*
  * The request catalog: one activated snapshot, materialized into the contract
@@ -41,14 +42,6 @@ import {
  * versions can describe the same address with different metadata.
  */
 
-/*
- * A market the API serves: one that is not disabled, with its Comet, which
- * is what it is addressed and keyed by. Validation refuses a market that does
- * not declare its Comet (comet-contract-declared), so of a validated version
- * only the disabled markets are left out.
- */
-type ServedMarket = MarketV1 & { contracts: MarketV1['contracts'] & { comet: Address } };
-
 type CatalogMarket = {
   chainId:       number,
   network:       KnownNetwork.Name,
@@ -57,13 +50,28 @@ type CatalogMarket = {
   comet:         RegistryComet,
 };
 
+/*
+ * A market the version holds without serving it, as governance names it: its
+ * Comet, which carries its base though no computation takes it, and the
+ * tokens it names and the feeds it reads, at the scale the version read for
+ * each, with, where its network serves no market, the replacement feed of
+ * each remap of the network that still applies.
+ */
+type UnservedMarket = {
+  comet:  Contract,
+  tokens: Contract<StandaloneContract<ERC20>>[],
+  feeds:  Contract<StandaloneContract<PriceFeed>>[],
+};
+
 type Catalog = {
   versionId: string,
   checksum:  string,
   /*
    * Until when the catalog describes its version as it applies: the moment
-   * the next price exception it applies expires, or null when none will. A
-   * catalog kept past it would go on applying an exception that has expired.
+   * the next price exception it applies expires, or the next remap whose
+   * replacement it names on a network that serves no market, or null when
+   * none will. A catalog kept past it would go on applying an exception, or
+   * naming a replacement, that has expired.
    */
   validUntil: number | null,
   /*
@@ -89,14 +97,13 @@ type Catalog = {
    * resolve one.
    */
   markets(): CatalogMarket[],
-  // the networks the API serves: those with a market it may resolve
-  networks(): NetworkV1[],
   marketAt(network: KnownNetwork.Name, cometAddress: Address): CatalogMarket | null,
   marketsOn(network: KnownNetwork.Name): CatalogMarket[],
   /*
-   * Every token of a version, by network and address: base, collateral, and
-   * reward assets alike. A transaction log names a token by address only, so
-   * this is what turns one into a symbol and a scale.
+   * Every token of the version's markets that are not disabled, by network
+   * and address: base, collateral, and reward assets alike. A transaction log
+   * names a token by address only, so this is what turns one into a symbol
+   * and a scale.
    */
   tokenAt(network: KnownNetwork.Name, address: Address): TokenV1 | null,
   baseTokenAt(network: KnownNetwork.Name, cometAddress: Address): TokenV1 | null,
@@ -107,62 +114,32 @@ type Catalog = {
    */
   renamedSymbolAt(network: KnownNetwork.Name, address: Address): string | null,
   /*
-   * The markets of the version that markets() leaves out, disabled ones, as
-   * contracts that only name them, by the name a served market has. A
-   * proposal names a market whatever the version says of it — it sets one up
-   * before it is served, and retires one no longer served — so governance
-   * names these too. Nothing else may resolve a market through them.
+   * The markets of the version that markets() leaves out, disabled ones, each
+   * as its Comet, by the name a served market has and with its base, and with
+   * the tokens it names and the feeds it reads. A proposal names a market
+   * whatever the version says of it — it sets one up before it is served, and
+   * retires one no longer served — so governance names these too, and their
+   * tokens and feeds as it names a served market's, and, where their network
+   * serves no market, the replacement feed of each of its remaps that still
+   * applies, which no served market names there. Nothing else may resolve a
+   * market through them.
    */
-  unservedMarkets(): Contract[],
+  unservedMarkets(): UnservedMarket[],
 };
 
 function networkName(network: NetworkV1): KnownNetwork.Name | null {
-  const known = KnownNetwork.lookup({ name: network.key });
-  return Fallible.isFailure(known) ? null : (network.key as KnownNetwork.Name);
+  return KnownNetwork.castName(network.key) ? network.key : null;
 }
 
 /*
  * An address as a contract carries it, and so as every response echoes it:
  * checksummed, the form the API answered with before the registry. The
  * registry stores addresses lowercased, and every lookup and cache key keeps
- * comparing that form.
+ * comparing that form. Tokens and feeds are materialized the same way
+ * (registry-contracts.ts).
  */
 function shown(address: Address): Address {
   return checksumAddress(address) as Address;
-}
-
-/*
- * A token as the contract shapes carry it. The registry's `name` goes into
- * `description`, which is where the static constants put the human name of a
- * token ("USD Coin" beside the symbol "USDC") and where the market rewards
- * computation reads it from. `displayName` stays unset, so a token still
- * reads as its symbol wherever a contract is named.
- */
-function erc20(
-  network: KnownNetwork.Name,
-  token: TokenV1,
-  creationBlock: number,
-): Contract<StandaloneContract<ERC20>> {
-  return ERC20(token.symbol, {
-    network,
-    address:     shown(token.address),
-    decimals:    token.decimals,
-    description: token.name,
-    block:       { number: creationBlock },
-  }) as unknown as Contract<StandaloneContract<ERC20>>;
-}
-
-function priceFeed(
-  network: KnownNetwork.Name,
-  feed: PriceFeedV1,
-  creationBlock: number,
-): Contract<StandaloneContract<PriceFeed>> {
-  return PriceFeed({
-    network,
-    address:  shown(feed.address),
-    decimals: feed.decimals,
-    block:    { number: creationBlock },
-  }) as unknown as Contract<StandaloneContract<PriceFeed>>;
 }
 
 /*
@@ -206,10 +183,12 @@ function marketDigest(market: MarketV1, priceExceptions: PriceExceptionV1[]): st
 /*
  * Whether the API serves a market. A disabled market is not served: the
  * version keeps it for diagnostics, and nothing the API serves may resolve
- * through it, its tokens included. A deprecated one is, because positions
- * and history in it must stay reachable. Every read of a version asks this;
- * validation judges a candidate's markets by their status alone, and
- * /admin/status asks the same in SQL (candidate-drops-markets).
+ * through it, its tokens included, but the descriptions of proposal actions
+ * that name it, its tokens or its feeds (unservedMarkets). A deprecated one
+ * is, because positions and history in it must stay reachable. Every read
+ * of a version asks this; validation judges a candidate's markets by their
+ * status alone, and /admin/status asks the same in SQL
+ * (candidate-drops-markets).
  */
 function isServed(market: MarketV1): market is ServedMarket {
   return market.status !== 'disabled' && market.contracts.comet !== null;
@@ -251,13 +230,7 @@ function cometOf(
   annotation: Omit<RegistryAnnotation, 'digest' | 'market'>,
 ): RegistryComet {
   const block = market.creationBlock;
-  const base  = {
-    asset:     erc20(network, market.baseAsset.token, block),
-    priceFeed: priceFeed(network, market.baseAsset.priceFeed, block),
-    ...(market.baseAsset.usdPriceFeed === null
-      ? {}
-      : { usdPriceFeed: priceFeed(network, market.baseAsset.usdPriceFeed, block) }),
-  };
+  const base  = baseOf(network, market);
 
   const rewardsContract = market.contracts.rewards;
   const rewardFeed      = market.rewardAsset?.priceFeed ?? null;
@@ -267,8 +240,8 @@ function cometOf(
       address: shown(rewardsContract),
       block:   { number: block },
     }),
-    ...(market.rewardAsset === null ? {} : { asset: erc20(network, market.rewardAsset.token, block) }),
-    ...(rewardFeed === null ? {} : { priceFeed: priceFeed(network, rewardFeed, block) }),
+    ...(market.rewardAsset === null ? {} : { asset: tokenContract(network, market.rewardAsset.token, block) }),
+    ...(rewardFeed === null ? {} : { priceFeed: feedContract(network, rewardFeed, block) }),
   };
 
   const address = market.contracts.comet;
@@ -288,6 +261,66 @@ function cometOf(
     registry: { ...annotation, digest, market },
     key:      () => `${address}@${digest}`,
   });
+}
+
+// a market's base asset and the feeds that price it, as its Comet carries them
+function baseOf(network: KnownNetwork.Name, market: MarketV1): Comet['base'] {
+  const block = market.creationBlock;
+  return {
+    asset:     tokenContract(network, market.baseAsset.token, block),
+    priceFeed: feedContract(network, market.baseAsset.priceFeed, block),
+    ...(market.baseAsset.usdPriceFeed === null
+      ? {}
+      : { usdPriceFeed: feedContract(network, market.baseAsset.usdPriceFeed, block) }),
+  };
+}
+
+/*
+ * A market the version holds without serving it, at its Comet, as governance
+ * names it: by its contract name, or its label where it has none, unless
+ * another market lists the Comet as a collateral, which then names it as
+ * that token (withUnservedMarkets). Its Comet carries its base, as a served
+ * market's does (cometOf), so that a cap or an amount of it is written as a
+ * token's is, at its base asset's decimals (tokenDecimalsOf); beside it, its
+ * base, reward and collateral tokens and every feed it reads, the reward
+ * token only where the market pays one and its feed only where the version
+ * prices it. A network that serves no market applies none of its exceptions,
+ * so no served market names the replacement a remap of it states
+ * (withRegistryContracts); its disabled markets name each one that still
+ * applies beside their own feeds (replacements), since a proposal may have
+ * made it a collateral's feed.
+ */
+function unservedMarketOf(
+  network: KnownNetwork.Name,
+  market: MarketV1,
+  comet: Address,
+  replacements: PriceFeedV1[],
+): UnservedMarket {
+  const block      = market.creationBlock;
+  const reward     = market.contracts.rewards === null ? null : market.rewardAsset;
+  const rewardFeed = reward?.priceFeed ?? null;
+  return {
+    comet: Comet({
+      network,
+      address:     shown(comet),
+      displayName: contractNameOf(market),
+      aliases:     [] as const,
+      block:       { number: block },
+      base:        baseOf(network, market),
+    }),
+    tokens: [
+      market.baseAsset.token,
+      ...(reward === null ? [] : [ reward.token ]),
+      ...market.collateralAssets.map(asset => asset.token),
+    ].map(token => tokenContract(network, token, block)),
+    feeds: [
+      market.baseAsset.priceFeed,
+      ...(market.baseAsset.usdPriceFeed === null ? [] : [ market.baseAsset.usdPriceFeed ]),
+      ...(rewardFeed === null ? [] : [ rewardFeed ]),
+      ...market.collateralAssets.map(asset => asset.priceFeed),
+      ...replacements,
+    ].map(feed => feedContract(network, feed, block)),
+  };
 }
 
 /*
@@ -369,7 +402,7 @@ function catalogOf(snapshot: RegistrySnapshotV1, now: Date = new Date()): Catalo
   const asOf = now.getTime();
   const markets: CatalogMarket[] = [];
   const networks: NetworkV1[]    = [];
-  // every token of the version, by network and lowercased address
+  // every token of the version's markets that are not disabled, by network and lowercased address
   const tokens = new Map<string, TokenV1>();
   const bases  = new Map<string, TokenV1>();
   /*
@@ -379,7 +412,7 @@ function catalogOf(snapshot: RegistrySnapshotV1, now: Date = new Date()): Catalo
    */
   const byComet = new Map<string, CatalogMarket>();
   const byNetworkMarkets = new Map<string, CatalogMarket[]>();
-  // the expiries still to come, each of which changes what the catalog applies
+  // the expiries still to come, each of which changes what the catalog applies or names
   const expiries: number[] = [];
   // what transaction history reads of each network, which its cache key is made of
   const historyKeys = new Map<string, string>();
@@ -425,16 +458,22 @@ function catalogOf(snapshot: RegistrySnapshotV1, now: Date = new Date()): Catalo
   /*
    * A network this API cannot name has no contracts to name a market among,
    * and a market without a Comet has no address to name, so neither is here.
+   * The remaps of a network that serves no market are named by its disabled
+   * markets (unservedMarketOf), and their expiries bound the catalog as a
+   * served network's exceptions do, so that one stops being named when it
+   * expires.
    */
-  const unserved: Contract[] = snapshot.networks.flatMap(network => {
+  const unserved: UnservedMarket[] = snapshot.networks.flatMap(network => {
     const name = networkName(network);
-    return name === null ? [] : network.markets.flatMap(market => (
-      isServed(market) || market.contracts.comet === null ? [] : [ UntypedContract('Comet', {
-        network:     name,
-        address:     shown(market.contracts.comet),
-        displayName: contractNameOf(market),
-        block:       { number: market.creationBlock },
-      }) ]
+    if (name === null) {
+      return [];
+    }
+    const remaps = network.markets.some(isServed) ? [] : applicableExceptions(network.priceExceptions, asOf)
+      .flatMap(exception => exception.kind === 'deprecated_price_remap' ? [ exception ] : []);
+    expiries.push(...remaps.map(expiryOf).filter((expiry): expiry is number => expiry !== null));
+    const replacements = remaps.map(remap => remap.replacementPriceFeed);
+    return network.markets.flatMap(market => (
+      isServed(market) || market.contracts.comet === null ? [] : [ unservedMarketOf(name, market, market.contracts.comet, replacements) ]
     ));
   });
 
@@ -445,7 +484,6 @@ function catalogOf(snapshot: RegistrySnapshotV1, now: Date = new Date()): Catalo
     key:           () => `registry:${snapshot.registryVersion.checksum.slice(0, 16)}`,
     historyKeyFor: network => `registry:${network}:${historyKeys.get(network) ?? 'none'}`,
     markets:       () => markets,
-    networks:      () => networks,
     tokenAt:     (network, address) => tokens.get(`${network}:${address.toLowerCase()}`) ?? null,
     baseTokenAt: (network, address) => bases.get(`${network}:${address.toLowerCase()}`) ?? null,
     renamedSymbolAt: (network, address) => renamed.get(`${network}:${address.toLowerCase()}`) ?? null,
@@ -455,5 +493,5 @@ function catalogOf(snapshot: RegistrySnapshotV1, now: Date = new Date()): Catalo
   };
 }
 
-export type { Catalog, CatalogMarket, RegistryComet, ServedMarket };
+export type { Catalog, CatalogMarket, RegistryComet, ServedMarket, UnservedMarket };
 export { catalogOf, isServed, servedNetworks };

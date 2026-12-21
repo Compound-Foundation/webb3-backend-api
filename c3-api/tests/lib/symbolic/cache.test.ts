@@ -1,5 +1,6 @@
 import t, { Test } from 'tap';
 
+import { consoleLines } from '../../util/console.js';
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 
 import type { Env }       from '../../../entrypoint.js';
@@ -71,10 +72,7 @@ t.test('WorkersKvCache supports custom JSON revivers', async t => {
  * configures it, and the warnings it writes.
  */
 function warnings(t: Test): { debug: Debug.Logger, lines: string[] } {
-  const lines: string[] = [];
-  const warn = console.warn;
-  console.warn = (...parameters: unknown[]) => { lines.push(parameters.map(String).join(' ')); };
-  t.teardown(() => { console.warn = warn; });
+  const lines = consoleLines(t, [ 'warn' ]);
   return { debug: Debug.MakeLogger([]).configure({}), lines };
 }
 
@@ -198,11 +196,11 @@ t.test('LayersCache hands over a write KV refuses, and what waits for it does no
 });
 
 /*
- * The cache a route evaluates with (src/evaluator.ts), given the `defer` the
- * entrypoint gives it: a value the route computed reaches KV after the
- * answer, under the evaluator the routes that read many markets use.
+ * The cache a route evaluates with (src/evaluator.ts), given the request's
+ * `waitUntil`: a value the route computed reaches KV after the answer, under
+ * the evaluator the routes that read many markets use.
  */
-t.test('a route\'s computation hands its writes to KV to the defer of its context', async t => {
+t.test('a route\'s computation hands its writes to KV to the waitUntil of its context', async t => {
   const store = MemoryKv({});
   const { kv, release } = heldKv(store);
   const deferred: Promise<unknown>[] = [];
@@ -212,7 +210,7 @@ t.test('a route\'s computation hands its writes to KV to the defer of its contex
       env:   { kv_mainnet: kv, MEMORY_CACHE_SEED: 'layers-defer-test' } as unknown as Env,
       debug: Debug.MakeLogger([]),
       flags: { evaluatorAlgorithm: 'workingset' },
-      defer: task => { deferred.push(task); },
+      waitUntil: task => { deferred.push(task); },
     },
     { getNum },
   );
@@ -222,7 +220,7 @@ t.test('a route\'s computation hands its writes to KV to the defer of its contex
   t.equal(await evaluate(pull1({ getNum: context })), 5);
   const key = kvKeyOf(await getNum.key('getNum-v1', context));
   t.equal(await store.get(key), null, 'the answer does not wait for KV');
-  t.ok(deferred.length > 0, 'the write is handed to defer');
+  t.ok(deferred.length > 0, 'the write is handed to waitUntil');
 
   release();
   await Promise.all(deferred);
