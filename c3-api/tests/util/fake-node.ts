@@ -21,7 +21,8 @@ import type { RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
  * value is 1.0 at eight decimals, a price among them, and so is what an
  * account holds and is owed, in the token the snapshot says the market pays.
  * `script` changes what one read answers — a value, a revert, an error of the
- * node, or a failure of the call — or what a block read does.
+ * node, or a failure of the call — or what a block read does, and can hold a
+ * request back.
  *
  * It is the one fake node of the Comet reads, so a read the computations
  * start to make is added here once. A read it does not know fails the test,
@@ -77,11 +78,14 @@ type NodeScript = {
   answer?: (read: Read) => unknown[] | NodeError | 'revert' | 'fail' | undefined,
   // what a read of a block answers in place of it: another block, null, as a node answers for a block it does not have, or an error
   block?:  (reference: number | 'latest') => Block | null | 'fail' | undefined,
+  // what a request waits for before it is answered
+  hold?:   (request: { network: string, calls: Call[] }) => Promise<unknown> | undefined,
 };
 
 type FakeNode = {
   fetch:    (input: string | Request, init?: RequestInit) => Promise<Response>,
-  requests: Array<{ network: string, calls: Call[] }>,
+  // each request, with the id of the request of the worker's it was made for (X-Request-Id), or null
+  requests: Array<{ network: string, calls: Call[], requestId: string | null }>,
 };
 
 const REVERTED: NodeError = { code: 3, message: 'execution reverted', data: '0x' };
@@ -153,7 +157,8 @@ function fakeNode(snapshot: RegistrySnapshotV1, latest: Block, script: NodeScrip
     const network = new URL(request.url).pathname.split('/')[1]!;
     const body = await request.json() as Call | Call[];
     const calls = body instanceof Array ? body : [ body ];
-    requests.push({ network, calls });
+    requests.push({ network, calls, requestId: request.headers.get('X-Request-Id') });
+    await script.hold?.({ network, calls });
     const responses = calls.map(call => answer(network, call));
     return new Response(JSON.stringify(body instanceof Array ? responses : responses[0]));
   };

@@ -55,6 +55,21 @@ reached, too:
 
 Any other value of `testnets` leaves them out, as it always has.
 
+## Request ids
+
+Every answer carries the id the worker gave its request, whatever it
+answers — a success, an error or a preflight. A script of another origin can
+read it in any answer but a preflight and those of the administrative routes,
+which have no CORS headers:
+
+```
+X-Request-Id: 4f6c1a2e-…
+```
+
+Quote it when you report a request: each call the request made to the node
+provider proxy carries it too, so the proxy's log names the request. The
+worker makes the id, and does not take one a client sends.
+
 ## Errors
 
 An error is answered as JSON in one envelope, whichever endpoint answers it:
@@ -64,14 +79,15 @@ An error is answered as JSON in one envelope, whichever endpoint answers it:
 ```
 
 `code` is what a client branches on, `message` is for a person, and
-`requestId` names the request in the worker's log: quote it when you report
-one. Every `5xx`, `401` and `403` answer is logged under it, and so is the
-outcome of every import an administrative sync runs; any other answer says
-all there is to say about it, and is not logged. `details`, when present,
-says more about the failure, such as the version a cursor was issued
-against. A path no endpoint matches is a `404` with the code `NOT_FOUND` —
-but one of four segments or more outside `/registry/v1/` is taken by the
-pattern of the market and governance endpoints,
+`requestId` is the request's id, the one `X-Request-Id` gives
+([Request ids](#request-ids)), which names the request in the worker's log:
+quote it when you report one. Every `5xx`, `401` and `403` answer is logged
+under it, and so is the outcome of every import an administrative sync runs;
+any other answer says all there is to say about it, and is not logged.
+`details`, when present, says more about the failure, such as the version a
+cursor was issued against. A path no endpoint matches is a `404` with the
+code `NOT_FOUND` — but one of four segments or more outside `/registry/v1/`
+is taken by the pattern of the market and governance endpoints,
 `/{resource}/{network}/{contract}/{endpoint}`, and answered as a malformed
 parameter of theirs is (below), with a `400` such as `Error: Bad network …`
 or `Error: Not a valid resource API`.

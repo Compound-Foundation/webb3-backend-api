@@ -5,6 +5,7 @@ import Quota      from './lib/quota.js';
 import * as Flags from './lib/flags.js';
 import * as Debug from './lib/debug-log.js';
 import { sentryOptions } from './lib/sentry.js';
+import { REQUEST_ID_HEADER, withRequestId } from './lib/request-id.js';
 
 import { route }      from './src/router.js';
 import * as Evaluator from './src/evaluator.js';
@@ -125,11 +126,11 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 /*
  * A response as it leaves the worker: with the CORS headers given, where the
- * router that answered leaves them to the entrypoint, and the security
- * headers over everything.
+ * router that answered leaves them to the entrypoint, the security headers
+ * over everything, and the id of the request it answers.
  */
-function secured(response: Response, cors: Record<string, string> = {}): Response {
-  for (const [ name, value ] of Object.entries({ ...cors, ...SECURITY_HEADERS })) {
+function secured(response: Response, requestId: string, cors: Record<string, string> = {}): Response {
+  for (const [ name, value ] of Object.entries({ ...cors, ...SECURITY_HEADERS, [REQUEST_ID_HEADER]: requestId })) {
     response.headers.set(name, value);
   }
   return response;
@@ -137,9 +138,8 @@ function secured(response: Response, cors: Record<string, string> = {}): Respons
 
 /*
  * What a request is answered with, whichever router answers it: its context,
- * the id it is answered under, what it may spend, and every computation the
- * legacy router's evaluators evaluate. The registry router is handed the
- * context and the id alone.
+ * what it may spend, and every computation the legacy router's evaluators
+ * evaluate. The registry router is handed the context alone.
  *
  * It takes the request's waitUntil, so no call can drop it by leaving it out.
  */
@@ -170,12 +170,6 @@ function prepare(env: Env, waitUntil: (work: Promise<unknown>) => void) {
   };
   return {
     context,
-    /*
-     * One id per request, made here: every error answer carries it, and so
-     * does the log line written about it, so a client's report leads to the
-     * line that explains it.
-     */
-    requestId: crypto.randomUUID(),
     quota,
     computations: {
       ...evm.applyIndexBias(
@@ -195,7 +189,11 @@ function prepare(env: Env, waitUntil: (work: Promise<unknown>) => void) {
   };
 }
 
-async function answer(request: Request, env: Env, waitUntil: (work: Promise<unknown>) => void): Promise<Response> {
+/*
+ * The answer to a request, under the id fetch() gave it, whichever router
+ * gives it.
+ */
+async function answer(request: Request, env: Env, requestId: string, waitUntil: (work: Promise<unknown>) => void): Promise<Response> {
   const { pathname } = new URL(request.url);
   /*
    * The path decides which router answers, here and nowhere else. The
@@ -204,23 +202,23 @@ async function answer(request: Request, env: Env, waitUntil: (work: Promise<unkn
    * authenticated writes no script on any origin may read.
    */
   if (isRegistryPath(pathname)) {
-    const { context, requestId } = prepare(env, waitUntil);
-    return secured(await routeRegistry(request, { ...context, requestId }));
+    const { context } = prepare(env, waitUntil);
+    return secured(await routeRegistry(request, { ...context, requestId }), requestId);
   }
   /*
    * Every other path is a legacy route's. Its preflight reads nothing, so
    * it is answered before anything is set up for it.
    */
   if (request.method === 'OPTIONS') {
-    return secured(new Response(null, { status: 204 }), corsHeaders('legacy', { preflight: true }));
+    return secured(new Response(null, { status: 204 }), requestId, corsHeaders('legacy', { preflight: true }));
   }
-  const { context, requestId, quota, computations } = prepare(env, waitUntil);
+  const { context, quota, computations } = prepare(env, waitUntil);
   const response = await route(
     request,
     { ...context, requestId },
     Evaluator.preInstantiate(quota, context, computations),
   );
-  return secured(response, corsHeaders('legacy'));
+  return secured(response, requestId, corsHeaders('legacy'));
 }
 
 const handler = {
@@ -230,14 +228,21 @@ const handler = {
    * has finished, so what a request writes past its answer is there for the
    * request after it. A test that holds such work back passes its own context
    * (tests/util/execution-context.ts).
+   *
+   * The request's id is made first, so every answer carries it, a preflight
+   * too: in X-Request-Id, and in an error's body and the log line about it.
+   * The request is answered under it (lib/request-id.ts), so its calls to the
+   * node provider proxy carry it as well. The worker makes the id; one a
+   * caller sends is not taken.
    */
   async fetch(request: Request, env: Env, executionContext?: ExecutionContext): Promise<Response> {
+    const requestId = crypto.randomUUID();
     const handed: Array<Promise<unknown>> = [];
     // the context's method in a closure: called on its own, it throws
     const waitUntil = executionContext === undefined
       ? (work: Promise<unknown>) => { handed.push(work); }
       : (work: Promise<unknown>) => executionContext.waitUntil(work);
-    const response = await answer(request, env, waitUntil);
+    const response = await withRequestId(requestId, () => answer(request, env, requestId, waitUntil));
     // until nothing is left, should what was handed over hand over more
     while (handed.length > 0) {
       await Promise.allSettled(handed.splice(0));
@@ -257,14 +262,21 @@ const handler = {
      * needs.
      */
     controller.noRetry();
+    /*
+     * One id for the invocation, as a request has one. Everything it runs
+     * runs under it (lib/request-id.ts), so its calls to the node provider
+     * proxy carry it, and the outcome the import logs names it, as it names
+     * an administrative sync's.
+     */
+    const requestId = crypto.randomUUID();
     // the bytes of versions nothing is about to serve are removed, beside the import
-    context.waitUntil(maintainRegistryCache(env));
+    context.waitUntil(withRequestId(requestId, () => maintainRegistryCache(env)));
     /*
      * The version on is held against the chain beside the import, when it is
      * due a check (checkRegistryChain), by the hour this invocation was
      * scheduled for.
      */
-    context.waitUntil(checkRegistryChain(env, new Date(controller.scheduledTime)));
+    context.waitUntil(withRequestId(requestId, () => checkRegistryChain(env, new Date(controller.scheduledTime))));
     /*
      * The import brings its own fetch rather than configuring the shared
      * request-counting one: a request arriving while it runs would reset that
@@ -276,7 +288,7 @@ const handler = {
      * metrics and past events show it, rather than a success that only the
      * log contradicts. A market that failed fails only its root.
      */
-    await runRegistrySync(env);
+    await withRequestId(requestId, () => runRegistrySync(env, {}, { requestId }));
   },
 };
 

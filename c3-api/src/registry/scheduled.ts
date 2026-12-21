@@ -110,8 +110,9 @@ function importerDeps(env: Env, debug: ImporterDeps['debug']): ImporterDeps {
  * stopped one that failed is logged with why and raised as it was: the
  * administrative route answers it, and the Cron fails on it.
  *
- * `requestId` is the id the administrative route answers under, which each
- * line this logs about the invocation carries; the Cron has none.
+ * `requestId` is the id the administrative route answers under, or the one
+ * the Cron made for its invocation, which each line this logs about the
+ * invocation carries.
  */
 async function runRegistrySync(
   env: Env,
