@@ -42,9 +42,9 @@ const listed = async (name: string, token: string, role: Role, notAfter: string 
   ({ name, sha256: await sha256(token), role, notAfter });
 
 /*
- * The worker lists test-admin's token, which most cases send, and
- * test-approver's (registryHarness), and beside them a token for each role,
- * under the role's name, and the two tokens of a holder rotating one.
+ * The worker lists test-admin's token, which most cases send
+ * (registryHarness), and beside it a token for each role, under the role's
+ * name, and the two tokens of a holder rotating one.
  */
 const { server, freshDatabase } = await registryHarness({ admin: true, tokens: [
   ...ROLES.map(role => ({ name: role, token: ROLE_TOKENS[role], role })),
@@ -295,9 +295,6 @@ t.test('a request over plain http to another host spends nothing of its address\
  */
 const UNKNOWN = '00000000-0000-4000-8000-000000000000';
 
-// unlike a move, an approval always names the version on it was read against
-const APPROVAL = { reason: 'not this one', expectedActiveVersionId: null, expectedSnapshotChecksum: '0'.repeat(64) };
-
 type RouteRow = { method: string, path: string, body?: unknown, role: Role };
 
 /*
@@ -327,8 +324,8 @@ const ROUTE_TABLE: RouteRow[] = [
   { method: 'GET',  path: '/registry/v1/admin/versions',                                                                            role: 'reader' },
   { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}`,                                                                 role: 'reader' },
   { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}/changes`,                                                         role: 'reader' },
+  { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}/hash`,                                                            role: 'reader' },
   { method: 'POST', path: `/registry/v1/admin/versions/${UNKNOWN}/validate`,                 body: {},                              role: 'admin' },
-  { method: 'POST', path: `/registry/v1/admin/versions/${UNKNOWN}/approve`,                  body: APPROVAL,                        role: 'admin' },
   { method: 'POST', path: `/registry/v1/admin/versions/${UNKNOWN}/activate`,                 body: { reason: 'not this one' },      role: 'admin' },
   { method: 'POST', path: `/registry/v1/admin/versions/${UNKNOWN}/rollback`,                 body: { reason: 'not this one' },      role: 'admin' },
   { method: 'PUT',  path: `/registry/v1/admin/versions/${UNKNOWN}/networks/1/overlay`,       body: { reason: 'x', overlay: {} },    role: 'operator' },

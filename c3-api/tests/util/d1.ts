@@ -26,7 +26,8 @@ type Row = Record<string, SqlValue>;
  *
  * `through` stops after the migration with that number, which is how a test
  * reaches a database a release has been deployed to before its migrations.
- * `besides` names migrations after it to apply all the same (RELEASED_BEFORE).
+ * `besides` names migrations after it to apply all the same
+ * (ACTIVATION_MIGRATIONS).
  */
 async function applyMigrations(
   db: D1Database,
@@ -44,13 +45,14 @@ async function applyMigrations(
 }
 
 /*
- * Migrations a release before the token migrations brought, under numbers
- * after theirs: 0011, the approvals every activation records, and 0012, the
- * order the database wrote them and the moves in. A database a test stops
- * short of the token migrations has them all the same (registry-harness.ts,
- * registry-database.ts).
+ * The migrations every activation needs, which a database a test stops short
+ * of the token migrations has all the same (registry-harness.ts,
+ * registry-database.ts): 0011, the approvals every activation records, and
+ * 0012, the order the database wrote them and the moves in, which a release
+ * before the token migrations brought under numbers after theirs, and 0013,
+ * the signed message an activation uses.
  */
-const RELEASED_BEFORE = [ '0011', '0012' ];
+const ACTIVATION_MIGRATIONS = [ '0011', '0012', '0013' ];
 
 /*
  * Applies one migration file as one batch, for a test that upgrades a
@@ -99,7 +101,7 @@ async function foreignKeyViolations(db: D1Database): Promise<unknown[]> {
 }
 
 export {
-  RELEASED_BEFORE,
+  ACTIVATION_MIGRATIONS,
   Row,
   SqlValue,
   applyMigration,

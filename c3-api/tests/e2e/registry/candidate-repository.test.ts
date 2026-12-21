@@ -24,6 +24,7 @@ import {
   readSnapshot,
   snapshotChecksum,
 } from '../../../src/registry/repository.js';
+import { SERVED_SCHEMA_VERSION, servedChecksum } from '../../../src/registry/served-form.js';
 import { readValidationSummary } from '../../../src/registry/validation-store.js';
 
 /*
@@ -293,11 +294,17 @@ t.test('an importing candidate can be rewritten, a terminal one cannot', async t
   ]);
   t.equal((await readValidationSummary(db, version.id)).attempt, 1, 'the latest attempt is reported');
 
-  await markValidated(db, version.id, await snapshotChecksum(networks));
+  const served = { checksum: await servedChecksum(networks), schemaVersion: SERVED_SCHEMA_VERSION };
+  await markValidated(db, version.id, await snapshotChecksum(networks), served);
   const [ validated ] = await findAttemptsByCommit(db, SOURCE.repository, SOURCE.commitSha);
   t.equal(validated!.status, 'validated');
   t.equal(validated!.snapshot_checksum, snapshot.registryVersion.checksum);
   t.ok(validated!.validated_at, 'validation is timestamped');
+  const stored = await db.prepare(
+    `SELECT served_checksum, served_schema_version FROM registry_versions WHERE id = ?1`
+  ).bind(version.id).first<{ served_checksum: string, served_schema_version: number }>();
+  t.same(stored, { served_checksum: served.checksum, served_schema_version: SERVED_SCHEMA_VERSION },
+    'validation records the served checksum the administrators sign, with the number of its form');
 
   await rejects(() => writeCandidateSnapshot(db, version.id, networks), /registry version is not importing/);
   await rejects(() => clearCandidateSnapshot(db, version.id), /registry version is not importing/);
@@ -305,7 +312,7 @@ t.test('an importing candidate can be rewritten, a terminal one cannot', async t
     () => recordValidationResults(db, version.id, 2, [ { check_name: 'late', scope: 'global', passed: 1 } ]),
     /registry version is not importing/,
   );
-  await rejects(() => markValidated(db, version.id, 'b'.repeat(64)), /no longer importing/);
+  await rejects(() => markValidated(db, version.id, 'b'.repeat(64), served), /no longer importing/);
   await rejects(() => markInvalid(db, version.id), /no longer importing/);
   t.equal(await count(db, 'markets'), rewritten.markets, 'the validated snapshot is untouched');
 });
@@ -315,15 +322,16 @@ t.test('validation results decide which terminal status is reachable', async t =
   const version = await candidate(db);
   await writeCandidateSnapshot(db, version.id, networks);
   const checksum = await snapshotChecksum(networks);
+  const served   = { checksum: await servedChecksum(networks), schemaVersion: SERVED_SCHEMA_VERSION };
 
-  await rejects(() => markValidated(db, version.id, checksum), /fully passing latest validation attempt/);
+  await rejects(() => markValidated(db, version.id, checksum, served), /fully passing latest validation attempt/);
   await rejects(() => markInvalid(db, version.id), /requires a failed check/);
 
   await recordValidationResults(db, version.id, 1, [
     { check_name: 'source-reproducible', scope: 'global',                passed: 1 },
     { check_name: 'feed-readable',       scope: 'market:1/usdc',         passed: 0, details: { reason: 'price feed reverted' } },
   ]);
-  await rejects(() => markValidated(db, version.id, checksum), /fully passing latest validation attempt/);
+  await rejects(() => markValidated(db, version.id, checksum, served), /fully passing latest validation attempt/);
   await t.resolves(() => markInvalid(db, version.id), 'a failed check invalidates the candidate');
 
   const failure = await db.prepare(

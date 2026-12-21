@@ -1,20 +1,26 @@
 import type { Env } from '../../entrypoint.js';
 
-import type { RegistrySnapshotV1, RegistryVersionRefV1 } from '../../lib/model/comet-registry.js';
+import type { RegistryActivationV1, RegistrySnapshotV1, RegistryVersionRefV1 } from '../../lib/model/comet-registry.js';
 import { throttleBy } from '../../lib/throttle.js';
 
 import type { Log } from '../log.js';
 
+import { parseActivation } from './approval-message.js';
 import { nowOf } from './clock.js';
 import { registryConfig } from './config.js';
+import type { ApprovalSigner } from './config.js';
 import {
   readActivePointer,
+  readLastActivation,
   readRegistrySnapshot,
   readRetainedVersions,
   readVersion,
   snapshotChecksum,
 } from './repository.js';
+import type { ActivePointer, LastActivation } from './repository.js';
 import type { RegistryVersionRow } from './rows.js';
+import { activationFailure, reportFailure } from './serve-check.js';
+import type { ServeCheck } from './serve-check.js';
 import type { VersionRef } from './version-headers.js';
 
 /*
@@ -46,9 +52,16 @@ import type { VersionRef } from './version-headers.js';
  * that answered with a fault is raised as it is, and answered 500.
  */
 type CachedSnapshot = {
-  snapshot: RegistrySnapshotV1,
+  snapshot:   RegistrySnapshotV1,
   // how old the pointer is, in seconds, when the answer is stale
-  staleFor: number | null,
+  staleFor:   number | null,
+  /*
+   * The signed approval that last switched the version on, as the pointer
+   * names it, and its id: null, both, for a version switched on without
+   * signatures. It is served beside the snapshot, for a client to verify.
+   */
+  approvalId: string | null,
+  activation: RegistryActivationV1 | null,
 };
 
 type CacheDeps = {
@@ -57,6 +70,8 @@ type CacheDeps = {
   // what the environment configures; see cacheDepsOf
   ttlSeconds:   number,
   staleSeconds: number,
+  // what the active version's signed approval is checked against before it is served (serve-check.ts)
+  serveCheck:   ServeCheck,
   now?:    () => Date,
   // a failure goes out as an error, a degradation the cache recovers from as a warning
   debug:   Pick<Log, 'error' | 'warn'>,
@@ -76,6 +91,13 @@ type CacheDeps = {
  */
 type PinnedVersion = {
   ref:      VersionRef,
+  /*
+   * The signed approval that last switched the version on, null for none,
+   * and undefined when D1 could not be asked: a version this isolate holds
+   * is answered all the same then, without it, and nothing may keep that
+   * answer.
+   */
+  last:     LastActivation | null | undefined,
   snapshot: () => Promise<RegistrySnapshotV1 | null>,
 };
 
@@ -129,12 +151,18 @@ const POINTER_RETRY_SECONDS = 60;
  * route take them as they are, and so wait for whatever they write.
  */
 function cacheDepsOf(env: Env, debug: CacheDeps['debug']): CacheDeps {
-  const { snapshotTtlSeconds, staleFallbackSeconds } = registryConfig(env);
+  const { snapshotTtlSeconds, staleFallbackSeconds, signers, previousSigners, serveCheck } = registryConfig(env);
   return {
     db:           env.APP_DB,
     kv:           env.kv_registry,
     ttlSeconds:   snapshotTtlSeconds,
     staleSeconds: staleFallbackSeconds,
+    serveCheck:   {
+      environment: env.ENVIRONMENT,
+      mode:        serveCheck,
+      // the list before an administrator change still counts here, and never for an activation
+      lists:       [ signers, previousSigners ].filter((list): list is ApprovalSigner[] => list !== null),
+    },
     debug,
   };
 }
@@ -151,10 +179,16 @@ function snapshotKey({ id, checksum }: VersionRef): string {
  */
 const POINTER_KEY = `active:${SCHEMA}`;
 
-type PointerRecord = RegistryVersionRefV1 & { at: string };
+// the pointer, with the signed approval the version is served with, and when it was read
+type PointerRecord = ActivePointer & { at: string };
 
 function refOf({ id, checksum }: VersionRef): string {
   return `${id}:${checksum}`;
+}
+
+// the pointer as its record holds it: the version's bytes and the approval it is served with, which a new activation of it changes
+function claimOf(pointer: ActivePointer): string {
+  return `${refOf(pointer)}:${pointer.approvalId ?? '-'}`;
 }
 
 // a version as its row names it, which is what its cached bytes are checked against
@@ -406,13 +440,13 @@ async function writeSnapshot(deps: CacheDeps, pointer: RegistryVersionRefV1, sna
  */
 const written = new WeakMap<KVNamespace, { ref: string, due: number }>();
 
-async function rememberPointer(deps: CacheDeps, pointer: RegistryVersionRefV1): Promise<void> {
+async function rememberPointer(deps: CacheDeps, pointer: ActivePointer): Promise<void> {
   if (deps.staleSeconds <= 0) {
     // with no fallback window nothing ever reads this record, so nothing writes it
     return;
   }
   const at     = nowOf(deps.now).getTime();
-  const ref    = refOf(pointer);
+  const ref    = claimOf(pointer);
   const last   = written.get(deps.kv);
   /*
    * The age of this record is what a fallback reports and what the window is
@@ -445,15 +479,27 @@ async function rememberPointer(deps: CacheDeps, pointer: RegistryVersionRefV1): 
   }
 }
 
+/*
+ * The pointer record, or null for a value that is not one. Its approval is
+ * taken only in its one form: a record an earlier release wrote names none,
+ * and the version it names is then served as one switched on without
+ * signatures, which the serve check refuses in `enforce`.
+ */
 function pointerRecordOf(value: unknown): PointerRecord | null {
-  const record = value as PointerRecord | null;
+  const record = value as Partial<Record<keyof PointerRecord, unknown>> | null;
   if (record === null || typeof(record) !== 'object') {
     return null;
   }
-  return [ record.id, record.sourceRepository, record.sourceCommitSha, record.checksum, record.at ]
-    .every(field => typeof(field) === 'string')
-    ? record
-    : null;
+  const { id, sourceRepository, sourceCommitSha, checksum, at } = record;
+  if (
+    typeof(id) !== 'string' || typeof(sourceRepository) !== 'string' || typeof(sourceCommitSha) !== 'string'
+    || typeof(checksum) !== 'string' || typeof(at) !== 'string'
+  ) {
+    return null;
+  }
+  const activation = parseActivation(record.activation);
+  const approvalId = activation !== null && typeof(record.approvalId) === 'string' ? record.approvalId : null;
+  return { id, sourceRepository, sourceCommitSha, checksum, at, approvalId, activation: approvalId === null ? null : activation };
 }
 
 /*
@@ -464,7 +510,7 @@ function pointerRecordOf(value: unknown): PointerRecord | null {
  * built from this is explicitly an older version of the registry, and says so
  * in its headers; nothing about it may look current.
  */
-async function stalePointer(deps: CacheDeps): Promise<{ pointer: RegistryVersionRefV1, staleFor: number } | null> {
+async function stalePointer(deps: CacheDeps): Promise<{ pointer: ActivePointer, staleFor: number } | null> {
   if (deps.staleSeconds <= 0) {
     return null;
   }
@@ -483,8 +529,8 @@ async function stalePointer(deps: CacheDeps): Promise<{ pointer: RegistryVersion
   if (!Number.isFinite(age) || age < 0 || age > deps.staleSeconds) {
     return null;
   }
-  const { id, sourceRepository, sourceCommitSha, checksum } = record;
-  return { pointer: { id, sourceRepository, sourceCommitSha, checksum }, staleFor: Math.round(age) };
+  const { at: _at, ...pointer } = record;
+  return { pointer, staleFor: Math.round(age) };
 }
 
 /*
@@ -552,12 +598,29 @@ async function staleFallback(deps: CacheDeps, error: unknown): Promise<CachedSna
   }
   const stale  = await stalePointer(deps);
   const stored = stale === null ? null : await storedSnapshot(deps, stale.pointer, 'active');
-  if (stale === null || stored === null) {
+  // a version the serve check refuses is not what an outage falls back to either
+  if (stale === null || stored === null || !await servable(deps, stored, stale.pointer.activation)) {
     throw unavailableOr(error);
   }
   // served, but older than it may be: the response says so, and the log says why
   reportOutage(deps, stale, error);
-  return { snapshot: stored, staleFor: stale.staleFor };
+  return { snapshot: stored, staleFor: stale.staleFor, approvalId: stale.pointer.approvalId, activation: stale.pointer.activation };
+}
+
+/*
+ * Whether the active version may be served, by the serve check: its signed
+ * approval verifies against what it serves, or the check only reports. A
+ * failure is logged in either mode, once a minute (reportFailure). Nothing is
+ * read: the approval came with the pointer, and the served checksum of a
+ * snapshot object is computed once.
+ */
+async function servable(deps: CacheDeps, snapshot: RegistrySnapshotV1, activation: RegistryActivationV1 | null): Promise<boolean> {
+  const failure = await activationFailure(snapshot, activation, deps.serveCheck);
+  if (failure === null) {
+    return true;
+  }
+  reportFailure(deps.debug, snapshot.registryVersion.id, deps.serveCheck.mode, failure, nowOf(deps.now).getTime());
+  return deps.serveCheck.mode === 'report';
 }
 
 /*
@@ -565,7 +628,7 @@ async function staleFallback(deps: CacheDeps, error: unknown): Promise<CachedSna
  * cannot skip, and the only one a hot isolate usually pays: what a pointer
  * names never changes, so everything else can be held.
  */
-async function activePointer(deps: CacheDeps): Promise<RegistryVersionRefV1 | null> {
+async function activePointer(deps: CacheDeps): Promise<ActivePointer | null> {
   const pointer = await readActivePointer(deps.db);
   if (pointer !== null) {
     await rememberPointer(deps, pointer);
@@ -605,9 +668,12 @@ async function snapshotFor(
  * a fact and not a failure. When D1 could not be reached it is the version D1
  * last named, within the fallback window, or else RegistryUnavailable; when D1
  * answered with a fault, that fault.
+ *
+ * In `enforce`, a version whose signed approval does not verify is not served
+ * at all: null, as with none on, and RegistryUnavailable on the fallback.
  */
 async function activeSnapshot(deps: CacheDeps): Promise<CachedSnapshot | null> {
-  let pointer: RegistryVersionRefV1 | null;
+  let pointer: ActivePointer | null;
   try {
     pointer = await activePointer(deps);
   } catch (error) {
@@ -618,23 +684,47 @@ async function activeSnapshot(deps: CacheDeps): Promise<CachedSnapshot | null> {
     return null;
   }
 
+  let snapshot: RegistrySnapshotV1 | null;
   try {
-    const snapshot = await snapshotFor(deps, pointer, 'active');
-    return snapshot === null ? null : { snapshot, staleFor: null };
+    snapshot = await snapshotFor(deps, pointer, 'active');
   } catch (error) {
     return staleFallback(deps, error);
+  }
+  if (snapshot === null || !await servable(deps, snapshot, pointer.activation)) {
+    return null;
+  }
+  return { snapshot, staleFor: null, approvalId: pointer.approvalId, activation: pointer.activation };
+}
+
+/*
+ * The approval that last switched a version this isolate holds on, or
+ * undefined when D1 did not answer: the version is then served from memory
+ * without it, as it was before approvals were served. The outage is the
+ * active version's to report (reportOutage).
+ */
+async function heldActivation(deps: CacheDeps, versionId: string): Promise<LastActivation | null | undefined> {
+  try {
+    return await readLastActivation(deps.db, versionId);
+  } catch (error) {
+    if (!isUnreachable(error)) {
+      throw error;
+    }
+    return undefined;
   }
 }
 
 /*
  * A validated version by id, for a session that pinned it, or null when there
- * is no such validated version.
+ * is no such validated version, with the signed approval that last switched
+ * it on.
  *
- * A version this isolate holds is answered without asking D1: a validated
- * version never changes, nor stops being validated. Otherwise its row names
- * its bytes, and they are read the way the active version's are. A database
- * that does not answer is RegistryUnavailable: a version named by id has no
- * older answer to fall back on, only itself.
+ * The bytes of a version this isolate holds are answered without asking D1
+ * for them: a validated version never changes, nor stops being validated. Its
+ * approval is read every time, one indexed statement, since an activation of
+ * it changes that. Otherwise its row names its bytes, and they are read the
+ * way the active version's are. A database that does not answer is
+ * RegistryUnavailable: a version named by id has no older answer to fall back
+ * on, only itself.
  */
 async function versionSnapshot(deps: CacheDeps, versionId: string): Promise<PinnedVersion | null> {
   const holding = heldVersion(deps, versionId);
@@ -642,12 +732,13 @@ async function versionSnapshot(deps: CacheDeps, versionId: string): Promise<Pinn
     const ref = { id: versionId, checksum: holding.registryVersion.checksum };
     // read through the memory, so the version a session keeps reading is the last to go
     hold(deps, ref, holding, 'pinned');
-    return { ref, snapshot: async () => holding };
+    return { ref, last: await heldActivation(deps, versionId), snapshot: async () => holding };
   }
 
   let version: RegistryVersionRow | null;
+  let last: LastActivation | null;
   try {
-    version = await readVersion(deps.db, versionId);
+    [ version, last ] = await Promise.all([ readVersion(deps.db, versionId), readLastActivation(deps.db, versionId) ]);
   } catch (error) {
     throw unavailableOr(error);
   }
@@ -658,6 +749,7 @@ async function versionSnapshot(deps: CacheDeps, versionId: string): Promise<Pinn
   const named = referenceOf(version, version.snapshot_checksum);
   return {
     ref:      { id: named.id, checksum: named.checksum },
+    last,
     snapshot: async () => {
       try {
         return await snapshotFor(deps, named, 'pinned', version);
@@ -666,6 +758,21 @@ async function versionSnapshot(deps: CacheDeps, versionId: string): Promise<Pinn
       }
     },
   };
+}
+
+/*
+ * Why the version on fails the serve check, for the status, or null when it
+ * passes or nothing is on: what serving decides, read as serving reads it,
+ * the pointer and the bytes through the same caches, so a hot isolate pays
+ * one statement. Nothing is logged; the status says it.
+ */
+async function serveCheckFailure(deps: CacheDeps): Promise<string | null> {
+  const pointer = await activePointer(deps);
+  if (pointer === null) {
+    return null;
+  }
+  const snapshot = await snapshotFor(deps, pointer, 'active');
+  return snapshot === null ? null : activationFailure(snapshot, pointer.activation, deps.serveCheck);
 }
 
 // whether the bytes of a version are cached, without pulling them over the network
@@ -818,7 +925,7 @@ async function pruneSnapshots(deps: CacheDeps): Promise<string[]> {
  * and the log says so.
  */
 async function cacheAgainIfSwitchedOn(deps: CacheDeps, reached: string[]): Promise<void> {
-  let active: RegistryVersionRefV1 | null;
+  let active: ActivePointer | null;
   try {
     active = await readActivePointer(deps.db);
   } catch (error) {
@@ -848,6 +955,7 @@ export {
   isRegistryUnavailable,
   isUnreachable,
   pruneSnapshots,
+  serveCheckFailure,
   snapshotKey,
   versionSnapshot,
   warmSnapshot,

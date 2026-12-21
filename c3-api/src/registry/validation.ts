@@ -5,6 +5,7 @@ import {
 } from '../../lib/model/comet-registry.js';
 
 import { readSnapshot, readUnreviewed, snapshotChecksum } from './repository.js';
+import { SERVED_SCHEMA_VERSION, servedChecksum } from './served-form.js';
 import { Condition, both } from './sql-condition.js';
 import { endCandidateStatement, readRevision, unchanged, validationResultsStatement } from './validation-store.js';
 
@@ -307,6 +308,8 @@ type Verdict = {
   results:   CheckResult[],
   // the snapshot checksum, when every check passed
   checksum:  string | null,
+  // what the administrators sign of it then: the checksum of its served form, and the form's number (served-form.ts)
+  served:    { checksum: string, schemaVersion: number } | null,
   // every root the run checkpointed produced a market
   complete:  boolean,
 };
@@ -324,12 +327,14 @@ async function judgeVersion(
     unreviewedNetworks: unreviewed.networks,
     ...(roots === null ? {} : { roots }),
   });
+  const passed = !hasFailures(results);
   return {
     versionId,
     attempt:  attempt + 1,
     revision,
     results,
-    checksum: hasFailures(results) ? null : await snapshotChecksum(networks),
+    checksum: passed ? await snapshotChecksum(networks) : null,
+    served:   passed ? { checksum: await servedChecksum(networks), schemaVersion: SERVED_SCHEMA_VERSION } : null,
     complete: !results.some(result => result.check_name === ALL_ROOTS_CHECK && result.passed === 0),
   };
 }
@@ -353,7 +358,9 @@ function verdictStatements(
     ...(options.hold ? [] : [ endCandidateStatement(
       db,
       verdict.versionId,
-      verdict.checksum === null ? { status: 'invalid' } : { status: 'validated', checksum: verdict.checksum },
+      verdict.checksum === null || verdict.served === null
+        ? { status: 'invalid' }
+        : { status: 'validated', checksum: verdict.checksum, served: verdict.served },
       options.at,
       condition,
     ) ]),

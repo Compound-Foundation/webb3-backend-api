@@ -56,16 +56,23 @@ NODE_PROXY_HOST = "node-proxy-endpoint_XXX"
 NODE_PROXY_KEY = "optional-node-proxy-key_XXX"
 BLOCK_NATIVE_API_KEY = "optional-BN-key_XXX"
 FLAGS_ETH_COMPUTATION_INDEX_BIAS = "default"
-# [4] comet registry source, sync, and cache settings, and how long an
-# approval lets its version be switched on by another admin, at most a week
-# (COMET_REGISTRY_APPROVAL_TTL_S); vars are not inherited, so every
-# environment repeats them. A number is a whole number, and empty is its
-# default; a value the registry does not take is named by the status as
-# configuration-invalid. Its secrets never go here (.dev.vars.example): the
-# admin tokens, COMET_REGISTRY_ADMIN_TOKENS, the webhook every version
-# switched on or approved is announced to, COMET_REGISTRY_WEBHOOK_URL, whose
-# URL is a credential, and in every deployed environment
-# COMET_GITHUB_TOKEN
+# [4] comet registry source, sync, and cache settings; how long a message
+# the administrators sign lets its version be switched on, at most a week
+# (COMET_REGISTRY_APPROVAL_TTL_S); and what serving does with an active
+# version whose signatures do not verify (COMET_REGISTRY_SERVE_CHECK):
+# "enforce", the default, serves nothing in its place, and "report" serves it
+# and logs it, while an environment moves to signed approvals. Who signs,
+# COMET_REGISTRY_APPROVAL_SIGNERS, the addresses and Turnkey
+# sub-organizations of the two administrators as JSON, is set by the change
+# that names them; a local worker takes it from .dev.vars. Vars are not
+# inherited, so every environment repeats them. A number is a whole number,
+# and empty is its default; a value the registry does not take is named by
+# the status as configuration-invalid. Its secrets never go here
+# (.dev.vars.example): the admin tokens, COMET_REGISTRY_ADMIN_TOKENS, the
+# webhook every version switched on is announced to,
+# COMET_REGISTRY_WEBHOOK_URL, whose URL is a credential, the key the worker
+# reads the signatures in Turnkey with, COMET_REGISTRY_TURNKEY_API_KEY, and
+# in every deployed environment COMET_GITHUB_TOKEN
 COMET_SOURCE_REPOSITORY = "Compound-Foundation/comet"
 COMET_SOURCE_REF = "main"
 COMET_UPSTREAM_CHECK_INTERVAL_S = "86400"
@@ -74,6 +81,7 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+COMET_REGISTRY_SERVE_CHECK = "report"
 # Sentry stays off locally: SENTRY_DSN is set only for stage and production.
 # To try it locally, put SENTRY_DSN in .dev.vars (gitignored).
 
@@ -93,6 +101,7 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+COMET_REGISTRY_SERVE_CHECK = "report"
 SENTRY_DSN = "https://bd18d24a035a933dd276b6b667ee5d1d@o4512414468669440.ingest.us.sentry.io/4512421119524864"
 
 [[env.stage.vars.URL_SERVICE_BINDING_OVERRIDES]]
@@ -141,6 +150,7 @@ COMET_SYNC_LEASE_SECONDS = "900"
 REGISTRY_SNAPSHOT_CACHE_TTL_S = "300"
 REGISTRY_STALE_FALLBACK_MAX_S = "3600"
 COMET_REGISTRY_APPROVAL_TTL_S = "86400"
+COMET_REGISTRY_SERVE_CHECK = "report"
 SENTRY_DSN = "https://bd18d24a035a933dd276b6b667ee5d1d@o4512414468669440.ingest.us.sentry.io/4512421119524864"
 
 [[env.production.vars.URL_SERVICE_BINDING_OVERRIDES]]

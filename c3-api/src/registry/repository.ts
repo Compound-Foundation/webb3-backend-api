@@ -9,6 +9,8 @@ import {
   MarketV1,
   NetworkV1,
   PriceExceptionV1,
+  RegistryActivationMessageV1,
+  RegistryActivationV1,
   RegistrySnapshotV1,
   RegistryVersionRefV1,
   TokenV1,
@@ -16,6 +18,8 @@ import {
   marketKey,
 } from '../../lib/model/comet-registry.js';
 
+import { parseActivation, parseMessage } from './approval-message.js';
+import { lapsedRefusal } from './approvals.js';
 import { ClockOption, nowOf } from './clock.js';
 import { RegistryError } from './errors.js';
 import type {
@@ -46,8 +50,11 @@ import { sha256 } from '../../lib/hash.js';
  * of who may switch a version on are the exception: an environment's
  * database holds them only from its first approval on
  * (migrations/0011_registry_approvals.sql, whose activation and rollback
- * rules migrations/0012_registry_approval_order.sql replaces), so
- * activateVersion checks them itself before it writes.
+ * rules migrations/0012_registry_approval_order.sql replaces, and
+ * migrations/0013_registry_signed_approvals.sql, from its first signed
+ * approval on), so activateVersion checks them itself before it writes. No
+ * SQL checks a signature: the worker does, before an activation and again
+ * whenever it serves the version (approval-message.ts).
  */
 type CandidateInput = {
   repository:     string,
@@ -223,6 +230,8 @@ function candidateRow(input: CandidateInput): RegistryVersionRow {
     created_at:        input.createdAt ?? new Date().toISOString(),
     validated_at:      null,
     created_by:        input.createdBy,
+    served_checksum:       null,
+    served_schema_version: null,
   };
 }
 
@@ -715,7 +724,98 @@ async function readPointer(db: D1Database): Promise<{ active: string | null, mov
 }
 
 /*
- * The active version and the checksum of its snapshot, in one statement.
+ * The approval of the move that last switched a version on, as SQL over the
+ * version's id given as an expression: the newest activation of it, in the
+ * order the database wrote them, joined to its approval. A rollback's own
+ * row carries no approval, so the version a rollback restored is served
+ * with the approval that switched it on before. LAST_APPROVAL_COLUMNS are
+ * the approval's id, message and signatures, all null for none.
+ */
+const LAST_APPROVAL_COLUMNS = `approval.id AS approval_id, approval.message AS approval_message, approval.signatures AS approval_signatures`;
+
+function lastApprovalJoin(version: string): string {
+  return `LEFT JOIN registry_approvals AS approval ON approval.id = (
+       SELECT move.approval_id FROM registry_activations AS move
+       WHERE move.registry_version_id = ${version} AND move.action = 'activate'
+       ORDER BY move.rowid DESC
+       LIMIT 1
+     )`;
+}
+
+type LastApprovalRow = {
+  approval_id:         string | null,
+  approval_message:    string | null,
+  approval_signatures: string | null,
+};
+
+/*
+ * A stored message, or null for one that does not parse as one: a row
+ * written by other means than an activation proves nothing, and serves as no
+ * approval.
+ */
+function storedMessageOf(text: string | null): RegistryActivationMessageV1 | null {
+  if (text === null) {
+    return null;
+  }
+  try {
+    return parseMessage(JSON.parse(text));
+  } catch {
+    return null;
+  }
+}
+
+// the signatures of a signed approval as stored, each with its signer, or null for none or for a list that is not one
+function storedSignaturesOf(text: string | null): Array<{ signer: Address, signature: string }> | null {
+  if (text === null) {
+    return null;
+  }
+  let list: unknown;
+  try {
+    list = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(list)) {
+    return null;
+  }
+  const signatures = list.map(entry => typeof(entry) === 'object' && entry !== null ? entry as Record<string, unknown> : {});
+  return signatures.every(entry => typeof(entry.signer) === 'string' && typeof(entry.signature) === 'string')
+    ? signatures.map(entry => ({ signer: entry.signer as Address, signature: entry.signature as string }))
+    : null;
+}
+
+// the signed approval that last switched a version on, by its id, which is the digest of its message
+type LastActivation = { approvalId: string, activation: RegistryActivationV1 };
+
+/*
+ * The signed approval of a row read with LAST_APPROVAL_COLUMNS, as the public
+ * reads serve it, or null: the version was switched on without signatures,
+ * or never, or the row holds something that is not a signed approval. Every
+ * signature is in the one form it is stored in; whose it is, the serve check
+ * recovers (cache.ts).
+ */
+function lastActivationOf(row: LastApprovalRow): LastActivation | null {
+  // held to what the pointer record in KV is held to
+  const activation = parseActivation({
+    message:    storedMessageOf(row.approval_message),
+    signatures: storedSignaturesOf(row.approval_signatures)?.map(entry => entry.signature) ?? null,
+  });
+  return row.approval_id === null || activation === null ? null : { approvalId: row.approval_id, activation };
+}
+
+/*
+ * The version on, as a request reads it: what names its bytes, and the
+ * signed approval that last switched it on, which the serve check verifies.
+ * `approvalId` is that approval's id, null for none.
+ */
+type ActivePointer = RegistryVersionRefV1 & {
+  approvalId: string | null,
+  activation: RegistryActivationV1 | null,
+};
+
+/*
+ * The active version and the checksum of its snapshot, in one statement,
+ * with the approval that last switched it on.
  *
  * This is what a request pays to find out whether what it already holds is
  * still current: the pointer is the only thing that moves, and the checksum
@@ -723,24 +823,45 @@ async function readPointer(db: D1Database): Promise<{ active: string | null, mov
  * the snapshot to learn its checksum would defeat the cache it is read for.
  * The source the version was imported from comes with it, from the same row,
  * so everything that names the version in a cached snapshot is checked
- * against D1 rather than taken from the cache.
+ * against D1 rather than taken from the cache, and so does the approval,
+ * which the version is served with.
  */
-async function readActivePointer(db: D1Database): Promise<RegistryVersionRefV1 | null> {
+async function readActivePointer(db: D1Database): Promise<ActivePointer | null> {
   const pointer = await db.prepare(
     `SELECT version.id AS id, version.source_repository AS sourceRepository,
-            version.source_commit_sha AS sourceCommitSha, version.snapshot_checksum AS checksum
+            version.source_commit_sha AS sourceCommitSha, version.snapshot_checksum AS checksum,
+            ${LAST_APPROVAL_COLUMNS}
      FROM registry_state AS state
      JOIN registry_versions AS version ON version.id = state.active_version_id
+     ${lastApprovalJoin('version.id')}
      WHERE state.singleton_id = 1`
-  ).first<{ id: string, sourceRepository: string, sourceCommitSha: string, checksum: string | null }>();
-  return pointer === null || pointer === undefined || pointer.checksum === null
-    ? null
-    : {
-        id:               pointer.id,
-        sourceRepository: pointer.sourceRepository,
-        sourceCommitSha:  pointer.sourceCommitSha,
-        checksum:         pointer.checksum,
-      };
+  ).first<{ id: string, sourceRepository: string, sourceCommitSha: string, checksum: string | null } & LastApprovalRow>();
+  if (pointer === null || pointer === undefined || pointer.checksum === null) {
+    return null;
+  }
+  const last = lastActivationOf(pointer);
+  return {
+    id:               pointer.id,
+    sourceRepository: pointer.sourceRepository,
+    sourceCommitSha:  pointer.sourceCommitSha,
+    checksum:         pointer.checksum,
+    approvalId:       last?.approvalId ?? null,
+    activation:       last?.activation ?? null,
+  };
+}
+
+/*
+ * The signed approval that last switched a version on, by its id, for a
+ * read of the version by id: null for a version never switched on with
+ * signatures, as for one that does not exist.
+ */
+async function readLastActivation(db: D1Database, versionId: string): Promise<LastActivation | null> {
+  const row = await db.prepare(
+    `SELECT ${LAST_APPROVAL_COLUMNS}
+     FROM (SELECT 1)
+     ${lastApprovalJoin('?1')}`
+  ).bind(versionId).first<LastApprovalRow>();
+  return row === null || row === undefined ? null : lastActivationOf(row);
 }
 
 /*
@@ -775,19 +896,19 @@ async function readRetainedVersions(db: D1Database): Promise<VersionRef[]> {
  *   number too, so the validated ones can skip one.
  * - `stage`, where the version stands on its way to being served, and so what
  *   can be done with it next: `importing` while a run imports it, `draft`
- *   once no run does and it is still open, `invalid`, `validated`, `approved`
- *   while an activation by another name could use an approval of it at `at`
- *   (approvalUsable), and `active` while it is on.
+ *   once no run does and it is still open, `invalid`, `validated`, and
+ *   `active` while it is on. A validated version that is not on is `signing`
+ *   or `approved` while its administrators' signatures in Turnkey say so,
+ *   which the handlers read (approvals.ts); D1 holds no signature that waits
+ *   for an activation.
+ * - `last_moved_at`, when a move last switched the version on, null for
+ *   never: a signed message issued before it no longer counts.
  */
-function listedColumns(at: string): string {
+function listedColumns(): string {
   return `version.rowid AS number,
+          (SELECT max(move.created_at) FROM registry_activations AS move WHERE move.registry_version_id = version.id) AS last_moved_at,
           CASE
             WHEN state.active_version_id = version.id THEN 'active'
-            WHEN version.status = 'validated' AND EXISTS (
-              SELECT 1 FROM registry_approvals AS approval
-              WHERE approval.registry_version_id = version.id
-                AND ${approvalUsable('approval', 'state.active_version_id', at)}
-            ) THEN 'approved'
             WHEN version.status <> 'importing' THEN version.status
             WHEN EXISTS (
               SELECT 1 FROM sync_runs AS run WHERE run.registry_version_id = version.id AND run.status = 'running'
@@ -796,8 +917,14 @@ function listedColumns(at: string): string {
           END AS stage`;
 }
 
-type VersionStage  = 'importing' | 'draft' | 'invalid' | 'validated' | 'approved' | 'active';
-type ListedVersion = RegistryVersionRow & { number: number, stage: VersionStage };
+type VersionStage  = 'importing' | 'draft' | 'invalid' | 'validated' | 'signing' | 'approved' | 'active';
+type ListedVersion = RegistryVersionRow & {
+  number:            number,
+  stage:             VersionStage,
+  last_moved_at:     string | null,
+  // the version on when the row was read, null for none
+  active_version_id: string | null,
+};
 
 /*
  * The versions there are, newest first, with the active one named.
@@ -814,7 +941,7 @@ type ListedVersion = RegistryVersionRow & { number: number, stage: VersionStage 
  */
 async function readVersions(
   db: D1Database,
-  { status, before, limit, at = new Date().toISOString() }: { status?: string, before?: string, limit: number, at?: string },
+  { status, before, limit }: { status?: string, before?: string, limit: number },
 ): Promise<{
   versions:        Array<ListedVersion & { is_active: number }>,
   activeVersionId: string | null,
@@ -828,7 +955,7 @@ async function readVersions(
   const rows = await db.prepare(
     `SELECT version.*, state.active_version_id AS active_version_id,
             CASE WHEN state.active_version_id = version.id THEN 1 ELSE 0 END AS is_active,
-            ${listedColumns('?4')}
+            ${listedColumns()}
      FROM registry_versions AS version
      LEFT JOIN registry_state AS state ON state.singleton_id = 1
      LEFT JOIN registry_versions AS anchor ON anchor.id = ?3
@@ -836,8 +963,8 @@ async function readVersions(
        AND (?3 IS NULL OR (version.created_at, version.attempt, version.id) < (anchor.created_at, anchor.attempt, anchor.id))
      ORDER BY version.created_at DESC, version.attempt DESC, version.id DESC
      LIMIT ?2`
-  ).bind(status ?? null, limit + 1, before ?? null, at)
-    .all<ListedVersion & { is_active: number, active_version_id: string | null }>();
+  ).bind(status ?? null, limit + 1, before ?? null)
+    .all<ListedVersion & { is_active: number }>();
 
   // one row past the page says whether there is another one
   const listed   = rows.results ?? [];
@@ -951,32 +1078,14 @@ function unmovedSince(moves: number, activationId: string): Condition {
 }
 
 /*
- * Whether an approval may still let its version be switched on, as SQL over
- * the approval's alias: it is in force at `at` and by the database's clock as
- * the statement runs, the later of the two, it was made while `active` was
- * on — the version an activation would replace — and no move has used it, or
- * switched its version on since it was written. The clock is the database's
- * as well because `at` is taken by a Worker before its query reaches the
- * database, and an approval can expire in between. "Since" is the order the
- * database wrote them in, not the Workers' instants: an approval keeps the
- * newest move written before it, moves_seen, and a move written after that
- * one overtakes it. Going back to a version and forward again is a new
- * decision, which needs a new approval. Every reader of approvals asks this
- * one question: an activation before it is written, the status of a version
- * waiting to be switched on, and the history of a version; migration 0012's
- * trigger asks it of every activation, with the activator's name besides.
+ * The addresses that signed an approval, as its stored signatures name them,
+ * or null for an approval that carries none.
  */
-function approvalUsable(approval: string, active: string, at: string): string {
-  return `${approval}.expires_at > max(${at}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-    AND ${approval}.active_version_id IS ${active}
-    AND NOT EXISTS (SELECT 1 FROM registry_activations AS spent WHERE spent.approval_id = ${approval}.id)
-    AND NOT EXISTS (
-      SELECT 1 FROM registry_activations AS later
-      WHERE later.registry_version_id = ${approval}.registry_version_id AND later.rowid > ${approval}.moves_seen
-    )`;
+function signersOf(signatures: string | null): Address[] | null {
+  return storedSignaturesOf(signatures)?.map(entry => entry.signer) ?? null;
 }
 
-function approvalOf(row: RegistryApprovalRow & { activation_id: string | null, usable: number }): ApprovalV1 {
+function approvalOf(row: RegistryApprovalRow & { activation_id: string | null }): ApprovalV1 {
   return {
     id:               row.id,
     versionId:        row.registry_version_id,
@@ -987,111 +1096,9 @@ function approvalOf(row: RegistryApprovalRow & { activation_id: string | null, u
     createdAt:        row.created_at,
     expiresAt:        row.expires_at,
     activationId:     row.activation_id,
-    usable:           row.usable === 1,
+    message:          storedMessageOf(row.message),
+    signers:          signersOf(row.signatures),
   };
-}
-
-/*
- * Records that `actor` approves a validated version, against the version
- * that is on: the approval covers that change and no other, and expires
- * `ttlSeconds` after it is given, an expiry stored with it, so changing the
- * setting changes no approval already given. The version on is never
- * approved: it is no change, and an approval of it could only ever wait for
- * a move back. `expectedActiveVersionId` is the version its giver read the
- * changes against, null for nothing on, and the approval is written only
- * while that is what is on: a move made after the reading would have it
- * cover a change nobody read. `expectedSnapshotChecksum` is the checksum of
- * the snapshot those changes were of (the changes route answers it), and
- * the approval is written only of that snapshot: changes read while the
- * version still imported, or of another version, are not what goes live.
- */
-async function approveVersion(
-  db: D1Database,
-  input: {
-    versionId:                string,
-    actor:                    string,
-    reason:                   string,
-    ttlSeconds:               number,
-    expectedActiveVersionId:  string | null,
-    expectedSnapshotChecksum: string,
-  },
-): Promise<ApprovalV1> {
-  const version = await readVersion(db, input.versionId);
-  if (version === null) {
-    throw new RegistryError('CANDIDATE_STATE_CONFLICT', `no such registry version`, input.versionId);
-  }
-  if (version.status !== 'validated' || version.snapshot_checksum === null) {
-    throw new RegistryError('CANDIDATE_STATE_CONFLICT', `only a validated version can be approved`, input.versionId);
-  }
-  // a validated snapshot never changes, so a checksum that differs is of other changes than these
-  if (version.snapshot_checksum !== input.expectedSnapshotChecksum) {
-    throw new RegistryError(
-      'CANDIDATE_STATE_CONFLICT',
-      `registry version ${input.versionId} has the snapshot ${version.snapshot_checksum}, not ${input.expectedSnapshotChecksum} `
-        + `as this approval expected; read its changes again`,
-      input.versionId,
-    );
-  }
-
-  const id  = crypto.randomUUID();
-  const now = Date.now();
-  const [ inserted, written ] = await db.batch([
-    conditioned(
-      db,
-      // moves_seen: the newest move written before this approval, which no later move can be counted before
-      `INSERT INTO registry_approvals (
-         id, registry_version_id, snapshot_checksum, active_version_id, actor, reason, created_at, expires_at, moves_seen
-       )
-       SELECT ?1, ?2, ?3, active_version_id, ?4, ?5, ?6, ?7, (SELECT coalesce(max(rowid), 0) FROM registry_activations)
-       FROM registry_state
-       WHERE singleton_id = 1 AND active_version_id IS NOT ?2`,
-      [
-        id, input.versionId, input.expectedSnapshotChecksum, input.actor, input.reason,
-        new Date(now).toISOString(), new Date(now + input.ttlSeconds * 1000).toISOString(),
-      ],
-      pointerAt(input.expectedActiveVersionId),
-    ),
-    // whether it is usable, by the rule every reader asks: an approval that expired before its write is not
-    db.prepare(
-      `SELECT approval.*, CASE WHEN ${approvalUsable('approval', 'state.active_version_id', '?2')} THEN 1 ELSE 0 END AS usable
-       FROM registry_approvals AS approval
-       JOIN registry_state AS state ON state.singleton_id = 1
-       WHERE approval.id = ?1`
-    ).bind(id, new Date(now).toISOString()),
-  ]);
-
-  const row = (written!.results?.[0] ?? null) as (RegistryApprovalRow & { usable: number }) | null;
-  if (changedRows(inserted!) === 0 || row === null) {
-    const active = await readActiveVersionId(db);
-    throw new RegistryError(
-      'CANDIDATE_STATE_CONFLICT',
-      active === input.versionId
-        ? `registry version ${input.versionId} is on already; an approval is of a version to switch on`
-        : `the active version is ${active ?? 'none'}, not ${input.expectedActiveVersionId ?? 'none'} as this approval expected`,
-      input.versionId,
-    );
-  }
-  return approvalOf({ ...row, activation_id: null });
-}
-
-/*
- * The approval an activation by `actor` at `at` may use, replacing `active`:
- * the newest by another name, or null for none. Names, not tokens, are the
- * people here: two tokens of one holder never approve each other's
- * activation.
- */
-async function usableApprovalOf(
-  db: D1Database,
-  { versionId, actor, active, at }: { versionId: string, actor: string, active: string | null, at: string },
-): Promise<string | null> {
-  const id = await db.prepare(
-    `SELECT approval.id FROM registry_approvals AS approval
-     WHERE approval.registry_version_id = ?1 AND approval.actor <> ?2
-       AND ${approvalUsable('approval', '?3', '?4')}
-     ORDER BY approval.created_at DESC, approval.rowid DESC
-     LIMIT 1`
-  ).bind(versionId, actor, active, at).first<string | null>('id');
-  return id ?? null;
 }
 
 /*
@@ -1126,12 +1133,20 @@ async function restorableFrom(db: D1Database, active: string): Promise<string | 
   return id ?? null;
 }
 
+// what restorableFrom names for the version on now, or null
+async function readRestorable(db: D1Database): Promise<string | null> {
+  const id = await db.prepare(
+    `SELECT replaced.id ${restorableRows('(SELECT active_version_id FROM registry_state WHERE singleton_id = 1)')}`
+  ).first<string | null>('id');
+  return id ?? null;
+}
+
 // what a rollback may restore while `active` is on, as the refusal of one to `versionId` says it
 function rollbackRefusal(versionId: string, active: string | null, restorable: string | null): string {
   if (active === null) {
     return `nothing is on, so there is nothing to roll back`;
   }
-  const instead = `to switch ${versionId} on, activate it once an admin of another name has approved it`;
+  const instead = `to switch ${versionId} on, activate it once both administrators have signed it`;
   return restorable === null
     ? `a rollback goes back one step, and ${active} replaced no older version when it was last activated, so nothing is restored alone; ${instead}`
     : `a rollback goes back one step, from ${active} to ${restorable}, the version it replaced when it was last activated; ${instead}`;
@@ -1140,7 +1155,8 @@ function rollbackRefusal(versionId: string, active: string | null, restorable: s
 /*
  * The refusal of a rollback to anything but the version restorableFrom
  * names, or null for none. Going back a step is break-glass, which one person
- * may do; going anywhere else is an activation, which needs two.
+ * may do; going anywhere else is an activation, which needs both
+ * administrators' signatures.
  */
 async function rollbackRefused(db: D1Database, versionId: string, active: string | null): Promise<RegistryError | null> {
   const restorable = active === null ? null : await restorableFrom(db, active);
@@ -1155,15 +1171,17 @@ async function rollbackRefused(db: D1Database, versionId: string, active: string
  * `target`, and the one it switched off as `previous`.
  */
 const MOVES = `SELECT move.id, move.action, move.previous_version_id, move.registry_version_id, move.actor, move.reason,
-                      move.created_at, move.approval_id, previous.rowid AS previous_number, target.rowid AS target_number
+                      move.created_at, move.approval_id, previous.rowid AS previous_number, target.rowid AS target_number,
+                      used.signatures AS approval_signatures
                FROM registry_activations AS move
                JOIN registry_versions AS target ON target.id = move.registry_version_id
-               LEFT JOIN registry_versions AS previous ON previous.id = move.previous_version_id`;
+               LEFT JOIN registry_versions AS previous ON previous.id = move.previous_version_id
+               LEFT JOIN registry_approvals AS used ON used.id = move.approval_id`;
 
 type MoveRow = {
   id: string, action: ActivationAction, previous_version_id: string | null, registry_version_id: string,
   actor: string, reason: string, created_at: string, approval_id: string | null,
-  previous_number: number | null, target_number: number,
+  previous_number: number | null, target_number: number, approval_signatures: string | null,
 };
 
 function activationOf(row: MoveRow): ActivationRecordV1 {
@@ -1178,6 +1196,7 @@ function activationOf(row: MoveRow): ActivationRecordV1 {
     reason:                row.reason,
     createdAt:             row.created_at,
     approvalId:            row.approval_id,
+    signers:               signersOf(row.approval_signatures),
   };
 }
 
@@ -1233,21 +1252,26 @@ async function readActivations(
  * The batch of a move, whose rule was checked a moment before, against the
  * version on and the moves written so far. It is written only while no other
  * move has been written since (unmovedSince), so what the rule read still
- * holds, but for the clock: an approval in force when the move was decided
- * can expire before its write, and migration 0012's trigger refuses it then,
- * by the database's clock. Migrations 0011 and 0012 refuse whatever else
- * breaks the rules, whoever writes it. A refusal is then the conflict the
- * check would have answered, not a fault.
+ * holds, but for the clock: a message in force when the move was decided can
+ * end before its write, and migration 0012's trigger refuses its approval
+ * then, by the database's clock. Migrations 0011 to 0013 refuse whatever else
+ * breaks the rules, whoever writes it: an approval a move has used already,
+ * by its id, which is the digest of its message, among them. A refusal is
+ * then the conflict the check would have answered, not a fault.
  */
 async function writeMove(db: D1Database, statements: D1PreparedStatement[], versionId: string): Promise<D1Result[]> {
   try {
     return await db.batch(statements);
   } catch (error) {
     const message = String(error);
-    if (message.includes('an activation requires an approval') || message.includes('UNIQUE constraint failed: registry_activations.approval_id')) {
+    if (
+      message.includes('an activation requires an approval')
+      || message.includes('UNIQUE constraint failed: registry_activations.approval_id')
+      || message.includes('UNIQUE constraint failed: registry_approvals.id')
+    ) {
       throw new RegistryError(
         'APPROVAL_REQUIRED',
-        `the approval of registry version ${versionId} this activation was to use was no longer in force when it was written; read the version and ask again`,
+        `the signed message this activation of registry version ${versionId} was to use was no longer in force when it was written; read its hash and sign again`,
         versionId,
         { cause: error },
       );
@@ -1262,27 +1286,134 @@ async function writeMove(db: D1Database, statements: D1PreparedStatement[], vers
 }
 
 /*
- * Moves the active pointer, auditing the change, in the two statements
- * above: once only, however often it is asked.
+ * A signed approval an activation uses: the message both administrators
+ * signed, its digest `D`, which is the approval's id, and their signatures,
+ * ordered by their addresses, each with the Turnkey activity that holds it.
+ * The caller found the signatures and checked each (approvals.ts); what the
+ * move decides against, what is on and what moved since, is checked here.
+ */
+type SignedApproval = {
+  id:         string,
+  message:    RegistryActivationMessageV1,
+  signatures: Array<{ signer: Address, signature: string, turnkeyActivityId: string }>,
+};
+
+// the approvals among `?1`, a JSON list of ids, that a move has used: a signed approval is written with its activation
+const USED_APPROVALS = `SELECT id FROM registry_approvals WHERE id IN (SELECT value FROM json_each(?1))`;
+
+async function readUsedApprovals(db: D1Database, approvalIds: string[]): Promise<Set<string>> {
+  if (approvalIds.length === 0) {
+    return new Set();
+  }
+  const { results } = await db.prepare(USED_APPROVALS).bind(JSON.stringify(approvalIds)).all<{ id: string }>();
+  return new Set((results ?? []).map(approval => approval.id));
+}
+
+/*
+ * What a move is decided against, in one batch: the version on and the
+ * newest move written so far (readPointer), when a move last switched the
+ * version on, and which of the given approvals a move has used.
+ */
+async function readMoveFacts(
+  db: D1Database,
+  versionId: string,
+  approvalIds: string[],
+): Promise<{ active: string | null, moves: number, lastMovedAt: string | null, used: Set<string> }> {
+  const [ pointer, moved, used ] = await db.batch([
+    db.prepare(
+      `SELECT active_version_id, (SELECT coalesce(max(rowid), 0) FROM registry_activations) AS moves
+       FROM registry_state WHERE singleton_id = 1`
+    ),
+    db.prepare(`SELECT max(created_at) AS last_moved_at FROM registry_activations WHERE registry_version_id = ?1`).bind(versionId),
+    db.prepare(USED_APPROVALS).bind(JSON.stringify(approvalIds)),
+  ]) as [
+    D1Result<{ active_version_id: string | null, moves: number }>,
+    D1Result<{ last_moved_at: string | null }>,
+    D1Result<{ id: string }>,
+  ];
+  const row = pointer.results?.[0];
+  return {
+    active:      row?.active_version_id ?? null,
+    moves:       row?.moves ?? 0,
+    lastMovedAt: moved.results?.[0]?.last_moved_at ?? null,
+    used:        new Set((used.results ?? []).map(approval => approval.id)),
+  };
+}
+
+/*
+ * The write of a signed approval, first in the batch of the activation that
+ * uses it, as D1 enforces the activation's reference to it. Its actor is
+ * `approvers:` and the signers' addresses, which no token's name can be, as
+ * a name holds no `:`, so 0011's rule that an activation's approval is by
+ * another name holds; the second signature, not the token, is the second
+ * person. It is created at the message's issue, or at the move if that was
+ * earlier, and expires at the message's end: 0012's trigger holds the
+ * approval in force by them, as ISO instants.
+ */
+function signedApprovalStatement(
+  db: D1Database,
+  approval: SignedApproval,
+  move: { versionId: string, checksum: string, reason: string, at: string },
+  condition?: Condition,
+): D1PreparedStatement {
+  const signers = approval.signatures.map(signature => signature.signer);
+  const created = Math.min(approval.message.issuedAt * 1000, Date.parse(move.at));
+  return conditioned(
+    db,
+    // moves_seen: the newest move written before this approval, which no later move can be counted before
+    `INSERT INTO registry_approvals (
+       id, registry_version_id, snapshot_checksum, active_version_id, actor, reason, created_at, expires_at, moves_seen,
+       message, signatures
+     )
+     SELECT ?1, ?2, ?3, active_version_id, ?4, ?5, ?6, ?7, (SELECT coalesce(max(rowid), 0) FROM registry_activations), ?8, ?9
+     FROM registry_state
+     WHERE singleton_id = 1 AND active_version_id IS NOT ?2`,
+    [
+      approval.id, move.versionId, move.checksum, `approvers:${signers.join(',')}`, move.reason,
+      new Date(created).toISOString(), new Date(approval.message.notAfter * 1000).toISOString(),
+      JSON.stringify(approval.message), JSON.stringify(approval.signatures),
+    ],
+    condition,
+  );
+}
+
+// what a move answers that changes nothing: the version it names is on already
+function unchangedMove(action: ActivationAction, versionId: string, checksum: string): ActivationResultV1 {
+  return {
+    action,
+    activationId:      null,
+    previousVersionId: null,
+    targetVersionId:   versionId,
+    changed:           false,
+    approvalId:        null,
+    registryVersion:   { id: versionId, checksum },
+  };
+}
+
+/*
+ * Moves the active pointer, auditing the change, in the statements above:
+ * once only, however often it is asked.
  *
  * What is on decides the rule a move answers to. Moving to the version that
- * is on is the idempotent no-op, which needs nothing and writes nothing,
- * whatever it expected. An activation needs an approval of its version by
- * another name (usableApprovalOf), which it records and uses up. A rollback
- * needs none, as break-glass, but goes back one step only, to the older
- * version the one on replaced when it was last activated (restorableFrom).
- * Every move is made here, so no caller can skip the rules, and migrations
- * 0011 and 0012 hold them in the database too once the environment has an
- * approval.
+ * is on is the idempotent no-op, which needs nothing and writes nothing. An
+ * activation needs a message both administrators signed (`approval`), still
+ * in force by the rules that lapse (lapsedRefusal, approvals.ts): not ended,
+ * issued after the version was last switched on, used by no move, and made
+ * against the version on now; it writes the approval with the move, and uses
+ * it up. A rollback needs none, as break-glass, but goes back one step
+ * only, to the older version the one on replaced when it was last activated
+ * (restorableFrom). Every move is made here, so no caller can skip the rules,
+ * and migrations 0011 to 0013 hold them in the database too once the
+ * environment has an approval.
  *
- * A request may name the version it expects to replace, null for nothing on,
- * and is refused when that is not what is on: of two moves made against the
- * same version, the later one does not silently undo the other. The rules are
- * then decided against the pointer and the moves as they were read, so both
- * statements are written only while the pointer still names that version and
- * no other move has been written since: a move made in between, even moves
- * that bring the pointer back, would leave a decision about one state written
- * over another.
+ * A rollback may name the version it expects to replace, null for nothing
+ * on, and is refused when that is not what is on: of two moves made against
+ * the same version, the later one does not silently undo the other. An
+ * activation's message names it. The rules are then decided against the
+ * pointer and the moves as they were read, so the statements are written
+ * only while the pointer still names that version and no other move has been
+ * written since: a move made in between, even moves that bring the pointer
+ * back, would leave a decision about one state written over another.
  */
 async function activateVersion(
   db: D1Database,
@@ -1292,6 +1423,10 @@ async function activateVersion(
     actor:                    string,
     reason:                   string,
     expectedActiveVersionId?: string | null,
+    // the signed message an activation uses; none for a rollback
+    approval?:                SignedApproval,
+    // the request's instant, which the message is held in force at
+    at?:                      string,
   },
 ): Promise<ActivationResultV1> {
   const version = await readVersion(db, input.versionId);
@@ -1306,24 +1441,19 @@ async function activateVersion(
     );
   }
   const registryVersion = { id: input.versionId, checksum: version.snapshot_checksum };
-  const unchanged: ActivationResultV1 = {
-    action:            input.action,
-    activationId:      null,
-    previousVersionId: null,
-    targetVersionId:   input.versionId,
-    changed:           false,
-    approvalId:        null,
-    registryVersion,
-  };
+  const unchanged       = unchangedMove(input.action, input.versionId, version.snapshot_checksum);
 
-  const { active, moves } = await readPointer(db);
+  const approval = input.action === 'activate' ? input.approval ?? null : null;
+  const { active, moves, lastMovedAt, used } = await readMoveFacts(db, input.versionId, approval === null ? [] : [ approval.id ]);
   if (active === input.versionId) {
     return unchanged;
   }
-  if (input.expectedActiveVersionId !== undefined && active !== input.expectedActiveVersionId) {
+  // a rollback may name the version it expects to replace; an activation's message names it, which lapsedRefusal holds it to below
+  const expected = input.action === 'rollback' ? input.expectedActiveVersionId : undefined;
+  if (expected !== undefined && active !== expected) {
     throw new RegistryError(
       'CANDIDATE_STATE_CONFLICT',
-      `the active version is ${active ?? 'none'}, not ${input.expectedActiveVersionId ?? 'none'} as this ${input.action} expected`,
+      `the active version is ${active ?? 'none'}, not ${expected ?? 'none'} as this ${input.action} expected`,
       input.versionId,
     );
   }
@@ -1349,25 +1479,30 @@ async function activateVersion(
   };
 
   const activationId = crypto.randomUUID();
-  const timestamp    = new Date().toISOString();
-  let approvalId: string | null = null;
-  let refusal: RegistryError | null;
+  const timestamp    = input.at ?? new Date().toISOString();
+  let refusal: RegistryError | null = null;
   if (input.action === 'activate') {
-    approvalId = await usableApprovalOf(db, { versionId: input.versionId, actor: input.actor, active, at: timestamp });
-    refusal = approvalId !== null ? null : new RegistryError(
-      'APPROVAL_REQUIRED',
-      `registry version ${input.versionId} has no approval ${input.actor} can activate it with: one by another name, `
-        + `in force, given while ${active ?? 'no version'} was on, and not used or overtaken by a move since`,
-      input.versionId,
-    );
+    if (approval === null || approval.message.versionId !== input.versionId) {
+      refusal = new RegistryError('APPROVAL_REQUIRED', `an activation needs a message of registry version ${input.versionId} both administrators signed`, input.versionId);
+    } else {
+      // the rules the route decided by, asked again against the moves as they are now
+      const lapsed = lapsedRefusal(approval.id, approval.message, {
+        versionId: input.versionId,
+        at:        Date.parse(timestamp),
+        active,
+        lastMovedAt,
+        used:      digest => used.has(digest),
+      });
+      refusal = lapsed === null ? null : new RegistryError(lapsed.code, lapsed.reason, input.versionId);
+    }
   } else {
     refusal = await rollbackRefused(db, input.versionId, active);
   }
 
   /*
    * The rule refused this move against the tables as they are now, which a
-   * move written after the pointer was read can have changed: an approval
-   * used up by an activation of the same version, or a step back that another
+   * move written after the pointer was read can have changed: a message used
+   * by an activation of the same version, or a step back that another
    * activation changed. That refusal is the race, which is answered as the
    * guarded write below answers it.
    */
@@ -1379,19 +1514,29 @@ async function activateVersion(
     throw refusal;
   }
 
-  const [ auditResult, pointerResult ] = await writeMove(db, activationStatements(db, {
-    activationId,
-    versionId: input.versionId,
-    action:    input.action,
-    actor:     input.actor,
-    reason:    input.reason,
-    at:        timestamp,
-    approvalId,
-  }, both(pointerAt(active)!, unmovedSince(moves, activationId))), input.versionId);
+  const condition = both(pointerAt(active)!, unmovedSince(moves, activationId));
+  const results   = await writeMove(db, [
+    ...(approval === null ? [] : [ signedApprovalStatement(db, approval, {
+      versionId: input.versionId,
+      checksum:  version.snapshot_checksum,
+      reason:    input.reason,
+      at:        timestamp,
+    }, condition) ]),
+    ...activationStatements(db, {
+      activationId,
+      versionId:  input.versionId,
+      action:     input.action,
+      actor:      input.actor,
+      reason:     input.reason,
+      at:         timestamp,
+      approvalId: approval?.id ?? null,
+    }, condition),
+  ], input.versionId);
+  const [ auditResult, pointerResult ] = results.slice(-2) as [ D1Result, D1Result ];
 
-  const audited = changedRows(auditResult!);
-  const moved   = changedRows(pointerResult!);
-  if (audited !== moved) {
+  const audited = changedRows(auditResult);
+  const moved   = changedRows(pointerResult);
+  if (audited !== moved || (approval !== null && changedRows(results[0]!) !== moved)) {
     throw new RegistryError(
       'CANDIDATE_STATE_CONFLICT',
       `the activation audit and the pointer disagree`,
@@ -1411,7 +1556,7 @@ async function activateVersion(
     previousVersionId: active,
     targetVersionId:   input.versionId,
     changed:           true,
-    approvalId,
+    approvalId:        approval?.id ?? null,
     registryVersion,
   };
 }
@@ -1444,22 +1589,22 @@ function unreviewedOf(networks: D1Result, markets: D1Result): Unreviewed {
 }
 
 /*
- * A version as the listing has it, null for none, and what its detail says
- * of it besides — its latest validation, what in it nobody has reviewed, and
+ * A version as its detail shows it — its row with its number and stage, the
+ * summary of its latest validation, what of it nobody has reviewed, and
  * its moves and approvals, newest first — read in one batch, so the one
  * answer is of one moment: the validation and the reviews are those of the
  * version as its status has it, an approval's activation is always among
  * the moves read with it, and the version's stage is the one those moves
- * and approvals give. The moves are those that switched the version on or
- * off, in the order the database wrote them, which their instants, taken by
- * Workers' clocks, need not follow; an approval says who gave it, against
- * which version, until when, the activation that used it, and whether an
- * activation could use it at `at`, against the version on then.
+ * give. The moves are those that switched the version on or off, in the
+ * order the database wrote them, which their instants, taken by Workers'
+ * clocks, need not follow; an approval says who gave it, against which
+ * version, until when, and the activation that used it. A signed approval is
+ * written with its activation, so every one listed is used; the signatures
+ * that wait for an activation are in Turnkey (GET …/versions/{id}/hash).
  */
 async function readVersionDecisions(
   db: D1Database,
   versionId: string,
-  at: string = new Date().toISOString(),
 ): Promise<{
   version:     ListedVersion | null,
   validation:  ValidationSummaryV1,
@@ -1469,47 +1614,32 @@ async function readVersionDecisions(
 }> {
   const [ listed, moves, given, checks, networks, markets ] = await db.batch([
     db.prepare(
-      `SELECT version.*, ${listedColumns('?2')}
+      `SELECT version.*, state.active_version_id AS active_version_id, ${listedColumns()}
        FROM registry_versions AS version
        LEFT JOIN registry_state AS state ON state.singleton_id = 1
        WHERE version.id = ?1`
-    ).bind(versionId, at),
+    ).bind(versionId),
     db.prepare(
       `${MOVES}
        WHERE move.registry_version_id = ?1 OR move.previous_version_id = ?1
        ORDER BY move.rowid DESC`
     ).bind(versionId),
     db.prepare(
-      `SELECT approval.*, activation.id AS activation_id,
-              CASE WHEN ${approvalUsable('approval', 'state.active_version_id', '?2')} THEN 1 ELSE 0 END AS usable
+      `SELECT approval.*, activation.id AS activation_id
        FROM registry_approvals AS approval
-       JOIN registry_state AS state ON state.singleton_id = 1
        LEFT JOIN registry_activations AS activation ON activation.approval_id = approval.id
        WHERE approval.registry_version_id = ?1
        ORDER BY approval.created_at DESC, approval.rowid DESC`
-    ).bind(versionId, at),
+    ).bind(versionId),
     latestChecksStatement(db, versionId),
     ...unreviewedStatements(db, versionId),
   ]);
-  const read = ((listed!.results ?? []) as ListedVersion[])[0] ?? null;
-  const activations = ((moves!.results ?? []) as MoveRow[]).map(activationOf);
-  const approvals = ((given!.results ?? []) as Array<RegistryApprovalRow & { activation_id: string | null, usable: number }>).map(approvalOf);
-  /*
-   * The stage and each approval's `usable` ask the database's clock in
-   * statements of their own, a moment apart, and an approval can expire in
-   * between: a validated version that is not on is `approved` while an
-   * approval listed with it is usable, so its stage is the one those
-   * approvals give.
-   */
-  const version: ListedVersion | null = read !== null && (read.stage === 'approved' || read.stage === 'validated')
-    ? { ...read, stage: approvals.some(approval => approval.usable) ? 'approved' : 'validated' }
-    : read;
   return {
-    version,
-    validation: validationSummaryOf(checks!),
-    unreviewed: unreviewedOf(networks!, markets!),
-    activations,
-    approvals,
+    version:     ((listed!.results ?? []) as ListedVersion[])[0] ?? null,
+    validation:  validationSummaryOf(checks!),
+    unreviewed:  unreviewedOf(networks!, markets!),
+    activations: ((moves!.results ?? []) as MoveRow[]).map(activationOf),
+    approvals:   ((given!.results ?? []) as Array<RegistryApprovalRow & { activation_id: string | null }>).map(approvalOf),
   };
 }
 
@@ -1524,14 +1654,21 @@ async function readUnreviewed(db: D1Database, versionId: string): Promise<Unrevi
   return unreviewedOf(networks!, markets!);
 }
 
-export type { AssetRowWithToken, CandidateInput, ImportedMarket };
+export type {
+  ActivePointer,
+  AssetRowWithToken,
+  CandidateInput,
+  ImportedMarket,
+  LastActivation,
+  ListedVersion,
+  SignedApproval,
+  VersionStage,
+};
 
 export {
   ASSET_COLUMNS,
   activateVersion,
   activationStatements,
-  approvalUsable,
-  approveVersion,
   candidateRow,
   findAttemptsByCommit,
   marketOf,
@@ -1542,15 +1679,22 @@ export {
   readUnreviewed,
   readActivations,
   readActivePointer,
+  readLastActivation,
+  readMoveFacts,
+  readUsedApprovals,
   readActiveVersionId,
   readVersionDecisions,
   readMarket,
   readRegistrySnapshot,
+  readRestorable,
   readRetainedVersions,
   readVersion,
   readVersions,
   SUPERSEDED_CHECK,
+  signedApprovalStatement,
+  signersOf,
   supersedeEarlierAttempts,
   supersedeStaleAttempts,
   snapshotChecksum,
+  unchangedMove,
 };

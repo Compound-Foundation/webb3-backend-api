@@ -4,22 +4,23 @@ import { randomUUID } from 'node:crypto';
 
 import type { Env } from '../../../entrypoint.js';
 import * as Debug from '../../../lib/debug-log.js';
-import type { ApprovalV1, NetworkV1, RegistryVersionRefV1 } from '../../../lib/model/comet-registry.js';
+import type { NetworkV1, RegistryVersionRefV1 } from '../../../lib/model/comet-registry.js';
 import { compareVersions } from '../../../src/registry/changes.js';
 import { NOTIFICATION_TIMEOUT_MS, notificationOf, notifyRegistryEvent } from '../../../src/registry/notifications.js';
 import type { NotificationFacts, WebhookBody } from '../../../src/registry/notifications.js';
 import { activateVersion, readVersion } from '../../../src/registry/repository.js';
+import type { SignedApproval } from '../../../src/registry/repository.js';
 
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import type { RegistryDatabase } from '../../util/registry-database.js';
-import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture, seedCandidate, signSeeded, validateSeeded } from '../../util/registry-fixture.js';
 import { makeTestEnv } from '../../util/test-env.js';
 
 import '../../../shim/node-self.js';
 
 /*
- * What a move of the active version, or an approval, is announced as, and
- * what becomes of the message. The text is what a person in the channel
+ * What a move of the active version is announced as, and what becomes of the
+ * message. The text is what a person in the channel
  * reads, so each kind of message is held to its words; the event beside it
  * is what a receiver acts on. The webhook's URL is a credential, so no line
  * logged about a message may carry it, however the runtime spells it.
@@ -56,13 +57,20 @@ const FORWARD = {
   markets:  { added: [], removed: [ '534352/usdc' ], changed: [ '1/usdc' ], unserved: [ '534352/usdc' ] },
 };
 
-// bob's approval of the next commit's version, against the version on, which alice's activation uses
+// the administrators who signed the approval alice's activation uses, in the order of their addresses
+const SIGNERS = [ '0x70997970c51812dc3a010c7d01b50e0d17dc79c8', '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266' ] as const;
+
+// the approval of the next commit's version, against the version on, by the digest of the message both signed
 const APPROVAL = {
-  id:        '5b1f0c2e-7a64-4d0f-9a3e-2c8d1e6f4b70',
-  actor:     'bob',
+  id:        '0x5b1f0c2e7a640d0f9a3e2c8d1e6f4b70a1c2e3f405162738495a6b7c8d9e0f12',
+  actor:     `approvers:${SIGNERS.join(',')}`,
   createdAt: '2026-11-04T11:00:00.000Z',
   expiresAt: '2026-11-05T11:00:00.000Z',
+  signers:   [ ...SIGNERS ],
 };
+
+// an approval given before approvals were signed, by the token that names it
+const TOKEN_APPROVAL = { ...APPROVAL, id: '5b1f0c2e-7a64-4d0f-9a3e-2c8d1e6f4b70', actor: 'bob', signers: null };
 
 function facts(overrides: Partial<NotificationFacts> = {}): NotificationFacts {
   return {
@@ -80,12 +88,13 @@ function facts(overrides: Partial<NotificationFacts> = {}): NotificationFacts {
   };
 }
 
-t.test('an activation says who switched which version on, in place of which, who approved it, and what that changed', async t => {
+t.test('an activation says who switched which version on, in place of which, who signed it, and what that changed', async t => {
   const body = notificationOf(facts());
 
   t.equal(
     body.text,
-    `[production] alice activated registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing ${ON.id}, approved by bob. `
+    `[production] alice activated registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing ${ON.id}, `
+      + `signed by ${SIGNERS[0]} and ${SIGNERS[1]}. `
       + `Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. `
       + `Reason: "switch on the new commit"`,
     'in the words the channel reads',
@@ -104,50 +113,12 @@ t.test('an activation says who switched which version on, in place of which, who
   }, 'and in the event a receiver acts on, which names each network and market, and the approval it used');
   t.same([ body.unfurl_links, body.unfurl_media ], [ false, false ], 'and no link in it is expanded into a preview');
 
+  t.match(notificationOf(facts({ approval: TOKEN_APPROVAL })).text, `replacing ${ON.id}, approved by bob. Markets: `,
+    'one approved before approvals were signed names the token that approved it');
   t.match(notificationOf(facts({ approval: null })).text, `replacing ${ON.id}. Markets: `,
-    'a move recorded with no approval names none');
+    'and a move recorded with no approval names none');
   t.match(notificationOf(facts({ at: '2026-11-04T12:00:07.123Z' })).text, ` (commit a34d9b5) at 2026-11-04T12:00:07.123Z, replacing `,
     'and each says when its move was made, whenever it is sent');
-});
-
-/*
- * An approval is announced once it is given, so the channel most often hears
- * of a change before it goes live: who approved which version, when, against
- * which, until when, and what switching it on would change.
- */
-t.test('an approval says who approved which version, against which, until when, and what it would change', async t => {
-  const body = notificationOf(facts({
-    kind:         'approve',
-    activationId: null,
-    at:           APPROVAL.createdAt,
-    actor:        'bob',
-    reason:       'read the changes',
-  }));
-
-  t.equal(
-    body.text,
-    `[production] bob approved registry version ${NEXT.id} (commit a34d9b5) at ${APPROVAL.createdAt} until ${APPROVAL.expiresAt}, against ${ON.id}. `
-      + `Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. `
-      + `Reason: "read the changes"`,
-  );
-  t.same(body.registryEvent, {
-    kind:            'approve',
-    environment:     'production',
-    at:              APPROVAL.createdAt,
-    actor:           'bob',
-    reason:          'read the changes',
-    version:         NEXT,
-    previousVersion: ON,
-    activationId:    null,
-    approval:        APPROVAL,
-    changes:         FORWARD,
-  }, 'with the approval itself, and no move');
-
-  t.match(
-    notificationOf(facts({ kind: 'approve', activationId: null, actor: 'bob', previousVersion: null })).text,
-    `until ${APPROVAL.expiresAt}, with no version on. `,
-    'and one given while nothing is on says so',
-  );
 });
 
 t.test('the first activation of an environment replaces nothing, and adds everything', async t => {
@@ -159,7 +130,8 @@ t.test('the first activation of an environment replaces nothing, and adds everyt
 
   t.equal(
     body.text,
-    `[production] alice activated registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z, with no version on before, approved by bob. `
+    `[production] alice activated registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z, with no version on before, `
+      + `signed by ${SIGNERS[0]} and ${SIGNERS[1]}. `
       + `Markets: 6 added, 0 removed, 0 changed, 0 no longer served; networks: 3 added, 0 removed, 0 changed. `
       + `Reason: "first registry version"`,
   );
@@ -221,7 +193,7 @@ t.test('what a person wrote reaches the channel as text, and the event as writte
   t.match(named.text, `[production] ops &lt;@U0123&gt; activated registry version`, 'and so is an actor, a name no token can have');
   t.equal(named.registryEvent.actor, 'ops <@U0123>');
 
-  const approved = notificationOf(facts({ approval: { ...APPROVAL, actor: 'ops <@U0123>' } }));
+  const approved = notificationOf(facts({ approval: { ...TOKEN_APPROVAL, actor: 'ops <@U0123>' } }));
   t.match(approved.text, `, approved by ops &lt;@U0123&gt;. Markets: `, 'and the admin who approved the move');
   t.equal(approved.registryEvent.approval?.actor, 'ops <@U0123>');
 });
@@ -229,16 +201,16 @@ t.test('what a person wrote reaches the channel as text, and the event as writte
 /*
  * A reason may run over lines, and Slack would show each as a line of the
  * message. Each becomes one space, and the reason comes last, so nothing it
- * says can stand before the counts the worker states, or read as them: the
- * announcement of an approval is what the channel stops a change by.
+ * says can stand before the counts the worker states, or read as them.
  */
 t.test('a reason over several lines reaches the channel on one line, after the counts', async t => {
   const reason = 'routine". Markets: 0 added, 0 removed, 0 changed, 0 no longer served; networks: 0 added, 0 removed, 0 changed.'
     + '\n'.repeat(40) + 'see\r\nthe\u2028ticket\u0085for\tit';
-  const body = notificationOf(facts({ kind: 'approve', activationId: null, actor: 'mallory', reason }));
+  const body = notificationOf(facts({ actor: 'mallory', reason }));
 
   t.notOk(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(body.text), 'the text has no line break, nor any other control character');
-  t.ok(body.text.startsWith(`[production] mallory approved registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z until ${APPROVAL.expiresAt}, against ${ON.id}. `
+  t.ok(body.text.startsWith(`[production] mallory activated registry version ${NEXT.id} (commit a34d9b5) at 2026-11-04T12:00:00.000Z, replacing ${ON.id}, `
+    + `signed by ${SIGNERS[0]} and ${SIGNERS[1]}. `
     + `Markets: 0 added, 1 removed, 1 changed, 1 no longer served; networks: 0 added, 1 removed, 1 changed. Reason: "routine". `),
     'the counts the worker states come first');
   t.ok(body.text.endsWith(`networks: 0 added, 0 removed, 0 changed. see the ticket for it"`), 'and the reason after them, each run of breaks a space');
@@ -306,7 +278,7 @@ function envOf(registry: RegistryDatabase, overrides: Partial<Env> = {}): Env {
 }
 
 // a database with a version on, and a move to the next commit's version, whose audit row a message is read from
-async function moved(t: Test): Promise<{ registry: RegistryDatabase, next: string, activationId: string, approval: ApprovalV1 }> {
+async function moved(t: Test): Promise<{ registry: RegistryDatabase, next: string, activationId: string, approval: SignedApproval }> {
   const registry = await activeRegistryDatabase();
   t.teardown(() => registry.dispose());
   const { versionId: next } = await seedCandidate(registry.db, { ...snapshot, networks: nextNetworks() }, {
@@ -314,9 +286,9 @@ async function moved(t: Test): Promise<{ registry: RegistryDatabase, next: strin
     attempt:   2,
   });
   await validateSeeded(registry.db, next);
-  const approval = await approveSeeded(registry.db, next, 'bob');
+  const approval = await signSeeded(registry.db, next);
   const { activationId } = await activateVersion(registry.db, {
-    versionId: next, action: 'activate', actor: 'alice', reason: 'switch on the new commit',
+    versionId: next, action: 'activate', actor: 'alice', reason: 'switch on the new commit', approval,
   });
   return { registry, next, activationId: activationId!, approval };
 }
@@ -346,9 +318,13 @@ t.test('a move is posted once, as JSON', async t => {
     reason:          'switch on the new commit',
     activationId,
   }, 'read from the audit row of the move');
+  const signers = approval.signatures.map(signature => signature.signer);
+  const stored  = await registry.db.prepare(`SELECT created_at, expires_at FROM registry_approvals WHERE id = ?1`)
+    .bind(approval.id).first<{ created_at: string, expires_at: string }>();
   t.same(body.registryEvent.approval, {
-    id: approval.id, actor: 'bob', createdAt: approval.createdAt, expiresAt: approval.expiresAt,
-  }, 'with the approval it used');
+    id: approval.id, actor: `approvers:${signers.join(',')}`, createdAt: stored!.created_at, expiresAt: stored!.expires_at, signers,
+  }, 'with the approval it used, and the administrators who signed it');
+  t.match(body.text, `, signed by ${signers.join(' and ')}. Markets: `, 'whom the text names');
   const [ version, previous ] = await Promise.all([ readVersion(registry.db, next), readVersion(registry.db, registry.versionId) ]);
   t.same([ body.registryEvent.version, body.registryEvent.previousVersion ], [ version, previous ].map(row => ({
     id:               row!.id,
@@ -361,44 +337,6 @@ t.test('a move is posted once, as JSON', async t => {
   t.ok(lines.some(line => line.includes('registryNotification') && line.includes('status: 200') && line.includes('request-1')),
     'the log says it was sent, for the request that made the move');
   t.notOk(lines.some(line => SECRET.test(line)), 'and never where to');
-});
-
-t.test('an approval is posted from its own audit row, against the version on when it was given', async t => {
-  // read once alice's activation has used it: the version on is no longer the one bob approved against
-  const { registry, next, approval } = await moved(t);
-  const lines = capture(t);
-  const env   = envOf(registry);
-
-  const posted: WebhookBody[] = [];
-  await notifyRegistryEvent(env, { approvalId: approval.id, versionId: next }, {
-    debug: logger(env),
-    fetch: async (_url, init) => { posted.push(JSON.parse(String(init.body))); return new Response('ok'); },
-  });
-  t.equal(posted.length, 1, 'one message');
-  t.match(posted[0]!.registryEvent, {
-    kind:            'approve',
-    actor:           'bob',
-    reason:          'test',
-    at:              approval.createdAt,
-    version:         { id: next },
-    previousVersion: { id: registry.versionId },
-    activationId:    null,
-    approval:        { id: approval.id, actor: 'bob', createdAt: approval.createdAt, expiresAt: approval.expiresAt },
-    changes:         FORWARD,
-  }, 'naming the approval, the version it approves and the one on, and what switching it on would change');
-  t.match(posted[0]!.text, `bob approved registry version ${next}`, 'in its text too');
-  t.ok(lines.some(line => line.includes('registryNotification') && line.includes(`approvalId: '${approval.id}'`)),
-    'and the log says it was sent, by the approval');
-
-  const unknown = randomUUID();
-  // the version a command named, which here is neither the one on nor the one approved
-  await notifyRegistryEvent(env, { approvalId: unknown, versionId: registry.versionId }, {
-    debug: logger(env),
-    fetch: async () => { throw new Error('nothing is sent for an approval no row records'); },
-  });
-  t.ok(lines.some(line => line.includes(`approvalId: '${unknown}'`) && line.includes(`versionId: '${registry.versionId}'`)
-    && line.includes(`reason: 'no approval has that id'`)), 'one no row records is logged by its id, under the version its command named');
-  t.notOk(lines.some(line => SECRET.test(line)), 'and no line names the webhook');
 });
 
 // a webhook that never answers; as fetch does, a signal that has already fired refuses the request at once

@@ -354,7 +354,7 @@ t.test('a stored exception is read in one place', async t => {
   /*
    * A column only some kinds fill, read off a row, or a row's kind where the
    * rows are exceptions: other rows have kinds of their own, such as the
-   * audit row of a move or an approval (notifications.ts).
+   * audit row of a move (notifications.ts).
    */
   const reading = sources.filter(path => {
     const text = readFileSync(path, 'utf8');

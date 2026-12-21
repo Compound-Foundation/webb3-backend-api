@@ -1,12 +1,15 @@
+import t from 'tap';
+
 import type { TestHarness } from 'wrangler';
 
-import type { Env } from '../../entrypoint.js';
-import type { NetworkV1 } from '../../lib/model/comet-registry.js';
-import { activateVersion, readActiveVersionId } from '../../src/registry/repository.js';
+import type { NetworkV1, RegistryActivationMessageV1 } from '../../lib/model/comet-registry.js';
+import { activateVersion } from '../../src/registry/repository.js';
 
-import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from './registry-fixture.js';
+import type { FakeTurnkey } from './fake-turnkey.js';
+import { fakeTurnkey } from './fake-turnkey.js';
+import { loadRegistrySnapshotFixture, seedCandidate, signSeeded, validateSeeded } from './registry-fixture.js';
 import type { RegistryHarness } from './registry-harness.js';
-import { ADMIN_TOKEN, APPROVER_TOKEN } from './test-env.js';
+import { ADMIN_TOKEN } from './test-env.js';
 
 /*
  * What the registry tests share around the administrative routes: a client
@@ -40,13 +43,26 @@ type AdminClient = {
   patch:    <T>(path: string, body: unknown, headers?: Record<string, string>) => Promise<Answer<T>>,
   /*
    * Moves the active version through the API, as administrators do, and fails
-   * the test where it cannot: test-approver approves an activation against
-   * the version on, and test-admin makes it; a rollback is test-admin's alone.
+   * the test where it cannot: both test administrators sign the message of
+   * an activation, against the version on, and test-admin makes it; a
+   * rollback is test-admin's alone.
    */
   switchTo: (versionId: string, action?: 'activate' | 'rollback') => Promise<void>,
 };
 
+/*
+ * The fake Turnkey the clients of a test file sign in, installed with the
+ * first of them: the one installed last answers the worker (fake-turnkey.ts),
+ * so they share one.
+ */
+let clientTurnkey: FakeTurnkey | undefined;
+
 function adminClient(server: TestHarness): AdminClient {
+  if (clientTurnkey === undefined) {
+    clientTurnkey = fakeTurnkey();
+    clientTurnkey.install(t);
+  }
+  const turnkey = clientTurnkey;
   const send = async <T>(method: string, path: string, body?: unknown, headers: Record<string, string> = AUTH): Promise<Answer<T>> => {
     const response = await server.fetch(path, body === undefined ? { method, headers } : {
       method,
@@ -63,15 +79,11 @@ function adminClient(server: TestHarness): AdminClient {
     patch:    (path, body, headers) => send('PATCH', path, body, headers),
     switchTo: async (versionId, action = 'activate') => {
       if (action === 'activate') {
-        const { APP_DB } = await server.getWorker<Env>().getEnv();
-        const { status } = await send('POST', `/registry/v1/admin/versions/${versionId}/approve`, {
-          reason:                   'approved for a test',
-          expectedActiveVersionId:  await readActiveVersionId(APP_DB),
-          expectedSnapshotChecksum: await snapshotChecksumOf(APP_DB, versionId),
-        }, { 'Authorization': `Bearer ${APPROVER_TOKEN}` });
+        const { status, body } = await send<{ message: RegistryActivationMessageV1 }>('GET', `/registry/v1/admin/versions/${versionId}/hash`);
         if (status !== 200) {
-          throw new Error(`the approval of ${versionId} answered ${status}`);
+          throw new Error(`the message of ${versionId} answered ${status}`);
         }
+        turnkey.signAll(body.message);
       }
       const { status } = await send('POST', `/registry/v1/admin/versions/${versionId}/${action}`, { reason: `${action} for a test` });
       if (status !== 200) {
@@ -102,9 +114,9 @@ async function seedValidated(
 
 /*
  * A fresh database with the fixture validated and, with `activate`, active,
- * for a test about something other than activation: approved by
- * test-approver and switched on by test-seed. `through` stops the migrations
- * at that one.
+ * for a test about something other than activation: signed by both test
+ * administrators and switched on by test-seed. `through` stops the
+ * migrations at that one.
  */
 async function freshActive(
   harness: RegistryHarness,
@@ -113,8 +125,9 @@ async function freshActive(
   const db        = await harness.freshDatabase({ through });
   const versionId = await seedValidated(db);
   if (activate) {
-    await approveSeeded(db, versionId);
-    await activateVersion(db, { versionId, action: 'activate', actor: 'test-seed', reason: 'seeded for a test' });
+    await activateVersion(db, {
+      versionId, action: 'activate', actor: 'test-seed', reason: 'seeded for a test', approval: await signSeeded(db, versionId),
+    });
   }
   return { db, versionId };
 }

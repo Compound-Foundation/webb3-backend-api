@@ -46,6 +46,13 @@ type RegistryVersionRow = {
   created_at:        string,
   validated_at:      string | null,
   created_by:        string,
+  /*
+   * What the administrators sign of a validated version (0013): the
+   * checksum of its served form, and the number of that form; null for a
+   * version validated before served checksums were recorded.
+   */
+  served_checksum:       string | null,
+  served_schema_version: number | null,
 };
 
 type RegistryNetworkRow = {
@@ -161,6 +168,13 @@ type RegistryApprovalRow = {
   expires_at:          string,
   // the rowid of the newest registry_activations row written before the approval, 0 for none
   moves_seen:          number,
+  /*
+   * A signed approval's message, as JSON, and the signatures of it, a JSON
+   * list of { signer, signature, turnkeyActivityId } ordered by signer
+   * (0013); both null for an approval given before signatures.
+   */
+  message:             string | null,
+  signatures:          string | null,
 };
 
 type SyncRunRow = {

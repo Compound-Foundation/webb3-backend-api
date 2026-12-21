@@ -3,6 +3,7 @@ import t from 'tap';
 import { DEPRECATED_KEY, DEPRECATED_RECORD, HIDDEN_KEY, HIDDEN_RECORD } from '../../../src/registry/collateral-decisions.js';
 import { markedDecisions, recordDecisions } from '../../../src/registry/decision-records.js';
 
+import { TEST_SERVE_CHECK } from '../../util/fake-turnkey.js';
 import { MemoryKv } from '../../util/kv.js';
 import { quietLog } from '../../util/quiet-log.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
@@ -78,7 +79,9 @@ t.test('each kind writes its record in the bytes it always has', async t => {
   ] : [];
   const db = { prepare: (sql: string) => ({ all: async () => ({ results: rows(sql) }) }) } as unknown as D1Database;
   const kv = MemoryKv({});
-  const deps = { db, kv, ttlSeconds: 300, staleSeconds: 3600, debug: quietLog, now: () => new Date('2026-10-27T09:00:00.000Z') };
+  const deps = {
+    db, kv, ttlSeconds: 300, staleSeconds: 3600, serveCheck: TEST_SERVE_CHECK, debug: quietLog, now: () => new Date('2026-10-27T09:00:00.000Z'),
+  };
 
   await recordDecisions(DEPRECATED_RECORD, deps, true);
   await recordDecisions(HIDDEN_RECORD, deps, true);

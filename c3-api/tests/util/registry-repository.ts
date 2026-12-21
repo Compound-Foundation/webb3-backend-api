@@ -30,8 +30,13 @@ async function recordValidationResults(
   await validationResultsStatement(db, versionId, attempt, results, new Date().toISOString()).run();
 }
 
-async function markValidated(db: D1Database, versionId: string, checksum: string): Promise<void> {
-  const ending = { status: 'validated', checksum } as const;
+async function markValidated(
+  db: D1Database,
+  versionId: string,
+  checksum: string,
+  served: { checksum: string, schemaVersion: number },
+): Promise<void> {
+  const ending = { status: 'validated', checksum, served } as const;
   const result = await endCandidateStatement(db, versionId, ending, new Date().toISOString()).run();
   assertChanged(result, versionId, `the candidate is no longer importing`);
 }

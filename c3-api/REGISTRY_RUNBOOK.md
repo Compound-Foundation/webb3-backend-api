@@ -13,10 +13,11 @@ and every route in [API.md](./API.md#registry-v1).
 The registry is the list of markets the API serves — their addresses,
 tokens, prices, names, and which features each one has. A new list is never
 edited in place. It is built as a **draft** (a "candidate version"), checked,
-**approved** by one person, and only then **switched on** ("activated") by
-another. Until the switch, users see no change at all. After it, one command
-switches back to the version it replaced, when that one is older; any other
-way back is another switch, approved like the first.
+**signed** by both administrators of the environment, each with a key of
+their own in Turnkey, and only then **switched on** ("activated"). Until the
+switch, users see no change at all. After it, one command switches back to
+the version it replaced, when that one is older; any other way back is
+another switch, signed like the first.
 
 ## Before you start
 
@@ -127,30 +128,36 @@ commands after it.
   role `admin` — the token itself, not its hash. See
   [The admin tokens](#the-admin-tokens) if the environment has none yet, or
   none for you.
-- A second person with an `admin` token of their own approves what you switch
-  on (step 5 of the bring-up). Each of their requests runs the routing check
+- The environment's two administrators can sign what you switch on (step 5
+  of the bring-up): each holds an Ethereum key in a Turnkey sub-organization
+  of their own, the environment names both, and the worker reads their
+  signatures with a key of its own
+  ([Signing an activation](#signing-an-activation) sets this up, once). Each
+  reads the message they sign through the administrative API, with a token
+  of their own that may read, and each such request runs the routing check
   too, so they also need a checkout and a `CLOUDFLARE_API_TOKEN` with which
-  it passes. Give them one that may only read — Zone Read, Workers Routes
-  Read, Workers Scripts Read and Workers KV Storage Read: a login, or a token
-  that may edit Workers scripts, could put the environment's secrets, its
-  list of admin tokens among them, and so give one person two names. As
-  [The admin tokens](#the-admin-tokens) says, whoever can put that secret
-  can make a token of any name, so the rule holds only against those who
-  cannot put it. A version is switched on by two people, and two tokens of
-  one name are one person. So the environment's list names two admins at
-  least before the release with approvals reaches it
-  ([The admin tokens](#the-admin-tokens)); with one, nobody there can switch
-  a version on.
-- The release with approvals is deployed to all of the environment's traffic
-  at once, never beside the release before it in a gradual deployment, and
-  every Worker bound to the environment's database runs it before anyone
-  approves there — a second Worker of another branch on the same database
-  too. Once an approval exists, the database refuses an older release's
-  activations, and its rollbacks but the one step back, which then answer
-  `500`: from then on a bad release is fixed by rolling forward, never by
-  deploying an older one again. Until then, an older release still switches
-  versions on without an approval. Its migrations, `0011` and `0012`, are
-  applied before it, as every migration is.
+  it passes. Give an administrator who does not deploy one that may only
+  read — Zone Read, Workers Routes Read, Workers Scripts Read and Workers KV
+  Storage Read: a login, or a token that may edit Workers scripts, could
+  change the environment's variables and secrets, the list of
+  administrators among them.
+- The release with signed activations is deployed to all of the
+  environment's traffic at once, never beside the release before it in a
+  gradual deployment, and every Worker bound to the environment's database
+  runs it before anyone switches a version on there — a second Worker of
+  another branch on the same database too. Its migration, `0013`, is applied
+  before it, as every migration is, and the release before it works with
+  it. From the first signed activation on, the database refuses an older
+  release's activations, and once an approval of any kind exists, its
+  rollbacks but the one step back, which then answer `500`: from then on a
+  bad release is fixed by rolling forward, never by deploying an older one
+  again. With this release `POST …/approve` is gone: an approval given
+  before it and not yet used switches nothing on, and the version is signed
+  instead. Where a version is on already, deploy it with the serve check
+  reporting — the status then raises `serve-check-report`, and
+  `serve-check-failed` until a signed activation replaces the version on —
+  and move to enforcing once two signed activations have gone live
+  ([Signing an activation](#signing-an-activation)).
 - The environment has `COMET_GITHUB_TOKEN` set. Without a token GitHub
   allows the import 60 API requests an hour per address, which the Worker
   shares with every other Worker leaving Cloudflare through it, and an import
@@ -165,8 +172,8 @@ commands after it.
     && npx wrangler secret put COMET_GITHUB_TOKEN --env "$ENVIRONMENT"
   ```
 
-- The environment announces every approval, and every version switched on or
-  rolled back to, in the team's channel:
+- The environment announces every version switched on or rolled back to, in
+  the team's channel:
   [Announcing changes](#announcing-changes) sets that up, once. Without it
   nothing is announced.
 - [The preflight](#the-preflight) has passed on the commit being deployed,
@@ -289,7 +296,7 @@ in the same command. To use them:
 > 2. Announce the window beforehand — when it opens and how long it lasts —
 >    to the frontend's maintainers and to whoever answers users.
 > 3. Deploy, and run steps 1 to 8 below straight away, one after another,
->    with the admin who approves the version in step 5 at hand.
+>    with both administrators at hand to sign the version in step 5.
 >
 > Once a version is active, a client that pages transaction history with a
 > cursor it was given before is told to start over, once
@@ -312,19 +319,20 @@ call, and each role may call everything the one before it may:
 | Role | May call | For |
 |---|---|---|
 | `monitor` | `GET /admin/status` and `GET /admin/whoami` | a monitor that polls the status |
-| `reader` | every `GET` under `/admin`, and the review of a list of decisions | someone who reads drafts, versions and decisions |
+| `reader` | every `GET` under `/admin`, the message to sign among them, and the review of a list of decisions | someone who reads drafts, versions and decisions, and an administrator who signs |
 | `operator` | besides, imports, cancelling a run, and overlay writes | someone who reviews drafts |
-| `admin` | besides, validate, approve, activate and rollback, and the decisions about tokens and collaterals, one at a time or by a list | someone who decides what is served |
+| `admin` | besides, validate, activate and rollback, and the decisions about tokens and collaterals, one at a time or by a list | someone who decides what is served |
 
 An import not held for review validates its draft by itself once it
 completes, so an `operator` can import a version that validates; switching
-it on takes two `admin`s of two names, one who approves it and another who
-activates it. So an environment needs two people with the role `admin`, each
-holding a token of their own, and one person never holds two names: the
-names are what the registry tells people apart by. A decision about a token
-or a collateral — marking a token strategic, a collateral deprecated or
-hidden — is one admin's: it takes effect as soon as it is made, needs
-nobody's approval, and is not announced.
+it on takes the signatures of both administrators the environment names
+([Signing an activation](#signing-an-activation)), and then one `admin`
+token. No token, whatever its name or role, makes a signature count. Each
+person still holds a token of their own, and one person never holds two
+names: the names are what the registry records each change under. A
+decision about a token or a collateral — marking a token strategic, a
+collateral deprecated or hidden — is one admin's: it takes effect as soon as
+it is made, needs nobody's approval, and is not announced.
 
 The worker keeps only the SHA-256 of each token: what is configured cannot
 be used as a token. Tokens go to their holders through the team's password
@@ -484,11 +492,11 @@ npx tsc -p tsconfig.scripts.json && node dist/scripts/admin-tokens.js "$HOME/tok
 ```
 
 and put the line it prints into `.dev.vars`, which git ignores, in single
-quotes — with two `admin` tokens of your own under two names, since a
-version is switched on by two:
+quotes. One `admin` token of your own is enough: who switches a version on
+is the administrators' signatures, not the tokens.
 
 ```
-COMET_REGISTRY_ADMIN_TOKENS='[{"name":"local-admin","sha256":"<the hash from step 2>","role":"admin","notAfter":null},{"name":"local-approver","sha256":"<the hash of a second token>","role":"admin","notAfter":null}]'
+COMET_REGISTRY_ADMIN_TOKENS='[{"name":"local-admin","sha256":"<the hash from step 2>","role":"admin","notAfter":null}]'
 ```
 
 **5. Check each token** with two requests that change nothing. The first is
@@ -582,25 +590,16 @@ put the token back (step 3).
 
 Every move that changes what the registry serves — switching a version on,
 or rolling back to one — is posted to the team's channel once it is made, so
-the people who answer for the markets hear of it, whoever made it. So is
-every approval, once it is given, so the channel most often hears of a
-version about to go on before it does; nothing holds the switch back until
-it has. Messages go in no promised order, an approval's after that of the
-switch that used it among them, so each says when its move was made, or its
-approval given. Nothing else is posted: not an import, a validation or a
-review, nor a decision about a token or a collateral, nor a move that
-changed nothing, nor a move or an approval that was refused. The channel
-reads:
+the people who answer for the markets hear of it, whoever made it. Messages
+go in no promised order, so each says when its move was made. Nothing else
+is posted: not an import, a validation, a review or a signature, nor a
+decision about a token or a collateral, nor a move that changed nothing, nor
+a move that was refused. The channel reads:
 
-> [production] bob approved registry version c0d77dad-… (commit a34d9b5)
-> at 2026-11-04T11:00:00.000Z until 2026-11-05T11:00:00.000Z, against
-> d9698ddd-…. Markets: 1 added, 0 removed, 2 changed, 0 no longer served;
-> networks: 1 added, 0 removed, 0 changed. Reason: "read the changes"
->
 > [production] alice activated registry version c0d77dad-… (commit a34d9b5)
-> at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, approved by bob.
-> Markets: 1 added, 0 removed, 2 changed, 0 no longer served; networks:
-> 1 added, 0 removed, 0 changed. Reason: "switch on the new commit"
+> at 2026-11-04T12:00:00.000Z, replacing d9698ddd-…, signed by 0x2b8e… and
+> 0xc4a1…. Markets: 1 added, 0 removed, 2 changed, 0 no longer served;
+> networks: 1 added, 0 removed, 0 changed. Reason: "switch on the new commit"
 
 The message carries the same facts for a program to read as well
 (`registryEvent`, [API.md](./API.md#registry-v1)).
@@ -674,17 +673,18 @@ see the answer. A `curl: (N) …` line is a request that did not reach the
 API: run it again. Any other word is an error code, which
 [When something goes wrong](#when-something-goes-wrong) explains.
 
-**It is best effort.** A message is sent once the move is made or the
-approval given, and given up when the webhook has not answered in 5 seconds,
-or answers with a redirect, which is never followed: a message goes to the
-webhook's URL alone. It never fails or delays the command. What was approved
-and switched on, by whom and why is recorded either way:
+**It is best effort.** A message is sent once the move is made, and given
+up when the webhook has not answered in 5 seconds, or answers with a
+redirect, which is never followed: a message goes to the webhook's URL
+alone. It never fails or delays the command. What was switched on, by whom,
+signed by whom and why is recorded either way:
 `GET /registry/v1/admin/versions/<id>` lists every move of a version under
-`activations`, and every approval of it under `approvals`. A message given
-up is in the worker's log as `registry notification failed`, never with the
-webhook's URL ([When something goes wrong](#when-something-goes-wrong)). A
-move or an approval whose command failed is not announced, even one the
-database made but whose answer it lost: steps 5 and 6 of
+`activations`, and the signed message each activation used under
+`approvals`. A message given up is in the worker's log as
+`registry notification failed`, never with the webhook's URL
+([When something goes wrong](#when-something-goes-wrong)). A move whose
+command failed is not announced, even one the database made but whose
+answer it lost: step 6 of
 [the first bring-up](#bringing-an-environment-up-for-the-first-time), and
 [Switching back](#switching-back) for a rollback, say how to tell.
 
@@ -702,6 +702,154 @@ npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /
 A worker you run on your own machine announces too when `.dev.vars` sets the
 webhook: use a channel of your own there, never the team's.
 
+### Signing an activation
+
+A version is switched on once both administrators of the environment have
+signed one message of it, each with an Ethereum key of their own held in
+Turnkey ([API.md](./API.md#signed-activations)). The signatures stay in
+Turnkey: the worker reads them there itself when a version is switched on,
+recovers who signed, and serves the message and both signatures with the
+version, for clients to check. An activation needs both, and no token,
+whatever its role, makes a signature count.
+
+The environment needs, once:
+
+- a Turnkey organization of its own, which signs nothing, and in it a
+  sub-organization for each administrator, whose only root user they are,
+  with one Ethereum account: its address is the administrator's. The
+  organization can read its sub-organizations, and do nothing in them;
+- a user of the organization for the worker, `registry-worker`, with one
+  P-256 API key and no policy: it reads, and can submit nothing.
+
+The Compound Foundation keeps the register of them: each environment's
+organization, its administrators' sub-organizations and addresses, and the
+worker's public key. The steps below are checked against it.
+
+**1. Name the administrators** in the environment's `[vars]` in
+`wrangler.toml`, as the register names them, by a reviewed change and a
+deploy:
+
+```toml
+COMET_REGISTRY_APPROVAL_SIGNERS = '{"signers":[{"address":"0x…","subOrganizationId":"…"},{"address":"0x…","subOrganizationId":"…"}]}'
+```
+
+Exactly two, each with the address of their account and the id of their
+sub-organization, neither twice. A list the registry does not take fails the
+tests, which read every environment's settings, and a deployed one names
+itself under `configuration-invalid`: nothing can be signed or switched on
+then, and where the serve check enforces, nothing is served. The addresses
+of Hardhat's test accounts, whose keys everyone knows, count only where the
+tests and a worker on your own machine run. That worker takes the list from
+`.dev.vars`: the administrators of a Turnkey organization of your own for
+tests.
+
+**2. Give the worker its key.** Whoever puts the secret makes the key on
+their own machine with Turnkey's CLI, so that the private key goes nowhere
+but into the secret:
+
+```sh
+turnkey generate api-key --organization <the organization's id> --key-name registry-worker
+```
+
+The organization's root users register the `publicKey` it prints for
+`registry-worker`, and the register records it. Then put the key into the
+environment, in `c3-api`, the address read and the account checked first, as
+[Before you start](#before-you-start) says of every secret. The command
+builds the secret from the CLI's two key files and hands it to Wrangler
+through a pipe, never on the screen, and puts nothing unless the files hold
+a P-256 key:
+
+```sh
+npx tsc -p tsconfig.scripts.json && node dist/scripts/environment-address.js > /dev/null \
+  && npx wrangler kv key list --binding kv_mainnet --env "${ENVIRONMENT:?export it first}" --remote --prefix account-check > /dev/null \
+  && npx wrangler secret list --env "$ENVIRONMENT" > /dev/null \
+  && KEYS="${XDG_CONFIG_HOME:-$HOME/.config}/turnkey/keys" \
+  && KEY="$(jq -nc --rawfile public "$KEYS/registry-worker.public" --rawfile private "$KEYS/registry-worker.private" '{publicKey: ($public | rtrimstr("\n")), privateKey: ($private | rtrimstr("\n") | sub(":p256$"; ""))} | select((.publicKey | test("^0[23][0-9a-fA-F]{64}$")) and (.privateKey | test("^[0-9a-fA-F]{64}$")))')" \
+  && : "${KEY:?the key files hold no P-256 key: nothing is put}" \
+  && printf '%s' "$KEY" | npx wrangler secret put COMET_REGISTRY_TURNKEY_API_KEY --env "$ENVIRONMENT"; unset KEY
+```
+
+Then delete both key files from `$KEYS`: the secret is the one copy the
+worker needs, and a rotation makes a new key. A worker on your own machine
+takes the key from `.dev.vars`, as
+`COMET_REGISTRY_TURNKEY_API_KEY='{"publicKey":"<hex>","privateKey":"<hex>"}'`.
+
+**3. Check them** in the status, the routing checked first:
+
+```sh
+API="$API" node dist/scripts/environment-routing.js && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/status" -H "Authorization: Bearer $TOKEN" | jq '.configuration.approvals // .error.code'
+```
+
+**You should see** under `signers` the two administrators the register
+names, and under `turnkeyPublicKey` the key it records for
+`registry-worker`. `null` under either is a value the worker does not take,
+which `configuration.invalid` names: correct it, and deploy or put it again.
+The worker uses the key once a message is read (step 5 of
+[the first bring-up](#bringing-an-environment-up-for-the-first-time)): a
+`503` there whose log line `registry route failed`, under the answer's
+`requestId`, has `turnkey: Turnkey answered 401 …` is a key Turnkey does not
+take — not registered for `registry-worker`, or another organization's.
+
+**Signing a version** is step 5 of
+[the first bring-up](#bringing-an-environment-up-for-the-first-time), and of
+every later switch. Each administrator reads the message through the
+administrative API, checks it, and signs its `typedData` in their own
+sub-organization: Turnkey's `ACTIVITY_TYPE_SIGN_RAW_PAYLOAD_V2`, with their
+address as `signWith`, the typed data as `payload`, the encoding
+`PAYLOAD_ENCODING_EIP712` and the hash function `HASH_FUNCTION_NO_OP`. The
+admin panel sends it with the administrator's passkey. Turnkey's CLI sends
+it from a terminal with an API key of the sub-organization's root user,
+which only the administrators of a test organization hold. A message is in
+force for a day (`COMET_REGISTRY_APPROVAL_TTL_S`), while the version it
+replaces is on, and until an activation uses it. A signature cannot be taken
+back: until then, a message both have signed lets any `admin` token switch
+its version on. Treat every signature as public: whoever can read the
+organization can read it.
+
+**From reporting to enforcing.** Serving checks the signatures of the
+version on every time it is read, with no call to Turnkey, and
+`COMET_REGISTRY_SERVE_CHECK` in the environment's `[vars]` says what it does
+with one that fails: `enforce`, the default, serves nothing in its place,
+and `report` serves it, logs `registry serve check failed` and raises
+`serve-check-report`. In either mode the status raises `serve-check-failed`
+while the version on fails, and `active.serveCheckFailure` says why. A
+version switched on before activations were signed has no signatures, so an
+environment that serves one runs `report` until two signed activations have
+gone live: then both the version on and the one a rollback restores are
+signed. Check that the status raises no `serve-check-failed` and the log has
+no `registry serve check failed` since the second, then set `enforce` by a
+reviewed change and deploy it. An environment brought up with signed
+activations from its first version enforces from the start.
+
+**Changing an administrator.** Both sign every activation, so nothing new
+goes live while one is away; a rollback still works. When one is replaced,
+the new one's sub-organization is created and recorded in the register, and
+one reviewed change, deployed:
+
+1. sets `COMET_REGISTRY_APPROVAL_SIGNERS` to the new list, and
+   `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` to the list before it, so that
+   the version on, signed by the administrators before, is still served;
+   the status raises `approval-signer-previous` while that list is set;
+2. then two activations signed by the new administrators go live, as step 5
+   of the bring-up says; until the second, the version a rollback restores
+   was signed by the administrators before;
+3. then a second reviewed change removes `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS`.
+
+Only the list names who signs an activation: the list before a change counts
+for serving and for a rollback alone. An administrator whose key may be
+compromised is replaced the same way at once, and the other signs nothing
+until the change; if both keys are in doubt, the change sets no list before
+it: the version on is then no longer served where the serve check enforces,
+and a version the new administrators sign, imported again with
+`forceNewAttempt`, is switched on in its place.
+
+**Rotating the worker's key.** Make a new key as step 2 says, have the
+root users register it for `registry-worker` beside the old one, and put it.
+Check it with a read of a version's message, which reads Turnkey with
+it (step 5 of the bring-up), then the root users delete the old key. Do it
+on a schedule, and at once if the key may have leaked: it reads every
+administrator's activity, and can sign nothing.
+
 ### The preflight
 
 The seed's tests check it against everything but the chain. What only the
@@ -713,14 +861,17 @@ on your machine, on a database of its own, against the real chain. Nothing of
 it reaches any environment.
 
 **Set it up.** In `c3-api` of a checkout of the commit being deployed, put
-into `.dev.vars` a `COMET_REGISTRY_ADMIN_TOKENS` that lists two admin tokens
-of your own under two names (see [The admin tokens](#the-admin-tokens)) —
-step 5 approves the version with one, and step 6 switches it on with the
-other — a `COMET_GITHUB_TOKEN`, and the `NODE_PROXY_HOST` and
+into `.dev.vars` a `COMET_REGISTRY_ADMIN_TOKENS` that lists an admin token
+of your own (see [The admin tokens](#the-admin-tokens)); the administrators
+of a Turnkey organization of your own for tests, and the key the worker
+reads them with, as `COMET_REGISTRY_APPROVAL_SIGNERS` and
+`COMET_REGISTRY_TURNKEY_API_KEY` ([Signing an activation](#signing-an-activation)),
+whose root users hold API keys, so that step 5 signs from a terminal; a
+`COMET_GITHUB_TOKEN`; and the `NODE_PROXY_HOST` and
 `NODE_PROXY_KEY` of a deployed node provider proxy whose providers keep
 archive state: the creation blocks are read at past blocks.
 Leave `COMET_REGISTRY_WEBHOOK_URL` out, or name a channel of your own:
-steps 5 and 6 approve a version and switch it on, which is announced.
+step 6 switches a version on, which is announced.
 The local source is the one production imports,
 `Compound-Foundation/comet` at `main`. Then start the worker on an empty
 database, kept apart from your usual local one:
@@ -739,13 +890,16 @@ proxy, in `../node-provider-proxy/.dev.vars`, the keys of providers that keep
 archive state, and add `-c wrangler.local-proxy.toml` to both commands.
 
 **Bring it up.** In another terminal, from the root of the checkout, with
-`export API=http://localhost:8787` and your first token in `TOKEN`, with
+`export API=http://localhost:8787 ENVIRONMENT=local` — `local` is the name
+a worker on your machine gives the message step 5 checks — and your token
+in `TOKEN`, with
 `export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1`,
 which keeps the token off any proxy set for plain http, and with the
 scripts built, `(cd c3-api && npx tsc -p tsconfig.scripts.json)`, since
 each request runs the routing check first, run steps 1 to 8
 of [the first bring-up](#bringing-an-environment-up-for-the-first-time),
-step 5 with your second token in `TOKEN`, and time them.
+step 5 once with each of your test organization's administrators, and time
+them.
 
 **You should see** each step answer as it says. Step 2 prints its
 `compared:` line alone, or above it only markets the source has added, in
@@ -1072,16 +1226,18 @@ wrong is changed, with the overlay routes as in step 5 of
 a newer commit, because the source has moved on since, keeps nothing: send it
 the seed as steps 2 and 3 say.
 
-### 5. Have it approved
+### 5. Have it signed
 
-This step is another admin's, not yours: someone with an `admin` token of
-their own, under another name, who reads what the version would change and
-approves exactly that. They run it from the root of their own checkout, with
-their own token in `TOKEN`, the id of the version to approve in `V`
-(`export V=<the versionId you give them>`), a `CLOUDFLARE_API_TOKEN` that
-may only read in place of a Cloudflare login, as the bullet on the second
-person in [Before you start](#before-you-start) says, and `API` read as that
-section says, each request behind its own routing check.
+This step is the two administrators', each on their own: each reads what the
+version would change, and signs the message that switches exactly that on
+([Signing an activation](#signing-an-activation)). Each runs it from the
+root of their own checkout, with their own token in `TOKEN` — one that may
+read is enough —, the id of the version in `V`
+(`export V=<the versionId you give them>`), `ENVIRONMENT` set, a
+`CLOUDFLARE_API_TOKEN` that may only read in place of a Cloudflare login, as
+the bullet on the administrators in [Before you start](#before-you-start)
+says, and `API` read as that section says, each request behind its own
+routing check.
 
 First they read the changes, which the command keeps in a file in their home
 directory and prints in full:
@@ -1094,103 +1250,108 @@ They read all of it: the networks and markets it adds, removes and changes,
 against `comparedWith`, the version on — `null` here, since nothing is on
 yet. A network it adds is listed whole, with its price exceptions, which
 replace a market's price feed: check each against the decision that made
-it. That is what the approval covers, by `snapshotChecksum`, the checksum of
-the version's snapshot, which a version has once it is validated. A refusal
-or a `curl: (N) …` line is no reading of the changes: they read them again
-before going on. A `snapshotChecksum` of `null` is a version not validated
-yet, as its `status` says: step 4 first.
+it. A refusal or a `curl: (N) …` line is no reading of the changes: they
+read them again before going on.
 
-Then they approve what they read, from that file:
+Then they read the message to sign, which the command keeps beside the
+changes, and check it against what they read and against the version
+itself: `servedChecksum`, which names every byte the version serves, is
+computed again from the version as `/registry/v1/versions/$V` serves it, by
+the worker's own code in the checkout (`scripts/served-checksum.ts`).
 
 ```sh
-SUM="$(jq -r '.snapshotChecksum // empty' "$HOME/changes.$V.json")" && : "${SUM:?the changes were not read: read them again}" \
-  && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/approve" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d "$(jq -c '{reason: "read the changes of \(.versionId) against \(.comparedWith // "no version on")", expectedActiveVersionId: .comparedWith, expectedSnapshotChecksum: .snapshotChecksum}' "$HOME/changes.$V.json")" | jq '.error // .approval'
+rm -f "$HOME/hash.${V:?export it first}.json" "$HOME/check.$V.json" && (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/admin/versions/$V/hash" -H "Authorization: Bearer $TOKEN" > "$HOME/hash.$V.json" \
+  && SERVED="$(curl --disable -sS --noproxy localhost,127.0.0.1,::1 "$API/registry/v1/versions/$V" | node c3-api/dist/scripts/served-checksum.js)" \
+  && jq --arg environment "${ENVIRONMENT:?export it first}" --arg served "$SERVED" --slurpfile changes "$HOME/changes.$V.json" '.error // {hash, signers, message,
+    checked: (.message.environment == $environment and .message.versionId == $changes[0].versionId
+      and .message.previousVersionId == ($changes[0].comparedWith // "") and .message.servedChecksum == $served
+      and .message.notAfter > now and .typedData.message == .message
+      and .typedData.domain == {name: "Compound Comet Registry", version: "1", chainId: 1, verifyingContract: "0x4d0557b3196b8953e5e65b3a627d9effc7160793"})}' "$HOME/hash.$V.json" | tee "$HOME/check.$V.json"
 ```
 
-Postman, for a worker on your own machine, with the approver's token as
-`TOKEN`: first the changes, then the approval, with the `snapshotChecksum`
-of those changes.
+Postman, for a worker on your own machine, which checks nothing: compare
+the answer with the changes yourself.
 
 ```http
-GET {{API}}/registry/v1/admin/versions/{{V}}/changes
+GET {{API}}/registry/v1/admin/versions/{{V}}/hash
 Authorization: Bearer {{TOKEN}}
 ```
 
-```http
-POST {{API}}/registry/v1/admin/versions/{{V}}/approve
-Authorization: Bearer {{TOKEN}}
-Content-Type: application/json
+**You should see** `"checked": true`, the message, its `hash`, and under
+`signers` the administrators who have signed it already. It is the message
+of this environment and this version, replacing the version the changes
+were read against, of exactly the bytes the version serves, in force until
+`notAfter`, and the `typedData` Turnkey signs is that message, in the
+registry's domain. Until an administrator signs, each reading issues a new
+message, of its own instant; once one has signed, both are offered that one
+until it is used or ends. So one signs first, and the other reads the
+message after that, with the first's address under `signers`, and signs the
+same.
 
-{"reason": "read the changes of <V> against no version on", "expectedActiveVersionId": null, "expectedSnapshotChecksum": "<snapshotChecksum of the changes>"}
+Each signs its `typedData` in their own sub-organization, in the admin panel
+with their passkey. From a terminal, Turnkey's CLI signs it with an API key
+of the sub-organization's root user, which only the administrators of a
+test organization hold — with the sub-organization's id in `SUB_ORG`, their
+address in `SIGNER` and the name of their key in `KEY_NAME`. It sends the
+message read last, and nothing unless the command that read it printed
+`"checked": true`:
+
+```sh
+PAYLOAD="$(jq -ce --slurpfile check "$HOME/check.${V:?export it first}.json" 'select($check[0].checked == true) | .typedData' "$HOME/hash.$V.json")" && jq -nc --arg ts "$(date +%s)000" --arg org "${SUB_ORG:?set it}" --arg addr "${SIGNER:?set it}" --arg payload "$PAYLOAD" \
+  '{type: "ACTIVITY_TYPE_SIGN_RAW_PAYLOAD_V2", timestampMs: $ts, organizationId: $org, parameters: {signWith: $addr, payload: $payload, encoding: "PAYLOAD_ENCODING_EIP712", hashFunction: "HASH_FUNCTION_NO_OP"}}' \
+  | turnkey request --path /public/v1/submit/sign_raw_payload --body - --key-name "${KEY_NAME:?set it}" | jq -Rsr 'fromjson? // . | (.activity.status)? // .'
 ```
 
-Every approval names what its giver read: the version the changes were read
-against, `expectedActiveVersionId` — `comparedWith` in their answer, `null`
-here, and later the version that is on — and the snapshot they were of,
-`expectedSnapshotChecksum`. The command takes both from the changes it kept,
-so the approval covers those changes and no others. In its answer, look at
-`usable` and `expiresAt`.
+**You should see** `ACTIVITY_STATUS_COMPLETED`. Read the message again, with
+the command that reads it: `signers` lists your address. Once it lists both, the
+version listing says `"stage": "approved"`, and step 6 switches it on.
 
-**Why.** A version is switched on by two people: one who approves it, and
-another who switches it on. The approval covers exactly the snapshot read,
-which can no longer change, against what is on now, and lets one switch
-through. It is announced in the team's channel
-([Announcing changes](#announcing-changes)). It cannot be taken back: one
-given by mistake, or with a token that may have leaked, stays usable by any
-other admin until it expires, is used, or a move switches its version on.
-Another version going on only suspends it: a move back to the version it was
-given against, a rollback among them, makes it usable again. Tell the other
-admins, so that nobody uses it before its `expiresAt`, and the channel too,
-where its message may not have reached.
-
-**You should see** `"usable": true`, and an `expiresAt` a day ahead
-(`COMET_REGISTRY_APPROVAL_TTL_S`): step 6 has until then. Once it has
-expired unused, step 5 is done again.
+**Why.** A version is switched on by both administrators, each with a key
+that is theirs alone, and the message names exactly what goes live, against
+what is on now. A signature cannot be taken back
+([Signing an activation](#signing-an-activation)): tell the other
+administrator when you have signed, and when you signed by mistake, so that
+they do not sign it; when both did, tell the admins, so that nobody switches
+the version on before its `notAfter`.
 
 **If not.**
-- "SUM: the changes were not read": the file holds no changes of a validated
-  version. Read them again; with a `snapshotChecksum` of `null`, step 4
-  first.
+- `"checked": false`: the message is not of what was read, or a version was
+  switched on or back since the changes were read. Read the changes again,
+  then the message. `false` again: sign nothing, and show the file to the
+  other administrator and to a developer.
+- The script's `the answer is an error: NOT_FOUND, …`: the version is not
+  validated, or `V` is not its id: step 4 first.
 - `jq: error: Could not open file …changes…`: the first command did not read
   the changes for this `V`, in this shell or at all; run it.
-- `jq: parse error`: the answer was not the API's, such as an error page;
-  read the changes again.
-- `400`, "expectedActiveVersionId is required", "expectedSnapshotChecksum is
-  required" or "expectedSnapshotChecksum must be the 64 lowercase hex
-  characters …": the body does not say what was read, or not in that form;
-  send it as above.
-- `409`, "only a validated version can be approved": step 4 first.
-- `409`, "… has the snapshot …, not … as this approval expected": the
-  checksum sent is not this version's, from another version's changes or
-  copied wrong; read this version's changes and approve from them.
-- `409`, "the active version is …, not … as this approval expected": a
-  version is on that was not when you read the changes; read them again,
-  against it, and approve from them.
-- `503`, `500`, or no answer: the approval may have been given all the
-  same. After a `503` or a `500` it is then not announced; with no answer at
-  all it may have been. Look first: one under `approvals` in
-  `GET /registry/v1/admin/versions/$V` by your name (`actor`) from within
-  five minutes of when you sent the request, by the worker's clock, may be
-  it, or another of yours. Make sure the channel has heard of each such
-  approval, telling it of one whose message is not there, and do not ask
-  again. With none there, do not send it again as it was: start this step
-  again, from the changes read against what is on then, and approve from
-  them if you still mean to. An approval asked again on what you read before
-  could let a version through once more after a switch and a rollback made
-  since. One given anew when the first was given after all is a second
-  approval, announced as well: the switch that uses one of them overtakes
-  the other.
+- `jq: parse error`: an answer was not the API's, such as an error page;
+  run the command again.
+- `409` with `details.code` `CANDIDATE_STATE_CONFLICT`, "registry version …
+  is on already": there is nothing to switch on.
+- `403` with `details.code` `APPROVAL_SIGNER_UNCONFIGURED`: the environment
+  names no administrators, or has no key to read their signatures with
+  ([Signing an activation](#signing-an-activation)).
+- `422` with `details.code` `APPROVAL_MISMATCH`: the version no longer
+  serves what its validation recorded. Sign nothing, and show the answer to
+  a developer.
+- `503`: Turnkey or the database did not answer, and nothing was written.
+  Run the command again in a minute.
+- The signing command prints nothing, or `jq: Bad JSON in --slurpfile check
+  …`: the message of this `V` was not read, or not `"checked": true`, and
+  nothing was sent. Read it again, as above.
+- Anything but `ACTIVITY_STATUS_COMPLETED` from the signing command: Turnkey's
+  answer, or its CLI's, says why. Most often the key named is not one of the
+  sub-organization's root user, or the address is not its account: check
+  `SUB_ORG` and `SIGNER` against the register, and that `KEY_NAME` names
+  your key.
 
 ### 6. Switch it on
 
-Back to you, with your own token in `TOKEN` — not the approver's:
+Once both administrators have signed, with an `admin` token in `TOKEN`:
 
 ```sh
 (cd c3-api && API="$API" node dist/scripts/environment-routing.js > /dev/null) && curl --disable -s --noproxy localhost,127.0.0.1,::1 -X POST "$API/registry/v1/admin/versions/$V/activate" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"reason":"first registry version", "expectedActiveVersionId":null}' | jq
+  -d '{"reason":"first registry version"}' | jq
 ```
 
 Postman, for a worker on your own machine:
@@ -1200,49 +1361,56 @@ POST {{API}}/registry/v1/admin/versions/{{V}}/activate
 Authorization: Bearer {{TOKEN}}
 Content-Type: application/json
 
-{"reason": "first registry version", "expectedActiveVersionId": null}
+{"reason": "first registry version"}
 ```
 
-`expectedActiveVersionId` is the version you decided against: `null` here,
-because nothing is on yet. Every later switch that comes back to this step
-names the version that is on instead — `comparedWith` in the answer of
-`…/versions/$V/changes`, or `activeVersionId` in
-`GET /registry/v1/admin/versions`. If somebody switches another version on
-while you are deciding, your switch is refused with `409` instead of quietly
-undoing theirs.
+The activation takes its reason alone: the worker reads the signed message
+in Turnkey itself, and the message names the version it replaces. If
+somebody switches another version on after the message was issued, your
+switch is refused with `409` instead of quietly undoing theirs.
 
 **Why.** The API moves to the new list in one step. This is the only step
-users notice. It is recorded with your reason and the approval it used,
-announced in the team's channel
-([Announcing changes](#announcing-changes)). A rollback undoes a switch when
-the version it replaced is older ([Switching back](#switching-back)). This
-first switch replaced nothing, and a switch to an older version replaces a
-newer one, so neither is undone that way: what follows either is another
-switch, approved as in step 5.
+users notice. It is recorded with your reason and the message both
+administrators signed, which `/registry/v1/active` serves from then on, and
+announced in the team's channel ([Announcing changes](#announcing-changes)).
+A message switches its version on once. A rollback undoes a switch when the
+version it replaced is older ([Switching back](#switching-back)). This first
+switch replaced nothing, and a switch to an older version replaces a newer
+one, so neither is undone that way: what follows either is another switch,
+signed as in step 5.
 
-**You should see** `"changed": true` and an `approvalId`.
+**You should see** `"changed": true`, and as `approvalId` the `hash` of the
+message of step 5.
 
-**If not.** `409` with `details.code` `APPROVAL_REQUIRED`: there is no
-approval you may use. The message says against which version one is needed.
-Step 5 was not done, was done with your own token or another of your name,
-has expired, was used, or was given while another version was on: have it
-done again.
+**If not.**
+- `403` with `details.code` `APPROVAL_SIGNATURE_INVALID`: no message of the
+  version has both signatures. The answer says that nobody has signed one,
+  or names who signed the newest alone: the other administrator reads the
+  message and signs it (step 5).
+- `409` with `details.code` `APPROVAL_REQUIRED`: the message both signed has
+  ended, was issued before the version was last switched on, or was used
+  already. Step 5 again, on the new message it then offers.
+- `409` with `details.code` `CANDIDATE_STATE_CONFLICT`, "the signed message
+  replaces …, and … is on now": a version was switched on or back since the
+  message was issued. Step 5 again, from the changes read against what is on
+  now.
+- `422` with `details.code` `APPROVAL_MISMATCH`: the message both signed is
+  not one this environment offers for the version — the answer names the
+  field —, or the version no longer serves what its validation recorded.
+  Show the answer to a developer.
+- `403` with `details.code` `APPROVAL_SIGNER_UNCONFIGURED`: the environment
+  names no administrators, or has no key to read their signatures with
+  ([Signing an activation](#signing-an-activation)).
 
-`503`, `500`, or no answer: the switch may have been made all the same.
-After a `503` or a `500` it is then not announced; with no answer at all it
-may have been. Do not send it again before you know: sent once somebody has
-switched `$V` off, it would switch it on again, as a move of its own. Give
-it a minute, then look at two things. First, whatever is on now, under
-`activations` in `GET /registry/v1/admin/versions/$V`: a switch onto `$V`
-by your name from five minutes before you sent the request on, by the
-worker's clock, which yours need not match, may be this request's, or
-another of yours. Make sure the channel has heard of each such switch,
-telling it of one whose message is not there, and do not send the request
-again. With none there, do not send it again as it was either: read what is
-on (`activeVersionId` in `GET /registry/v1/admin/versions`) and the moves
-its version lists then, and decide again, with an approval in force against
-what is on (step 5). A switch sent again on what you read before could undo
-a move made since, even one that brought that version back.
+`503`, `500`, or no answer: the switch may have been made all the same, and
+after a `503` or a `500` it is then not announced. Give it a minute, and
+send the same request again: a message switches its version on once, so the
+worker never makes the switch twice. One made already answers
+`"changed": false` while `$V` is on, and `409` with `APPROVAL_REQUIRED` once
+it is off again. Then look under `activations` in
+`GET /registry/v1/admin/versions/$V` for the switch whose `approvalId` is
+the `hash` of step 5: if it is yours, make sure the channel has heard of it,
+telling it of the switch if its message is not there.
 
 A collateral a later version adds can be hidden from token discovery only
 once that version is on: right after this step, hide what must not be shown
@@ -1393,10 +1561,8 @@ export V=<the first versionId listed>
 
 `candidates.validated` lists, newest first, the validated versions newer than
 any ever switched on, and `alerts` has `candidate-awaiting-activation` while
-it is not empty, and `candidate-awaiting-approval` while the first has no
-approval anybody could switch it on with; its `approval` names one once it
-is given. Take the first; never take a version listed below the one that is
-on, which would switch the registry back to an older commit.
+it is not empty. Take the first; never take a version listed below the one
+that is on, which would switch the registry back to an older commit.
 
 When the list is empty, nothing is waiting: the newest version
 (`GET /registry/v1/admin/versions?limit=1`) is either still `importing` — the
@@ -1509,9 +1675,9 @@ lose, and every field that differs on the others.
 ### 3. Switch it on
 
 Steps 5, 6 and 7 above for the version — validated first, if it was a held
-draft. Step 5 takes the version that is on from the changes it reads, its
-`comparedWith`; step 6's body names it as `"expectedActiveVersionId"`:
-`comparedWith` in the answer of step 2.
+draft —, with a reason of your own in step 6. The message step 5 signs
+replaces the version that is on, the `comparedWith` of the changes it reads:
+a version switched on or back before step 6 has it signed again.
 
 ## Describing a new market
 
@@ -2028,17 +2194,23 @@ from what is on and the moves its version lists then. A rollback sent again
 on what you read before could undo a switch made since, even one that
 switched that version off and on again.
 
-A rollback needs nobody's approval: undoing a bad version takes one person,
-with any `admin` token. It goes back one step: to the version the one on
-replaced when it was last activated, if that is older. To go further back,
-roll back again from the version you restored; each step is announced on its
-own. Any other validated version is refused with `409` and `details.code`
+A rollback needs no signature: undoing a bad version takes one person, with
+any `admin` token, and no call to Turnkey. It goes back one step: to the
+version the one on replaced when it was last activated, if that is older.
+To go further back, roll back again from the version you restored; each
+step is announced on its own. Any other validated version is refused with
+`409` and `details.code`
 `ROLLBACK_TARGET_INVALID`, whose message names the version a rollback may
 restore now, or says that none may: a version two steps back, one never on,
 or one newer than the one on is switched on as steps 5 to 7 of the first
-bring-up do, with another admin's approval. A version that is not validated
-is refused with `409` and `CANDIDATE_STATE_CONFLICT`, "only a validated
-version can be restored".
+bring-up do, signed by both administrators. Where the serve check enforces,
+a rollback is refused so as well when the check would refuse the version it
+restores — "registry version … would not be served after a rollback, as the
+serve check refuses it: …" — rather than leave every route answering `503`:
+one switched on before activations were signed, or signed by administrators
+the environment no longer names. Switch a version on as steps 5 to 7 do
+instead. A version that is not validated is refused with `409` and
+`CANDIDATE_STATE_CONFLICT`, "only a validated version can be restored".
 
 Every import after this starts from the version you went back to, a new
 attempt of the commit you switched off included: what was reviewed for the
@@ -2109,7 +2281,7 @@ or both the same with a lower `version.id` — the order
 `GET /registry/v1/admin/versions` lists them in, newest first. One
 that is newer — `false` above — means the version on was switched on in
 place of a newer one: a rollback restores nothing from it, and only an
-activation, approved by another admin, switches another version on. To go
+activation, signed by both administrators, switches another version on. To go
 further back, roll back again from the version you restored: the newest
 `activate` onto it names the step before.
 
@@ -2826,22 +2998,21 @@ Authorization: Bearer {{TOKEN}}
 ```
 
 **You should see** `"alerts": []`. Everything else in the answer is context:
-which version is on, who switched it on and who approved that, whether its
+which version is on, who switched it on and who signed that, whether its
 data is cached, when
 the source was last checked, how the last import went, which drafts are
 still open, when the chain was last read again, and for which version
-(`chainCheck`), and whether moves and approvals are announced
-(`notifications`).
+(`chainCheck`), who signs an activation here (`configuration.approvals`),
+and whether moves are announced (`notifications`).
 
 When `alerts` is not empty, each name says what to do:
 
 | Alert | What it means | What to do |
 |---|---|---|
-| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each. The import refuses to start while one of its own is invalid, a read takes the default in its place — an approval given meanwhile lasts the default day — and nothing is announced to a webhook that is not an `https` URL, or carries a username or a password | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit. `COMET_REGISTRY_WEBHOOK_URL` is a secret instead: put it again, as the `https` URL of the webhook (step 3 of [Announcing changes](#announcing-changes)), or delete it (**To stop announcing** there) |
+| `configuration-invalid` | A registry setting of this environment is set to something it does not take; `configuration.invalid` names each, and the administrators and the worker's Turnkey key while they are unset too. The import refuses to start while one of its own is invalid, a read takes the default in its place — a message offered meanwhile lasts the default day, and a serve check it does not take enforces — and nothing is announced to a webhook that is not an `https` URL, or carries a username or a password. While the administrators or the key are not taken, nothing can be signed or switched on, and where the serve check enforces, nothing is served but a version the list before an administrator change signed, while that list is set | Correct the value in the environment's `[vars]` in `wrangler.toml` and deploy: the numbers are whole numbers, `COMET_REGISTRY_APPROVAL_TTL_S` one from 1 to 604800 (a week), `COMET_SOURCE_REPOSITORY` is `owner/repository` and `COMET_SOURCE_REF` a branch, a tag or a commit, `COMET_REGISTRY_APPROVAL_SIGNERS` and `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` name two administrators each, as step 1 of [Signing an activation](#signing-an-activation) says, `COMET_REGISTRY_SERVE_CHECK` is `enforce` or `report`, and `ENVIRONMENT` is the environment's name, of printable characters and no space. `COMET_REGISTRY_WEBHOOK_URL` and `COMET_REGISTRY_TURNKEY_API_KEY` are secrets instead: put the webhook again, as its `https` URL (step 3 of [Announcing changes](#announcing-changes)), or delete it (**To stop announcing** there), and the key as step 2 of [Signing an activation](#signing-an-activation) says |
 | `no-active-version` | Nothing is switched on, so every market route answers `503` | Bring a version up — [Bringing an environment up for the first time](#bringing-an-environment-up-for-the-first-time) |
 | `candidate-awaiting-review` | A draft is held for review and no import is running | Review it, then validate it (step 4 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
 | `candidate-awaiting-activation` | A new commit was imported and validated, and is waiting to be switched on; `candidates.validated` names it | [When the source changes](#when-the-source-changes). The alert holds until a version at least that new is switched on: one you decide not to switch on keeps it raised until a newer commit's version is |
-| `candidate-awaiting-approval` | The newest version waiting to be switched on has no approval anybody could switch it on with: none was given, or the one given expired, was used, or was given while another version was on | An admin reads what it changes and approves it (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time), with the version's id and the version on as `expectedActiveVersionId`). The alert clears then, and comes back if the approval expires unused or another version goes on first; its `approval` in `candidates.validated` names it while it holds |
 | `candidate-drops-markets` | A version waiting to be switched on would stop serving markets the version on serves; its `unserved` in `candidates.validated` names them, by their keys in the version on. Nothing holds it back | Step 2 of [When the source changes](#when-the-source-changes): `markets.unserved` says where each Comet went. Confirm every one with a developer before switching it on, and describe a renamed one under its new key first. The alert holds until a version at least that new is switched on |
 | `commit-rejected` | The newest commit imported completely but did not validate, and the scheduled job will not import it again by itself; `sync.rejectedCommit` names it | Read why it failed (`GET /registry/v1/admin/versions/<versionId>`). If a decision was wrong, hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)), correct it there and validate; otherwise the alert clears when the source moves on |
 | `chain-drift` | The version on stores a price feed or a collateral asset its market's Comet no longer answers with: governance changed the market on chain after the import, and the source did not move. `chainCheck.drifts` names each, with what the version stores and what the chain answers. Until a version that agrees is on, the summaries leave out a collateral the Comet added and read the base feed the version stores, or where it reverts the one the Comet names ([A market that changed on chain](#a-market-that-changed-on-chain)) | [A market that changed on chain](#a-market-that-changed-on-chain): import the commit again with `forceNewAttempt`, check what it changes and switch it on. The alert clears once the next hourly invocation has checked the version on and found it agrees with the chain, within the hour of the switch |
@@ -2851,6 +3022,9 @@ When `alerts` is not empty, each name says what to do:
 | `sync-overdue` | The source has not been checked for more than two days, or never: a fresh environment raises it beside `no-active-version` until its first import records a check | On a fresh environment, nothing: the first import clears it, whether the hourly job starts it or you do ([the first bring-up](#bringing-an-environment-up-for-the-first-time)). Otherwise the hourly trigger is not firing, or every invocation fails before it records a check: a failed one is a failed Cron in the dashboard's Cron events, and the worker's log line `registry sync failed` says why |
 | `snapshot-not-cached` | The active version is not in the cache | Harmless by itself — the next request refills it. If it persists, the KV namespace is misconfigured for this environment |
 | `cache-unreadable` | The KV namespace itself did not answer | Check the `kv_registry` binding of this environment: until it answers there is no cache, and no older version to fall back on if the database fails |
+| `serve-check-failed` | The version on fails the serve check, and `active.serveCheckFailure` says why. Where the serve check enforces, it is not served, and every market route answers `503` as if nothing were on; where it reports, it is served, and would not be once it enforces | `the version was not switched on with signed approval`: expected while the environment moves to signed activations, in `report`; a signed activation clears it. `its signatures are not those of the administrators`: the list of administrators changed, and the version on was signed by the list before — set `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` to that list (step 1 of **Changing an administrator** in [Signing an activation](#signing-an-activation)) and deploy. Any other reason is a version that is not what both administrators signed: report it at once, and where the serve check enforces, roll back to the version before |
+| `serve-check-report` | `COMET_REGISTRY_SERVE_CHECK` is `report`: a version whose signatures do not verify is served all the same, and logged as `registry serve check failed`. It is the mode an environment runs in while it moves to signed activations | Once two signed activations have gone live, the status raises no `serve-check-failed` and the log has no `registry serve check failed` since the second, set `enforce` (**From reporting to enforcing** in [Signing an activation](#signing-an-activation)). Such a line after that is a version that is not what both administrators signed: report it at once |
+| `approval-signer-previous` | `COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS` is set: an administrator change is under way, and a version the administrators before it signed is served as well as one the new ones signed | Once two activations the new administrators signed have gone live, remove the list by a reviewed change and deploy it (**Changing an administrator** in [Signing an activation](#signing-an-activation)) |
 
 A monitor sends this request alone, `GET $API/registry/v1/admin/status` at
 the environment's `https://` address, every few minutes, with a `monitor`
@@ -2869,7 +3043,7 @@ decided cannot change. A version is written only when the source has a new
 commit, or an attempt at one is retried or forced, so the database grows
 with the source's commits, which stays far below D1's limits for years.
 Keeping them is what makes switching back possible — a rollback one step at
-a time, or an approved activation of any earlier version — and what keeps
+a time, or a signed activation of any earlier version — and what keeps
 the audit trail whole. A version names who asked for the import that
 created it (`createdBy`): the operator for one an administrative sync
 created, whatever the request asked for, and `registry-cron:<environment>`
@@ -2937,14 +3111,16 @@ whose reasons are in the draft it names.
 | `409` on validate, `details.code` `CANDIDATE_CHANGED` ("the candidate changed while it was being validated") | An overlay was written to the draft while it was being checked, so the checks no longer described it and none was kept | Validate it again |
 | `409` writing an overlay, `details.code` `OVERLAY_CHANGED` ("is no longer the one this was decided against" or "changed while this overlay was being written") | Somebody changed the draft between your read and your write | Read the overlay again — `GET …/markets/<chainId>/<deploymentKey>/overlay` or `GET …/networks/<chainId>/overlay`, whose answer has its `digest` — redo your change on it, and send it with that digest as `expectedDigest`, or under the document's key in `expectedDigests` of a `PUT …/overlays` |
 | `409` writing an overlay, `details.code` `SLUG_TAKEN`, `DEFAULT_TAKEN` or `REWARD_FEED_WITHOUT_REWARD` ("already has that slug", "is already the default" or "cannot carry a reward price feed") | The document conflicts with the rest of the draft: another market of the network keeps that slug, another market is the default, or the market's rewards contract names no reward token. The draft is open, and nothing was written | Change the document, not the draft. Choose another slug, or move it with both markets in one `PUT …/overlays`; move the default the same way, both markets in one request. Read both first, and send each one's `digest` under its key in `expectedDigests` (`{"1/usdc": "<digest>", "1/weth": "<digest>"}`), so a change made to either since is not undone. A market without a reward token takes `"rewardPriceFeed": null` and both rewards capabilities `false` |
-| `409` on activate, rollback or approve, `details.code` `CANDIDATE_STATE_CONFLICT` ("the active version is …", "the active version changed to … while this … was decided" or "other moves were written while this … was decided") | Somebody switched another version on after you looked, or while your request was deciding, or switched one on and back. Nothing of yours was recorded | Read the status again and decide again |
-| `409` on activate, `details.code` `APPROVAL_REQUIRED` | No approval of the version you may switch it on with: none was given, or it was given by you or another token of your name, has expired, was used, or was given while another version was on — the message names the version an approval is needed against. "Was no longer in force when it was written" is an approval that expired between the check of your request and its write | Have another admin approve it again, against the version on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)), then switch it on |
-| `409` on rollback, `details.code` `ROLLBACK_TARGET_INVALID` | A rollback goes back one step only, to the version the one on replaced when it was last activated, if that is older. This one is another — two steps back or more, never on, or newer — or nothing is on, or the version on was switched on in place of a newer one. The message names the version a rollback may restore now, or says that none may | Roll back to the version the message names, one step at a time, as [Switching back](#switching-back) says. To switch on any other version, approve it and activate it (steps 5 to 7 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
-| `400` on approve, "expectedActiveVersionId is required" | The approval does not say which version on its changes were read against | Read the changes, and send the version on as `expectedActiveVersionId` — `comparedWith` in their answer, or `null` when nothing is on (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
-| `400` on approve, "expectedSnapshotChecksum is required" or "must be the 64 lowercase hex characters" | The approval does not name the snapshot whose changes were read, or names it in another form | Read the changes, and approve from them as step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) does, which sends their `snapshotChecksum` as `expectedSnapshotChecksum` |
-| `409` on approve, `details.code` `CANDIDATE_STATE_CONFLICT` ("… has the snapshot …, not … as this approval expected") | The checksum sent is not this version's: it came from another version's changes, or was copied wrong | Read this version's changes and approve from them (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
-| `409` on approve, `details.code` `CANDIDATE_STATE_CONFLICT` ("is on already") | The version is the one on: there is no change to approve | Nothing |
-| `409` on approve, activate or rollback, `details.code` `CANDIDATE_STATE_CONFLICT` ("only a validated version can be approved", "… activated" or "… restored") | The version is not validated: a draft still `importing`, or an `invalid` version | Check the version id. Validate a draft first (step 4 of [the first bring-up](#4-let-the-registry-check-the-draft)); an `invalid` version can no longer be changed, so hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)) and validate that |
+| `409` on activate or rollback, `details.code` `CANDIDATE_STATE_CONFLICT` ("the active version is …", "the active version changed to … while this … was decided" or "other moves were written while this … was decided") | Somebody switched another version on after you looked, or while your request was deciding, or switched one on and back. Nothing of yours was recorded | Read the status again and decide again |
+| `409` on activate, `details.code` `APPROVAL_REQUIRED` | The message both administrators signed is no longer in force: it ended, was issued before the version was last switched on, or was used already, as the answer says. "No longer in force when it was written" is one that ended, or that another activation used, between the check of your request and its write. A release whose activations still take `POST …/approve`, deployed again after the first signed activation, refuses every activation so: "the approval of registry version … was no longer in force when it was written; read the version and ask again" | Sign the new message the version then offers (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)), then switch it on. For a release from before signed activations, deploy the release with them, or a later one, to all traffic |
+| `403` on activate, `details.code` `APPROVAL_SIGNATURE_INVALID` | No message of the version has both administrators' signatures: the answer says that nobody has signed one, or names who signed the newest alone | The other administrator reads the message and signs it (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
+| `409` on activate, `details.code` `CANDIDATE_STATE_CONFLICT`, "the signed message replaces …, and … is on now" | A version was switched on or back after the message was issued, so it no longer replaces the version on | Read the changes against what is on, and sign the new message (step 5 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
+| `422` on activate or on a version's message (`…/hash`), `details.code` `APPROVAL_MISMATCH` | The message both signed is not one this environment offers for the version — the answer names its field: another environment, version, served form or checksum, issued ahead of the worker's clock, or lasting longer than `COMET_REGISTRY_APPROVAL_TTL_S` —, or the version no longer serves what its validation recorded | Sign nothing more of the version, and report the answer to a developer |
+| `403` on activate or on a version's message, `details.code` `APPROVAL_SIGNER_UNCONFIGURED` | The environment names no administrators, or no Turnkey key to read their signatures with, or ones it does not take: `/admin/status` raises `configuration-invalid` | Set them up as [Signing an activation](#signing-an-activation) says |
+| `503 UPSTREAM_UNAVAILABLE` on activate or on a version's message, and the worker's log line `registry route failed` with the answer's `requestId` has `turnkey` | Turnkey did not answer the worker, or refused it: `Turnkey answered 401 …` is a key it does not take. Nothing was written | Try again in a minute. For a `401`, check the key as step 3 of [Signing an activation](#signing-an-activation) says |
+| `409` on rollback, `details.code` `ROLLBACK_TARGET_INVALID` | A rollback goes back one step only, to the version the one on replaced when it was last activated, if that is older. This one is another — two steps back or more, never on, or newer — or nothing is on, or the version on was switched on in place of a newer one. The message names the version a rollback may restore now, or says that none may. "Would not be served after a rollback, as the serve check refuses it" is the version a rollback would restore failing the serve check, where it enforces | Roll back to the version the message names, one step at a time, as [Switching back](#switching-back) says. To switch on any other version, or one the serve check refuses, have it signed and activate it (steps 5 to 7 of [the first bring-up](#bringing-an-environment-up-for-the-first-time)) |
+| `409` on a version's message (`…/hash`), `details.code` `CANDIDATE_STATE_CONFLICT` ("is on already") | The version is the one on: there is nothing to sign | Nothing |
+| `409` on a version's message, activate or rollback, `details.code` `CANDIDATE_STATE_CONFLICT` ("only a validated version is signed", "only a validated version can be activated" or "… restored") | The version is not validated: a draft still `importing`, or an `invalid` version | Check the version id. Validate a draft first (step 4 of [the first bring-up](#4-let-the-registry-check-the-draft)); an `invalid` version can no longer be changed, so hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)) and validate that |
 | A version is `invalid` with the failed check `served-network-reviewed` | It serves a market of a network nobody has described — a chain no version had before | An `invalid` version can no longer be changed. Hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)), which keeps what was reviewed in this one; describe the network there (step 5), then validate it and switch it on (steps 4 to 7 of the first bring-up) |
 | A root failed with `OVERLAY_INVALID`, "is the default market by the decisions it inherits, but … already is the default" | The draft holds another default than the one its import inherits: the draft's default was moved to a market it holds before the import reached the market that opened by default, or a version that names another default was switched on while the import was running | If the draft's default was moved, the draft is still importing, and the root has attempts left (`attempts` below five in `GET /registry/v1/admin/sync-runs/<id>`): move the default back, import the rest, then move the default with both markets in one `PUT …/overlays`, with their digests under `expectedDigests` as in the row on a slug above. Otherwise continue the import until it ends — each request spends one of the root's five attempts — and hold a new attempt (step 1 of [Describing a new market](#describing-a-new-market)): it inherits the default the draft moved, or the one switched on, and imports both markets |
 | `idle` from import, "attempt … of this commit imported every root and is invalid" | The commit was imported completely and did not validate; another attempt would fail the same way, so the scheduled job does not make one | Read why it failed (`GET /registry/v1/admin/versions/<registryVersionId>`). Correct the decisions in a held attempt (step 1 of [Describing a new market](#describing-a-new-market)) and validate it, or wait for a new commit |
@@ -2959,9 +3135,10 @@ whose reasons are in the draft it names.
 | `503 UPSTREAM_UNAVAILABLE` from `/active` and the market reads while other routes answer without `X-Registry-Stale`, `/summary` among them without the fields the deprecated or the hidden decisions decide, and the log has `registry route failed` with `the database named the version but did not give the collateral decisions`, or with nothing recorded `the deprecated collateral decisions could not be read` or `the hidden collateral decisions could not be read`, and `the summary could not read the deprecated collateral decisions` or `the summary could not read the hidden collateral decisions`; where a record is there, the warning `deprecated collateral decisions unreadable` or `hidden collateral decisions unreadable`, once a minute, has the database's error | The database answered for the version that is on, but not for the deprecated or the hidden collateral decisions. The decisions the API last recorded stand in only while the database cannot be reached at all, beside the version it last named | Check the database's health; the answers recover by themselves once it answers |
 | `503 UPSTREAM_UNAVAILABLE` from `/active` and the market reads while the database cannot be reached, though other routes answer from the cache | No deprecated, or no hidden, collateral decisions are recorded in the environment's `kv_registry` to answer with: no read of `/active`, the market reads or `/summary`, and no decision of that kind, has recorded them since this release, or the record was removed | Nothing to change: once the database answers, the reads record them again, within five minutes at most |
 | Answers carry `X-Registry-Stale: <seconds>`, and the log has the error `registry database unreachable; answering from the version it last named` | The database could not be reached, so the API is answering from the version it last saw, and saying how old it is. Each isolate logs the error once a minute while this lasts | Check the database's health; the API recovers by itself once D1 answers, and starts returning `503` if the outage outlasts the configured window |
-| `503 UPSTREAM_UNAVAILABLE` from the market and registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from. Or, from a route that reads the chain — the market and account routes, transaction history, governance — the node provider proxy did not serve the request: no provider answered it, the worker could not reach the proxy or lost its answer, or the proxy answered a call with an error that is not a revert. Such an answer says `a node provider did not answer`, with the proxy's `Retry-After` when it sent one; the worker's log line `route failed` with the answer's `requestId` has the error — `HTTP 401` in it is the proxy refusing `NODE_PROXY_KEY` — and the proxy's own log has `upstream error` or `json-rpc error` | Check the database's health; nothing in the registry needs changing. For a node provider, fix the proxy, its binding or its key: the routes answer again as soon as it serves them. A move or an approval answered so may have been made, and is then not announced: look for it before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
-| `500 INTERNAL` from the market and registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug, such as a call the contract reverted where the route needed its value. A node provider that did not answer is a `503`, not this. The worker's log line `route failed` or `registry route failed` with the answer's `requestId` has the error. On an activation or a rollback, with "an activation requires an approval", "a rollback restores only the older version …" or "the active registry version moves only with its activation", it is a release from before approvals answering, after the environment's first approval: deployed again, or beside the release with approvals | Apply the migrations if they are missing; deploy the release with approvals, or a later one, to all traffic if an older one answers; otherwise report the log line. A move or an approval answered so may have been made, and is then not announced: look for it before you send it again, as steps 5 and 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say |
-| The worker's log has the error `registry notification failed`, under the `requestId` of an approval, an activation or a rollback | The approval or the move was made, and its message to the channel was given up. The line names the move (`activationId`) or the approval (`approvalId`), the version (`versionId`), and, once its audit row was read, its `kind`. `status` is what the webhook answered; without one, `reason` says why: `did not answer within 5 seconds`, `the request failed` with the error's name (`errorName`), `the move could not be read` or `the approval could not be read`, the database failing right after the write, or `no move has that id` or `no approval has that id`, a fault to report. The line never has the webhook's URL. `registry notification without changes` is a message sent without its counts, which the database did not give, and `registry notification failed unexpectedly` a fault of the worker's, logged with its error | Tell the channel what happened, unless the message is there: one with a `kind` and no `status` may have arrived all the same. `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations` and the approval under `approvals`, by the id the line names. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). A `3xx` is a URL that is not the webhook's own: put the URL Slack gives it (step 3 there). A `429` is Slack refusing a burst of messages, a `5xx` Slack failing, and no `status` beside a `kind` Slack, or the way to it, not answering: nothing to fix if it happened once. A `400` is a body Slack did not take: report it with the log line. A line without a `kind` was never sent: `the move could not be read` or `the approval could not be read` is the database failing, nothing to fix if it happened once, and `no move has that id`, `no approval has that id` and `registry notification failed unexpectedly` are faults: report them with the log line |
+| `503 UPSTREAM_UNAVAILABLE` from the market and registry routes, or from `/admin/status` | The database could not be reached, and there is no version within the window to answer from. Or, from a route that reads the chain — the market and account routes, transaction history, governance — the node provider proxy did not serve the request: no provider answered it, the worker could not reach the proxy or lost its answer, or the proxy answered a call with an error that is not a revert. Such an answer says `a node provider did not answer`, with the proxy's `Retry-After` when it sent one; the worker's log line `route failed` with the answer's `requestId` has the error — `HTTP 401` in it is the proxy refusing `NODE_PROXY_KEY` — and the proxy's own log has `upstream error` or `json-rpc error` | Check the database's health; nothing in the registry needs changing. For a node provider, fix the proxy, its binding or its key: the routes answer again as soon as it serves them. A move answered so may have been made, and is then not announced: step 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say what to do |
+| `503 REGISTRY_NOT_ACTIVE` from the market routes and `/registry/v1/active` while a version is on, and the worker's log has the error `registry serve check failed` | The serve check enforces, and the version on does not pass it: its signatures do not verify against the administrators the environment names, or what it serves is not what they signed. The log line names the version and why; each isolate logs it once a minute | Report the log line at once, and roll back if the version a rollback restores passes the check ([Switching back](#switching-back)): a rollback the check would refuse is refused. A version switched on before activations were signed fails it: set `report` again until two signed activations have gone live ([Signing an activation](#signing-an-activation)) |
+| `500 INTERNAL` from the market and registry routes | The database answered with a fault — most often a release deployed before its migrations — or a bug, such as a call the contract reverted where the route needed its value. A node provider that did not answer is a `503`, not this. The worker's log line `route failed` or `registry route failed` with the answer's `requestId` has the error. On an activation or a rollback, with "an activation requires an approval", "a rollback restores only the older version …" or "the active registry version moves only with its activation", it is a release from before approvals answering, after the environment's first approval: deployed again, or beside the release with approvals | Apply the migrations if they are missing; deploy the release with approvals, or a later one, to all traffic if an older one answers; otherwise report the log line. A move answered so may have been made, and is then not announced: step 6 of [the first bring-up](#bringing-an-environment-up-for-the-first-time) and [Switching back](#switching-back) say what to do |
+| The worker's log has the error `registry notification failed`, under the `requestId` of an activation or a rollback | The move was made, and its message to the channel was given up. The line names the move (`activationId`), the version (`versionId`), and, once its audit row was read, its `kind`. `status` is what the webhook answered; without one, `reason` says why: `did not answer within 5 seconds`, `the request failed` with the error's name (`errorName`), `the move could not be read`, the database failing right after the write, or `no move has that id`, a fault to report. The line never has the webhook's URL. `registry notification without changes` is a message sent without its counts, which the database did not give, and `registry notification failed unexpectedly` a fault of the worker's, logged with its error | Tell the channel what happened, unless the message is there: one with a `kind` and no `status` may have arrived all the same. `GET /registry/v1/admin/versions/<versionId>` lists the move under `activations`, by the id the line names. A `status` of `403`, `404` or `410` is a webhook Slack no longer takes — removed, or its channel archived: make a new one and put it ([Announcing changes](#announcing-changes)). A `3xx` is a URL that is not the webhook's own: put the URL Slack gives it (step 3 there). A `429` is Slack refusing a burst of messages, a `5xx` Slack failing, and no `status` beside a `kind` Slack, or the way to it, not answering: nothing to fix if it happened once. A `400` is a body Slack did not take: report it with the log line. A line without a `kind` was never sent: `the move could not be read` is the database failing, nothing to fix if it happened once, and `no move has that id` and `registry notification failed unexpectedly` are faults: report them with the log line |
 | A market reports `"status": "error"` with the message `creationBlock … is past the latest block, …`, and the log has the warning `creation block not reached` naming its Comet | The active version holds a creation block the market's chain has not reached — one no overlay write checked, such as one an import inherited. None of the market's values can be read, so the market routes and `/account/{address}/rewards` answer it as `error`, and the other markets as usual. This stops by itself once the chain reaches the block, but the market's history then repeats the day of that block for every day before it | Switch back, or give the market the block its Comet was deployed in, as step 7 of [the first bring-up](#7-check-that-it-is-on) says — after the error has stopped by itself too |
 | The worker's log has the warning `computation cache unreadable` or `computation cache unwritable`, with what KV answered | KV refused a call to the namespace computed values are cached in, `kv_mainnet` or `kv_testnet`: `429` is a value written twice in a second, `503` KV not answering. The request was answered without the cache — a value it could not read was computed again from the chain, and one it could not write was not kept — so it was slower, and asked the node provider more. Each isolate says each once a minute while it lasts | Nothing for a `429` now and then. A `503` that keeps coming back is KV not answering: every request reads the chain while it lasts, and transaction history fails (the next row), so check Cloudflare's status and the node provider proxy |
 | `500 INTERNAL` from transaction history, and the log line `route failed` has `KV GET failed` or `KV PUT failed` | KV refused a history cursor. Cursors are kept in `kv_mainnet` with the computed values, but nothing computes one again: a page whose cursor KV cannot read fails, and so does a page whose cursor it cannot keep, rather than hand out a cursor no later page could read. A first page fails so only after it has been read in full from the chain, since its cursor is written last. While KV does not answer, every page of history fails, though the other routes answer | Check Cloudflare's status; nothing in the registry needs changing. The client may ask again, and history answers as soon as KV does |

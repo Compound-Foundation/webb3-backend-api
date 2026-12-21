@@ -2,25 +2,22 @@ import type { Env } from '../../entrypoint.js';
 import { sha256 } from '../../lib/hash.js';
 import type { Role } from '../../src/http/bearer-auth.js';
 
+import { TEST_SIGNER_LIST, TEST_TURNKEY_KEY_JSON } from './fake-turnkey.js';
 import { MemoryKv } from './kv.js';
 
 /*
- * The tokens the administrative routes take in tests. A worker is given only
- * their digests, in its list of tokens (COMET_REGISTRY_ADMIN_TOKENS), as
- * production is, and a test presents the tokens themselves. ADMIN_TOKEN is
- * test-admin's, which a request sends unless it says otherwise, and
- * APPROVER_TOKEN test-approver's, an admin of another name, who approves
- * what test-admin switches on.
+ * The token the administrative routes take in tests: test-admin's, which a
+ * request sends unless it says otherwise. A worker is given only the digests
+ * of its tokens, in its list (COMET_REGISTRY_ADMIN_TOKENS), as production is,
+ * and a test presents the tokens themselves.
  */
-const ADMIN_TOKEN    = 'registry-admin-token-for-tests';
-const APPROVER_TOKEN = 'registry-approver-token-for-tests';
+const ADMIN_TOKEN = 'registry-admin-token-for-tests';
 
 // a token of a worker's list as a test holds it: who holds it, the token itself, its role, and its last instant
 type ListedToken = { name: string, token: string, role: Role, notAfter?: string | null };
 
 const ADMIN_TOKENS: ListedToken[] = [
-  { name: 'test-admin',    token: ADMIN_TOKEN,    role: 'admin' },
-  { name: 'test-approver', token: APPROVER_TOKEN, role: 'admin' },
+  { name: 'test-admin', token: ADMIN_TOKEN, role: 'admin' },
 ];
 
 // the list a worker is given for tokens (COMET_REGISTRY_ADMIN_TOKENS): their digests, never the tokens
@@ -80,6 +77,14 @@ function defaultTestEnv(): Env {
     REGISTRY_SNAPSHOT_CACHE_TTL_S:     '',
     REGISTRY_STALE_FALLBACK_MAX_S:     '',
     COMET_REGISTRY_APPROVAL_TTL_S:     '',
+    /*
+     * The administrators who sign are the public Hardhat pair, which only
+     * `local` and `test` take, and the worker reads Turnkey with the tests'
+     * own key, which the fake Turnkey checks (fake-turnkey.ts). The serve
+     * check is left unset, which enforces.
+     */
+    COMET_REGISTRY_APPROVAL_SIGNERS:   TEST_SIGNER_LIST,
+    COMET_REGISTRY_TURNKEY_API_KEY:    TEST_TURNKEY_KEY_JSON,
   };
 }
 
@@ -95,9 +100,9 @@ function makeTestEnv(overrides: Partial<Env> = {}, processEnv: NodeJS.ProcessEnv
 
 /*
  * The Env of a Node-side test that sends administrative requests: its routes
- * take ADMIN_TOKEN and APPROVER_TOKEN, and both limiters let every request
- * through, where the default ones throw. What the limiters refuse is tested
- * through workerd, in tests/e2e/registry/security.test.ts.
+ * take ADMIN_TOKEN, and both limiters let every request through, where the
+ * default ones throw. What the limiters refuse is tested through workerd, in
+ * tests/e2e/registry/security.test.ts.
  */
 async function adminTestEnv(overrides: Partial<Env> = {}): Promise<Env> {
   return makeTestEnv({
@@ -145,7 +150,6 @@ export type { ListedToken };
 export {
   ADMIN_TOKEN,
   ADMIN_TOKENS,
-  APPROVER_TOKEN,
   adminTestEnv,
   failingDatabase,
   failingStatements,

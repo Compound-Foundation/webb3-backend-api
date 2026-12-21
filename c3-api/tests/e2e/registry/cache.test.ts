@@ -17,12 +17,14 @@ import {
   warmSnapshot,
 } from '../../../src/registry/cache.js';
 import { CHECK_KEY } from '../../../src/registry/drift.js';
-import { activateVersion, snapshotChecksum } from '../../../src/registry/repository.js';
+import { activateVersion, readLastActivation, snapshotChecksum } from '../../../src/registry/repository.js';
+import type { ServeCheck } from '../../../src/registry/serve-check.js';
 
 import { settledWithin } from '../../util/execution-context.js';
 import { refusingKv } from '../../util/kv.js';
+import { OTHER_SIGNERS, TEST_SERVE_CHECK, signatureOf } from '../../util/fake-turnkey.js';
 import { quietLog } from '../../util/quiet-log.js';
-import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture, seedCandidate, signSeeded, validateSeeded } from '../../util/registry-fixture.js';
 import { registryHarness } from '../../util/registry-harness.js';
 import { failingDatabase } from '../../util/test-env.js';
 
@@ -57,8 +59,7 @@ async function freshEnvironment(): Promise<{ db: D1Database, kv: KVNamespace }> 
 }
 
 async function activate(db: D1Database, versionId: string): Promise<void> {
-  await approveSeeded(db, versionId);
-  await activateVersion(db, { versionId, action: 'activate', actor: 'test-admin', reason: 'test' });
+  await activateVersion(db, { versionId, action: 'activate', actor: 'test-admin', reason: 'test', approval: await signSeeded(db, versionId) });
 }
 
 /*
@@ -201,8 +202,8 @@ function unreachable(): D1Database {
   return failingDatabase('D1_ERROR: network connection lost');
 }
 
-function depsOf(db: D1Database, kv: KVNamespace, now?: () => Date): CacheDeps {
-  return { db, kv, ttlSeconds: TTL, staleSeconds: STALE, debug: quietLog, ...(now === undefined ? {} : { now }) };
+function depsOf(db: D1Database, kv: KVNamespace, now?: () => Date, serveCheck: ServeCheck = TEST_SERVE_CHECK): CacheDeps {
+  return { db, kv, ttlSeconds: TTL, staleSeconds: STALE, debug: quietLog, serveCheck, ...(now === undefined ? {} : { now }) };
 }
 
 /*
@@ -302,7 +303,8 @@ t.test('the versions sessions pin do not push the active one out of memory', asy
   t.equal((await answeredFrom(isolate, kv)).from, 'memory', 'a pinned version switched on is answered from memory');
   isolate.statements.length = 0;
   t.equal((await versionSnapshot(depsOf(isolate.db, kv), activeId))?.ref.id, activeId);
-  t.equal(isolate.statements.length, 0, 'and the version it replaced is kept for the sessions that pinned it');
+  t.match(isolate.statements, [ /FROM registry_activations/ ], 'and the version it replaced is kept for the sessions that pinned it');
+  t.equal(isolate.statements.length, 1, 'D1 asked for the approval that last switched it on alone');
 });
 
 t.test('the bytes of a version are written once, and never again while they are served', async t => {
@@ -610,6 +612,43 @@ t.test('an outage the fallback answers is an error in the log, once a minute', a
   t.same(lines.warn, [], 'and says nothing else about it');
 });
 
+/*
+ * The pointer record carries the signed approval the version is served with,
+ * so an outage serves the version as a request D1 answered would, checked
+ * the same way. A record an earlier release wrote names none: where serving
+ * enforces the check it is not fallen back on, as a version switched on
+ * without signatures is not served; where the check only reports, it is
+ * served without an approval.
+ */
+t.test('an outage serves the approval the pointer record carries, checked as D1\'s would be', async t => {
+  const { db, kv, versionId } = await activeFixture();
+  const start = Date.parse('2026-09-23T12:00:00.000Z');
+  const later = () => new Date(start + 60_000);
+  const fresh = await activeSnapshot(depsOf(db, kv, () => new Date(start)));
+  const last  = (await readLastActivation(db, versionId))!;
+  t.same([ fresh?.approvalId, fresh?.activation ], [ last.approvalId, last.activation ], 'D1 names the approval');
+  const record = await kv.get(POINTER_KEY, 'json') as Record<string, unknown>;
+  t.same([ record.approvalId, record.activation ], [ last.approvalId, last.activation ], 'and the pointer record keeps it');
+
+  const served = await activeSnapshot(depsOf(unreachable(), kv, later));
+  t.same([ served?.staleFor, served?.approvalId, served?.activation ], [ 60, last.approvalId, last.activation ],
+    'an outage serves the version with it');
+
+  const unsigned = Object.fromEntries(Object.entries(record).filter(([ name ]) => name !== 'approvalId' && name !== 'activation'));
+  await kv.put(POINTER_KEY, JSON.stringify(unsigned));
+  await t.rejects(activeSnapshot(depsOf(unreachable(), kv, later)), { name: 'RegistryUnavailable' },
+    'a record that names no approval is not fallen back on');
+  const reporting = await activeSnapshot(depsOf(unreachable(), kv, later, { ...TEST_SERVE_CHECK, mode: 'report' }));
+  t.same([ reporting?.snapshot.registryVersion.id, reporting?.approvalId, reporting?.activation ], [ versionId, null, null ],
+    'but where the check only reports, served without one');
+
+  const { message } = last.activation;
+  const forged = { message, signatures: OTHER_SIGNERS.map(signer => signatureOf(signer, message).signature) };
+  await kv.put(POINTER_KEY, JSON.stringify({ ...record, activation: forged }));
+  await t.rejects(activeSnapshot(depsOf(unreachable(), kv, later)), { name: 'RegistryUnavailable' },
+    'nor is one whose signatures are not the administrators\'');
+});
+
 t.test('a registry with nothing active is an answer, not an outage', async t => {
   const { db, kv } = await activeFixture();
   const cached = await activeSnapshot(depsOf(db, kv));
@@ -819,24 +858,37 @@ t.test('a namespace that does not answer slows a read, never fails it', async t 
 
 /*
  * A version named by id is read the way the active one is: its row names its
- * bytes, and the bytes come from memory or KV before D1. Its reference alone
- * is what a conditional request needs.
+ * bytes, and the bytes come from memory or KV before D1. Its reference and
+ * the approval that last switched it on are what a conditional request
+ * needs. The approval is read every time, since an activation changes it;
+ * a database that does not answer leaves a version the isolate holds served
+ * without it.
  */
 t.test('a pinned version is read through the cache', async t => {
   const { db, kv, versionId } = await activeFixture();
   await activeSnapshot(depsOf(counting(db).db, kv));
+  const approvalId = (await readLastActivation(db, versionId))?.approvalId;
 
-  const isolate = counting(db);
+  let down = false;
+  const isolate = counting(downOnceSwitched(db, () => down));
   const pinned  = await versionSnapshot(depsOf(isolate.db, kv), versionId);
   t.same(pinned?.ref, { id: versionId, checksum: await snapshotChecksum(snapshot.networks) }, 'its row names it');
-  t.equal(isolate.statements.length, 1, 'which is one statement');
+  t.equal(pinned?.last?.approvalId, approvalId, 'read with the approval that last switched it on');
+  t.equal(isolate.statements.length, 2, 'which is two statements');
   t.equal((await pinned!.snapshot())?.registryVersion.id, versionId);
-  t.equal(isolate.statements.length, 1, 'and its bytes come from KV, not from D1');
+  t.equal(isolate.statements.length, 2, 'and its bytes come from KV, not from D1');
 
   isolate.statements.length = 0;
   const again = await versionSnapshot(depsOf(isolate.db, kv), versionId);
-  t.equal(again?.ref.id, versionId, 'an isolate that holds it');
-  t.equal(isolate.statements.length, 0, 'answers without asking D1: a validated version never changes');
+  t.same([ again?.ref.id, again?.last?.approvalId ], [ versionId, approvalId ], 'an isolate that holds it');
+  t.match(isolate.statements, [ /FROM registry_activations/ ], 'asks D1 for the approval alone: a validated version never changes');
+  t.equal(isolate.statements.length, 1);
+
+  down = true;
+  const held = await versionSnapshot(depsOf(isolate.db, kv), versionId);
+  t.same([ held?.ref.id, held?.last ], [ versionId, undefined ], 'and serves it without the approval when D1 does not answer');
+  t.equal((await held!.snapshot())?.registryVersion.id, versionId, 'from memory');
+  down = false;
 
   t.equal(await versionSnapshot(depsOf(db, kv), randomUUID()), null, 'a version that does not exist is none');
   await t.rejects(

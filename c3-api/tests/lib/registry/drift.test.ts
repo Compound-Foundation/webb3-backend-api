@@ -53,8 +53,10 @@ function depsOf(
   return {
     kv,
     active: async () => ({
-      snapshot: { ...version, registryVersion: { ...version.registryVersion, id: versionId } },
-      staleFor: null,
+      snapshot:   { ...version, registryVersion: { ...version.registryVersion, id: versionId } },
+      staleFor:   null,
+      approvalId: null,
+      activation: null,
     }),
     transportFor:    chain.transportFor,
     intervalSeconds: DAY,
@@ -346,7 +348,7 @@ t.test('a version the database could not confirm is not checked', async t => {
   const chain = fakeChain(snapshot);
   const check = await checkChain({
     ...depsOf(chain),
-    active: async () => ({ snapshot, staleFor: 120 }),
+    active: async () => ({ snapshot, staleFor: 120, approvalId: null, activation: null }),
   });
   t.equal(check, null, 'it may no longer be the version on');
   t.same(chain.asked, [], 'so the chain is not asked');

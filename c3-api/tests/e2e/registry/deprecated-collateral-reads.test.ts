@@ -7,6 +7,7 @@ import type { RecordedKind } from '../../../src/registry/decision-records.js';
 import { decisionSetOf, markedDecisions, recordDecisions } from '../../../src/registry/decision-records.js';
 
 import { settledWithin } from '../../util/execution-context.js';
+import { TEST_SERVE_CHECK } from '../../util/fake-turnkey.js';
 import { MemoryKv } from '../../util/kv.js';
 import { quietLog } from '../../util/quiet-log.js';
 
@@ -44,7 +45,7 @@ t.test('a tag names each kind\'s flags by a digest of their collaterals, as the 
   const deprecated = digestOf(`1:${mEth.cometAddress}:${mEth.tokenAddress}`, `1:${weEth.cometAddress}:${weEth.tokenAddress}`);
   const hidden     = digestOf(`1:${lBtc.cometAddress}:${lBtc.tokenAddress}`);
   t.equal((await get(env, '/registry/v1/active')).headers.get('etag'),
-    `"v1-r5-snapshot+deprecated-${deprecated}+hidden-${hidden}-${registry.versionId}-${registry.snapshot.registryVersion.checksum}"`,
+    `"v1-r6-snapshot+deprecated-${deprecated}+hidden-${hidden}-${registry.versionId}-${registry.snapshot.registryVersion.checksum}-${registry.approvalId}"`,
     'the active snapshot names the collaterals it flags deprecated, and those it flags hidden, each by the digest of their keys');
   t.same(
     [ decisionSetOf(DEPRECATED_RECORD, [ weEth, mEth ]).digest, decisionSetOf(HIDDEN_RECORD, [ lBtc ]).digest ],
@@ -136,6 +137,7 @@ t.test('the reads of an isolate check the record once between them, and write it
     kv,
     ttlSeconds:   300,
     staleSeconds: 3600,
+    serveCheck:   TEST_SERVE_CHECK,
     debug:        { error: () => {}, warn: (message: unknown) => { warnings.push(message); } },
   });
 
@@ -183,6 +185,7 @@ t.test('a record a read put back after a decision is put right by the next check
     kv,
     ttlSeconds:   300,
     staleSeconds: 3600,
+    serveCheck:   TEST_SERVE_CHECK,
     now:          () => new Date(now),
     debug:        quietLog,
   });
@@ -247,6 +250,7 @@ t.test('a record that could not be written is written again a minute later, not 
     kv:           throttled,
     ttlSeconds:   300,
     staleSeconds: 3600,
+    serveCheck:   TEST_SERVE_CHECK,
     now:          () => new Date(now),
     debug:        { error: () => {}, warn: (message: unknown) => { warnings.push(message); } },
   };
@@ -284,6 +288,7 @@ t.test('a read hands its check of the record to waitUntil, and is answered befor
     kv:           bindingOf(store, { put: async (_parameters, write) => { await released; await write(); } }),
     ttlSeconds:   300,
     staleSeconds: 3600,
+    serveCheck:   TEST_SERVE_CHECK,
     debug:        quietLog,
     defer:        (work: Promise<unknown>) => { deferred.push(work); },
   };
@@ -319,6 +324,7 @@ function cutOff(db: D1Database, store: KVNamespace) {
     kv,
     ttlSeconds:   300,
     staleSeconds: 3600,
+    serveCheck:   TEST_SERVE_CHECK,
     now:          () => new Date(clock.now),
     debug:        quietLog,
     defer:        (work: Promise<unknown>) => { deferred.push(work); },
@@ -367,6 +373,7 @@ t.test('a command waits for a check of the same decisions under way, and leaves 
     kv:           bindingOf(store, { put: async (_parameters, write) => { puts += 1; await (puts === 1 ? released.then(write) : write()); } }),
     ttlSeconds:   300,
     staleSeconds: 3600,
+    serveCheck:   TEST_SERVE_CHECK,
     debug:        quietLog,
     defer:        () => {},
   };
@@ -440,6 +447,7 @@ t.test('reads and a command through a kind made anew each time leave the record 
     kv:           bindingOf(store, { put: async (_parameters, write) => { puts += 1; await (puts === 1 ? released.then(write) : write()); } }),
     ttlSeconds:   300,
     staleSeconds: 3600,
+    serveCheck:   TEST_SERVE_CHECK,
     debug:        quietLog,
     defer:        (work: Promise<unknown>) => { deferred.push(work); },
   };

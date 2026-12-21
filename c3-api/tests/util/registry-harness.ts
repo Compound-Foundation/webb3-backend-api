@@ -5,7 +5,7 @@ import type { TestHarness } from 'wrangler';
 
 import type { Env } from '../../entrypoint.js';
 
-import { RELEASED_BEFORE, applyMigrations } from './d1.js';
+import { ACTIVATION_MIGRATIONS, applyMigrations } from './d1.js';
 import { registryWorker } from './registry-worker.js';
 import { ADMIN_TOKENS, tokenList } from './test-env.js';
 import type { ListedToken } from './test-env.js';
@@ -15,9 +15,9 @@ import type { ListedToken } from './test-env.js';
  * rate-limit bindings, for one file of tests: started before its first test
  * and closed after its last.
  *
- * With `admin`, the worker lists ADMIN_TOKEN and APPROVER_TOKEN (test-env.ts),
- * and `tokens` beside them, as production lists only the digests of its
- * tokens, and the tests present the tokens themselves. A worker that lists
+ * With `admin`, the worker lists ADMIN_TOKEN (test-env.ts), and `tokens`
+ * beside it, as production lists only the digests of its tokens, and the
+ * tests present the tokens themselves. A worker that lists
  * none has its administrative routes closed. No test is answered by a token
  * list or a webhook of a developer's .dev.vars (registryWorker). `vars` are
  * set over the ones wrangler.toml and a developer's .dev.vars give the
@@ -32,7 +32,7 @@ type HarnessOptions = {
 /*
  * The migrations a fresh database is given: all of them, or those up to and
  * including `through`, as a release deployed before its own migrations finds
- * them, with the migrations of the release before (RELEASED_BEFORE).
+ * them, with those every activation needs (ACTIVATION_MIGRATIONS).
  */
 type Migrated = { through?: string | undefined };
 
@@ -64,7 +64,7 @@ async function registryHarness({ admin = false, tokens = [], vars }: HarnessOpti
   const freshEnv = async ({ through }: Migrated = {}): Promise<Env> => {
     await server.reset();
     const env = await server.getWorker<Env>().getEnv();
-    await applyMigrations(env.APP_DB, undefined, through === undefined ? {} : { through, besides: RELEASED_BEFORE });
+    await applyMigrations(env.APP_DB, undefined, through === undefined ? {} : { through, besides: ACTIVATION_MIGRATIONS });
     return env;
   };
   return {

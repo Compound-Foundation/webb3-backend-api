@@ -4,8 +4,8 @@ import type { RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
 
 import { activateVersion } from '../../src/registry/repository.js';
 
-import { RELEASED_BEFORE, applyMigrations } from './d1.js';
-import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from './registry-fixture.js';
+import { ACTIVATION_MIGRATIONS, applyMigrations } from './d1.js';
+import { loadRegistrySnapshotFixture, seedCandidate, signSeeded, validateSeeded } from './registry-fixture.js';
 
 /*
  * An APP_DB for tests that call the worker from Node.
@@ -23,6 +23,8 @@ type RegistryDatabase = {
   db:          D1Database,
   versionId:   string,
   snapshot:    RegistrySnapshotV1,
+  // the signed approval the version was switched on with, which the tags of its reads name; null for one never switched on
+  approvalId:  string | null,
   dispose():   Promise<void>,
 };
 
@@ -37,8 +39,8 @@ type Options = {
   activate?: boolean,
   /*
    * The last migration to apply, for a test of a release deployed before its
-   * own migrations, with those of the release before (RELEASED_BEFORE):
-   * every migration by default.
+   * own migrations, with those every activation needs
+   * (ACTIVATION_MIGRATIONS): every migration by default.
    */
   through?: string,
 };
@@ -56,21 +58,22 @@ async function activeRegistryDatabase(options: Options = {}): Promise<RegistryDa
   });
 
   const db = await miniflare.getD1Database('APP_DB') as unknown as D1Database;
-  await applyMigrations(db, undefined, through === undefined ? {} : { through, besides: RELEASED_BEFORE });
+  await applyMigrations(db, undefined, through === undefined ? {} : { through, besides: ACTIVATION_MIGRATIONS });
 
   const { versionId } = await seedCandidate(db, snapshot);
   await validateSeeded(db, versionId);
-  if (activate) {
-    await approveSeeded(db, versionId);
+  const approval = activate ? await signSeeded(db, versionId) : null;
+  if (approval !== null) {
     await activateVersion(db, {
       versionId,
-      action: 'activate',
-      actor:  'test-seed',
-      reason: 'seeded for a node-side test',
+      action:   'activate',
+      actor:    'test-seed',
+      reason:   'seeded for a node-side test',
+      approval,
     });
   }
 
-  return { db, versionId, snapshot, dispose: () => miniflare.dispose() };
+  return { db, versionId, snapshot, approvalId: approval?.id ?? null, dispose: () => miniflare.dispose() };
 }
 
 export type { RegistryDatabase };

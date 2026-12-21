@@ -9,6 +9,7 @@ import { markedDecisions, recordDecisions } from '../../../src/registry/decision
 
 import { consoleLines } from '../../util/console.js';
 import { executionContext, settledWithin } from '../../util/execution-context.js';
+import { TEST_SERVE_CHECK } from '../../util/fake-turnkey.js';
 import { MemoryKv } from '../../util/kv.js';
 import { quietLog } from '../../util/quiet-log.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
@@ -101,7 +102,7 @@ function command(method: string, path: string, body: unknown): Request {
 // what the reads of an isolate read the decisions with, and where they warn: nowhere, or into `warnings`
 function depsOf(db: D1Database, kv: KVNamespace, warnings?: unknown[]) {
   const debug = warnings === undefined ? quietLog : { error: () => {}, warn: (message: unknown) => { warnings.push(message); } };
-  return { db, kv, ttlSeconds: 300, staleSeconds: 3600, debug };
+  return { db, kv, ttlSeconds: 300, staleSeconds: 3600, serveCheck: TEST_SERVE_CHECK, debug };
 }
 
 // what the worker logged, for the length of a test, each line after its level
@@ -221,9 +222,10 @@ function decisionReadScenarios(kind: CollateralReadKind): void {
       '/registry/v1/networks',
     ];
     const first = Object.fromEntries(await Promise.all(paths.map(async path => [ path, await tag(path) ] as const)));
-    t.match(first['/registry/v1/active'], new RegExp(`^"v1-r5-snapshot\\+deprecated-[0-9a-f]{16}\\+hidden-[0-9a-f]{16}-${registry.versionId}-[0-9a-f]{64}"$`),
-      'the bootstrap tag names the flags it carries beside the version');
-    t.equal(first[`/registry/v1/versions/${registry.versionId}`], `"v1-r5-snapshot-${registry.versionId}-${registry.snapshot.registryVersion.checksum}"`,
+    t.match(first['/registry/v1/active'], new RegExp(`^"v1-r6-snapshot\\+deprecated-[0-9a-f]{16}\\+hidden-[0-9a-f]{16}-${registry.versionId}-[0-9a-f]{64}-${registry.approvalId}"$`),
+      'the bootstrap tag names the flags it carries beside the version and its approval');
+    t.equal(first[`/registry/v1/versions/${registry.versionId}`],
+      `"v1-r6-snapshot-${registry.versionId}-${registry.snapshot.registryVersion.checksum}-${registry.approvalId}"`,
       'and the version read by id, which carries none, is another representation');
 
     await decide(kind, 'usdt', 'mETH', true);

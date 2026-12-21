@@ -10,10 +10,11 @@ import { maintainRegistryCache } from '../../../src/registry/scheduled.js';
 import { consoleLines } from '../../util/console.js';
 import { executionContext, settledWithin } from '../../util/execution-context.js';
 import type { Handed } from '../../util/execution-context.js';
+import { fakeTurnkey } from '../../util/fake-turnkey.js';
 import { MemoryKv, refusingKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
-import { seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
-import { ADMIN_TOKEN, APPROVER_TOKEN, adminTestEnv } from '../../util/test-env.js';
+import { seedCandidate, signSeeded } from '../../util/registry-fixture.js';
+import { ADMIN_TOKEN, adminTestEnv } from '../../util/test-env.js';
 
 import '../../../shim/node-self.js';
 
@@ -93,14 +94,11 @@ t.test('a validation, an activation and a rollback answer as committed, though n
   t.match(await validated.json(), { version: { id: next, status: 'validated' } }, 'with the version it validated');
   t.ok(logs.includes('warn: registry snapshot not warmed'), 'its warm-up, which could not list the namespace, a warning');
 
-  const approved = await post(env, `/registry/v1/admin/versions/${next}/approve`, {
-    reason: 'the namespace does not answer', expectedActiveVersionId: registry.versionId,
-    expectedSnapshotChecksum: await snapshotChecksumOf(registry.db, next),
-  }, 'POST', APPROVER_TOKEN);
-  t.equal(approved.status, 200, 'an approval answers 200');
-  const activated = await post(env, `/registry/v1/admin/versions/${next}/activate`, {
-    reason: 'the namespace does not answer', expectedActiveVersionId: registry.versionId,
-  });
+  // both administrators sign it in Turnkey, which the activation reads
+  const turnkey = fakeTurnkey();
+  turnkey.install(t);
+  turnkey.signAll((await signSeeded(registry.db, next)).message);
+  const activated = await post(env, `/registry/v1/admin/versions/${next}/activate`, { reason: 'the namespace does not answer' });
   t.equal(activated.status, 200, 'an activation answers 200');
   t.equal(activated.headers.get('x-registry-version'), next, 'naming the version it switched on');
 

@@ -1,14 +1,15 @@
 import t from 'tap';
 
-import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
+import type { RegistryActivationMessageV1, RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 import { marketKey } from '../../../lib/model/comet-registry.js';
 import type { MarketOverlay } from '../../../src/registry/overlay.js';
 import { readSnapshot, readUnreviewed } from '../../../src/registry/repository.js';
 
-import { loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf } from '../../util/registry-fixture.js';
+import { fakeTurnkey } from '../../util/fake-turnkey.js';
+import { loadRegistrySnapshotFixture, seedCandidate } from '../../util/registry-fixture.js';
 import { registryHarness } from '../../util/registry-harness.js';
 import { bodyFor, readSeed, readSeedComets, readSeedText } from '../../util/registry-seed.js';
-import { ADMIN_TOKEN, APPROVER_TOKEN } from '../../util/test-env.js';
+import { ADMIN_TOKEN } from '../../util/test-env.js';
 
 /*
  * An environment's first review as an operator sends it: the seed file, to
@@ -18,12 +19,12 @@ import { ADMIN_TOKEN, APPROVER_TOKEN } from '../../util/test-env.js';
  * names, so the PUT reads nothing from the chain: that is the preflight's to
  * check, against a real node (REGISTRY_RUNBOOK.md).
  */
-/*
- * The worker lists the tokens of test-admin, which most requests send, and of
- * test-approver, an admin of another name: the second person a version is
- * switched on by.
- */
+// the worker lists the tests' admin tokens (test-env.ts); most requests send test-admin's
 const { server, freshDatabase } = await registryHarness({ admin: true });
+
+// Turnkey, where the administrators sign a version before it is switched on
+const turnkey = fakeTurnkey();
+turnkey.install(t);
 
 // a deployment the source has and the seed does not describe
 const UNDESCRIBED = '0x5555555555555555555555555555555555555555';
@@ -58,10 +59,10 @@ async function unreviewedCandidate(): Promise<{ db: D1Database, versionId: strin
 
 const auth = { 'Authorization': `Bearer ${ADMIN_TOKEN}` };
 
-function post(path: string, body?: unknown, token: string = ADMIN_TOKEN): Promise<Response> {
+function post(path: string, body?: unknown): Promise<Response> {
   return server.fetch(path, {
     method:  'POST',
-    headers: { 'Authorization': `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    headers: { ...auth, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }) as unknown as Promise<Response>;
 }
@@ -134,12 +135,11 @@ t.test('the seed, cut to what the draft holds, reviews a first import once', asy
   t.equal(closed.status, 409, 'and takes no overlay from then on');
   t.match((await closed.json() as Refused).error.message, /validated registry version cannot be changed/, 'since it is no draft any more');
 
-  const approved = await post(`/registry/v1/admin/versions/${versionId}/approve`, {
-    reason: 'read the seed', expectedActiveVersionId: null, expectedSnapshotChecksum: await snapshotChecksumOf(db, versionId),
-  }, APPROVER_TOKEN);
-  t.equal(approved.status, 200, 'one admin approves it');
-  const activated = await post(`/registry/v1/admin/versions/${versionId}/activate`, { reason: 'first registry version', expectedActiveVersionId: null });
-  t.equal(activated.status, 200, 'and another switches it on');
+  const offered = await server.fetch(`/registry/v1/admin/versions/${versionId}/hash`, { headers: auth });
+  t.equal(offered.status, 200, 'its message is offered');
+  turnkey.signAll((await offered.json() as { message: RegistryActivationMessageV1 }).message);
+  const activated = await post(`/registry/v1/admin/versions/${versionId}/activate`, { reason: 'first registry version' });
+  t.equal(activated.status, 200, 'and once both administrators sign it, it is switched on');
   const active = await (await server.fetch('/registry/v1/active')).json() as RegistrySnapshotV1;
   const served = active.networks.flatMap(network => network.markets.map(market => ({ key: marketKey(network.chainId, market.deploymentKey), market })));
   t.same(served.map(({ key }) => key).sort(), Object.keys(body.markets).sort(), 'serving the markets the seed describes, and not the other one');

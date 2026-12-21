@@ -1,5 +1,8 @@
 import type { Env } from '../../entrypoint.js';
 
+import type { Address } from '../../lib/model/comet-registry.js';
+
+import { isEnvironmentName } from './approval-message.js';
 import { RegistryError } from './errors.js';
 import { isRef, isRepository } from './source/github.js';
 
@@ -28,21 +31,52 @@ type RegistryConfig = {
   snapshotTtlSeconds:      number,
   // how old an answer may be when D1 cannot be reached; zero switches the fallback off
   staleFallbackSeconds:    number,
-  // how long an approval lets its version be switched on, from when it is given
+  // how long a signed approval message may last, from when it is issued to when it ends
   approvalTtlSeconds:      number,
   /*
-   * Whether a version switched on or approved is announced (notifications.ts):
-   * no webhook set, one set, or one set to something no message can go to.
+   * Whether a version switched on is announced (notifications.ts): no
+   * webhook set, one set, or one set to something no message can go to.
    * Never the URL itself, which is a credential: the importer, the cache and
    * the status all build this, and none of them may log a secret by logging
    * it.
    */
   webhook:                 'off' | 'on' | 'invalid',
+  /*
+   * Who signs a version on (approval-message.ts): the two administrators
+   * both of whom sign every activation, null while the list is unset or
+   * invalid, which no activation can then meet; and during an administrator
+   * change, the list before it, whose signatures still let the version they
+   * switched on be served. The worker's Turnkey key appears by its public
+   * key alone, null while it is unset or invalid: only the Turnkey reader
+   * asks for the key itself (turnkeyKeyOf).
+   */
+  signers:                 ApprovalSigner[] | null,
+  previousSigners:         ApprovalSigner[] | null,
+  turnkeyPublicKey:        string | null,
+  /*
+   * What serving does with an active version whose signatures do not
+   * verify (cache.ts): `enforce` serves nothing in its place, `report` serves
+   * it and logs the failure, for the move from approvals that carry no
+   * signatures to those that do.
+   */
+  serveCheck:              'enforce' | 'report',
   // every setting set to something it does not take, by the name it is set under
   invalid:                 string[],
 };
 
-type NumericSetting = Exclude<keyof RegistryConfig, 'invalid' | 'webhook'>;
+// an administrator who signs activations, by the address they sign with and the Turnkey sub-organization that holds its key
+type ApprovalSigner = {
+  address:           Address,
+  subOrganizationId: string,
+};
+
+// the worker's Turnkey API key, a P-256 pair as Turnkey's CLI writes it: the compressed public key and the private scalar, in hex
+type TurnkeyKey = {
+  publicKey:  string,
+  privateKey: string,
+};
+
+type NumericSetting = Exclude<keyof RegistryConfig, 'invalid' | 'webhook' | 'signers' | 'previousSigners' | 'turnkeyPublicKey' | 'serveCheck'>;
 
 // the whole numbers a setting takes, the largest a safe integer unless it says otherwise
 type Range = { minimum: number, maximum?: number };
@@ -50,9 +84,9 @@ type Range = { minimum: number, maximum?: number };
 /*
  * Each number by the variable that sets it, with its default and the range it
  * takes: only the fallback window takes zero, which is how an environment
- * that would rather fail than serve an older version says so. An approval
- * lasts a week at most: one zero too many would otherwise keep an approval
- * good for months, long after anybody remembers giving it.
+ * that would rather fail than serve an older version says so. A signed
+ * approval message lasts a week at most: one zero too many would otherwise
+ * keep a signature good for months, long after anybody remembers giving it.
  */
 const NUMBERS = {
   leaseSeconds:            { name: 'COMET_SYNC_LEASE_SECONDS',          fallback: 900,   minimum: 1 },
@@ -74,6 +108,11 @@ const IMPORT_SETTINGS: ReadonlySet<string> = new Set([
 
 const WEBHOOK = 'COMET_REGISTRY_WEBHOOK_URL';
 
+const SIGNERS          = 'COMET_REGISTRY_APPROVAL_SIGNERS';
+const PREVIOUS_SIGNERS = 'COMET_REGISTRY_APPROVAL_SIGNERS_PREVIOUS';
+const TURNKEY_KEY      = 'COMET_REGISTRY_TURNKEY_API_KEY';
+const SERVE_CHECK      = 'COMET_REGISTRY_SERVE_CHECK';
+
 function requirementOf({ minimum, maximum }: Range): string {
   if (maximum !== undefined) {
     return `an integer from ${minimum} to ${maximum}`;
@@ -86,6 +125,10 @@ const REQUIREMENTS: Record<string, string> = {
   COMET_SOURCE_REPOSITORY: 'owner/repository',
   COMET_SOURCE_REF:        'a git ref',
   [WEBHOOK]:               'an https URL with no username or password',
+  [SIGNERS]:               'JSON {"signers": [{"address", "subOrganizationId"}, …]} naming two administrators',
+  [PREVIOUS_SIGNERS]:      'JSON {"signers": [{"address", "subOrganizationId"}, …]} naming two administrators',
+  [TURNKEY_KEY]:           'JSON {"publicKey", "privateKey"}: a compressed P-256 public key and its private key, in hex',
+  [SERVE_CHECK]:           'enforce or report',
   ...Object.fromEntries(Object.values(NUMBERS).map(number => [ number.name, requirementOf(number) ])),
 };
 
@@ -106,7 +149,7 @@ function numberOf(value: unknown, { minimum, maximum = Number.MAX_SAFE_INTEGER }
 }
 
 /*
- * The webhook a version switched on or approved is announced to, by the same
+ * The webhook a move of the active version is announced to, by the same
  * rule as a number: undefined when it is unset or blank, null when it is set
  * to anything but an https URL, or to one with a username or a password in
  * it, and the URL otherwise. A webhook takes no credentials of that kind, and
@@ -127,6 +170,94 @@ function webhookUrlOf(env: Pick<Env, 'COMET_REGISTRY_WEBHOOK_URL'>): string | nu
   }
   // its path is a credential, and the message names who changed what is served: neither travels in the clear
   return url.protocol === 'https:' && url.username === '' && url.password === '' ? url.href : null;
+}
+
+/*
+ * The addresses of the keys every developer has, Hardhat's test accounts #0
+ * and #1, which sign the approvals of the tests and of a local worker. They
+ * prove nothing anywhere else, so a list that names one counts as invalid
+ * in every other environment.
+ */
+const PUBLIC_TEST_SIGNERS: ReadonlySet<string> = new Set([
+  '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
+  '0x70997970c51812dc3a010c7d01b50e0d17dc79c8',
+]);
+
+const TEST_ENVIRONMENTS: ReadonlySet<string> = new Set([ 'local', 'test' ]);
+
+// a Turnkey id, as the organizations and sub-organizations have them
+const TURNKEY_ID = /^[0-9A-Za-z-]{1,64}$/;
+
+/*
+ * A signer list as an environment sets it, by the same rule as a number:
+ * undefined when it is unset or blank, null when it is anything but JSON
+ * naming exactly two administrators, each by an address and a Turnkey
+ * sub-organization, no address or sub-organization twice. Addresses are
+ * compared in lowercase, and the list is sorted by them.
+ */
+function signersOf(value: unknown, environment: string): ApprovalSigner[] | null | undefined {
+  const text = value === undefined || value === null ? '' : String(value).trim();
+  if (text.length === 0) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const list = typeof(parsed) === 'object' && parsed !== null && !Array.isArray(parsed)
+    && Object.keys(parsed).length === 1 ? (parsed as { signers?: unknown }).signers : undefined;
+  if (!Array.isArray(list) || list.length !== 2) {
+    return null;
+  }
+  const signers: ApprovalSigner[] = [];
+  for (const entry of list) {
+    if (typeof(entry) !== 'object' || entry === null || Array.isArray(entry) || Object.keys(entry).length !== 2) {
+      return null;
+    }
+    const { address, subOrganizationId } = entry as Record<string, unknown>;
+    if (typeof(address) !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(address)
+      || typeof(subOrganizationId) !== 'string' || !TURNKEY_ID.test(subOrganizationId)) {
+      return null;
+    }
+    signers.push({ address: address.toLowerCase() as Address, subOrganizationId });
+  }
+  const [ first, second ] = signers as [ ApprovalSigner, ApprovalSigner ];
+  if (first.address === second.address || first.subOrganizationId === second.subOrganizationId) {
+    return null;
+  }
+  if (!TEST_ENVIRONMENTS.has(environment) && signers.some(signer => PUBLIC_TEST_SIGNERS.has(signer.address))) {
+    return null;
+  }
+  return signers.sort((left, right) => left.address < right.address ? -1 : 1);
+}
+
+/*
+ * The worker's Turnkey key, by the same rule: undefined when it is unset or
+ * blank, null when it is anything but JSON with a compressed P-256 public key
+ * and a private key, in hex. Only the Turnkey reader asks for the key itself,
+ * and nothing that holds it logs it.
+ */
+function turnkeyKeyOf(env: Pick<Env, 'COMET_REGISTRY_TURNKEY_API_KEY'>): TurnkeyKey | null | undefined {
+  const text = String(env[TURNKEY_KEY] ?? '').trim();
+  if (text.length === 0) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof(parsed) !== 'object' || parsed === null || Array.isArray(parsed) || Object.keys(parsed).length !== 2) {
+    return null;
+  }
+  const { publicKey, privateKey } = parsed as Record<string, unknown>;
+  return typeof(publicKey) === 'string' && /^0[23][0-9a-fA-F]{64}$/.test(publicKey)
+    && typeof(privateKey) === 'string' && /^[0-9a-fA-F]{64}$/.test(privateKey)
+    ? { publicKey: publicKey.toLowerCase(), privateKey: privateKey.toLowerCase() }
+    : null;
 }
 
 function registryConfig(env: Env): RegistryConfig {
@@ -150,6 +281,48 @@ function registryConfig(env: Env): RegistryConfig {
     }
     return url === undefined ? 'off' : url === null ? 'invalid' : 'on';
   };
+  /*
+   * The list every activation needs: unset is as unusable as invalid. A
+   * message names the environment it is signed for, so an environment whose
+   * name no message can carry has nobody who can sign one.
+   */
+  const signers = (): ApprovalSigner[] | null => {
+    if (!isEnvironmentName(env.ENVIRONMENT)) {
+      invalid.push('ENVIRONMENT');
+      return null;
+    }
+    const list = signersOf(env[SIGNERS], env.ENVIRONMENT);
+    if (list === undefined || list === null) {
+      invalid.push(SIGNERS);
+    }
+    return list ?? null;
+  };
+  // the list before a change, which is unset but while one lasts
+  const previousSigners = (): ApprovalSigner[] | null => {
+    const list = signersOf(env[PREVIOUS_SIGNERS], env.ENVIRONMENT);
+    if (list === null) {
+      invalid.push(PREVIOUS_SIGNERS);
+    }
+    return list ?? null;
+  };
+  const turnkeyPublicKey = (): string | null => {
+    const key = turnkeyKeyOf(env);
+    if (key === undefined || key === null) {
+      invalid.push(TURNKEY_KEY);
+    }
+    return key?.publicKey ?? null;
+  };
+  // unset is enforce; anything else it does not take is enforce too, and named
+  const serveCheck = (): RegistryConfig['serveCheck'] => {
+    const text = String(env[SERVE_CHECK] ?? '').trim();
+    if (text === 'report') {
+      return 'report';
+    }
+    if (text !== '' && text !== 'enforce') {
+      invalid.push(SERVE_CHECK);
+    }
+    return 'enforce';
+  };
   return {
     leaseSeconds:            read('leaseSeconds'),
     marketsPerInvocation:    read('marketsPerInvocation'),
@@ -158,6 +331,10 @@ function registryConfig(env: Env): RegistryConfig {
     staleFallbackSeconds:    read('staleFallbackSeconds'),
     approvalTtlSeconds:      read('approvalTtlSeconds'),
     webhook:                 webhook(),
+    signers:                 signers(),
+    previousSigners:         previousSigners(),
+    turnkeyPublicKey:        turnkeyPublicKey(),
+    serveCheck:              serveCheck(),
     invalid,
   };
 }
@@ -176,5 +353,5 @@ function assertImportable(config: RegistryConfig): void {
   }
 }
 
-export type { RegistryConfig };
-export { assertImportable, registryConfig, webhookUrlOf };
+export type { ApprovalSigner, RegistryConfig, TurnkeyKey };
+export { assertImportable, registryConfig, turnkeyKeyOf, webhookUrlOf };

@@ -2,19 +2,31 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import type * as KnownNetwork from '../../lib/well-known/networks/network.js';
-import type { Address, ApprovalV1, MarketV1, NetworkV1, RegistryComet, RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
+import type {
+  Address,
+  MarketV1,
+  NetworkV1,
+  RegistryActivationMessageV1,
+  RegistryComet,
+  RegistrySnapshotV1,
+} from '../../lib/model/comet-registry.js';
+import { messageDigest } from '../../src/registry/approval-message.js';
 import type { Catalog } from '../../src/registry/catalog.js';
 import { catalogOf } from '../../src/registry/catalog.js';
 import type { NetworkOverlay } from '../../src/registry/overlay.js';
 import { orderNetworks, overlayOfException } from '../../src/registry/overlay.js';
 import {
   activateVersion,
-  approveVersion,
   marketWrites,
   readActiveVersionId,
   readSnapshot,
   snapshotChecksum,
 } from '../../src/registry/repository.js';
+import type { SignedApproval } from '../../src/registry/repository.js';
+import { SERVED_SCHEMA_VERSION, servedChecksum } from '../../src/registry/served-form.js';
+
+import { TEST_SIGNERS, signatureOf } from './fake-turnkey.js';
+import type { TestSigner } from './fake-turnkey.js';
 
 import { createCandidate, markValidated, recordValidationResults } from './registry-repository.js';
 
@@ -186,13 +198,31 @@ async function seedCandidate(
 
 /*
  * Validates a candidate as it stands, without judging it: one passing check,
- * and the checksum validation would store for its rows, which is the one the
- * cache verifies a version against. A test about a version this release
- * cannot verify states another.
+ * the checksum validation would store for its rows, which is the one the
+ * cache verifies a version against, and the served checksum the
+ * administrators sign, as validation computes it. A test about a version this
+ * release cannot verify states another checksum; one about a version
+ * validated before served checksums were recorded asks for none, and the
+ * version is validated as that release validated it.
  */
-async function validateSeeded(db: D1Database, versionId: string, { checksum }: { checksum?: string } = {}): Promise<void> {
+async function validateSeeded(
+  db: D1Database,
+  versionId: string,
+  { checksum, unrecorded = false }: { checksum?: string, unrecorded?: boolean } = {},
+): Promise<void> {
   await recordValidationResults(db, versionId, 1, [ { check_name: 'seeded', scope: 'global', passed: 1 } ]);
-  await markValidated(db, versionId, checksum ?? await snapshotChecksum(orderNetworks(await readSnapshot(db, versionId))));
+  const networks = await readSnapshot(db, versionId);
+  const stored   = checksum ?? await snapshotChecksum(orderNetworks(networks));
+  if (unrecorded) {
+    await db.prepare(
+      `UPDATE registry_versions SET status = 'validated', snapshot_checksum = ?2, validated_at = ?3 WHERE id = ?1`
+    ).bind(versionId, stored, new Date().toISOString()).run();
+    return;
+  }
+  await markValidated(db, versionId, stored, {
+    checksum:      await servedChecksum(networks),
+    schemaVersion: SERVED_SCHEMA_VERSION,
+  });
 }
 
 // the checksum of a version's snapshot, null until it is validated: what an approval of it names
@@ -201,22 +231,47 @@ async function snapshotChecksumOf(db: D1Database, versionId: string): Promise<st
 }
 
 /*
- * An approval of a validated version by somebody other than the one who
- * switches it on, as every activation needs: `test-approver` approves what
- * `test-admin`, or whoever a test names, activates, against the version on
- * and of the snapshot it has.
+ * A message of a validated version that both test administrators signed, as
+ * an activation finds it in Turnkey, against the version on: what
+ * activateVersion takes as `approval`, in the `test` environment the tests'
+ * workers run as. It is issued a second ahead, so a test that switches a
+ * version on again within one second still has it issued after the last
+ * move; a test about another message states its fields, and one about
+ * another pair of signers names them.
  */
-async function approveSeeded(db: D1Database, versionId: string, actor: string = 'test-approver'): Promise<ApprovalV1> {
-  return approveVersion(db, {
-    versionId, actor, reason: 'test', ttlSeconds: 3600, expectedActiveVersionId: await readActiveVersionId(db),
-    expectedSnapshotChecksum: await snapshotChecksumOf(db, versionId) ?? '',
-  });
+async function signSeeded(
+  db: D1Database,
+  versionId: string,
+  fields: Partial<RegistryActivationMessageV1> = {},
+  signers: readonly TestSigner[] = TEST_SIGNERS,
+): Promise<SignedApproval> {
+  const served   = await db.prepare(
+    `SELECT served_checksum, served_schema_version FROM registry_versions WHERE id = ?1`
+  ).bind(versionId).first<{ served_checksum: string | null, served_schema_version: number | null }>();
+  const issuedAt = fields.issuedAt ?? Math.floor(Date.now() / 1000) + 1;
+  const message: RegistryActivationMessageV1 = {
+    environment:       'test',
+    versionId,
+    schemaVersion:     served?.served_schema_version ?? SERVED_SCHEMA_VERSION,
+    servedChecksum:    `0x${served?.served_checksum ?? await servedChecksum(await readSnapshot(db, versionId))}`,
+    previousVersionId: await readActiveVersionId(db) ?? '',
+    issuedAt,
+    notAfter:          issuedAt + 3600,
+    ...fields,
+  };
+  return {
+    id:         messageDigest(message),
+    message,
+    signatures: signers
+      .map(signer => ({ signer: signer.address, signature: signatureOf(signer, message).signature, turnkeyActivityId: randomUUID() }))
+      .sort((left, right) => left.signer < right.signer ? -1 : left.signer > right.signer ? 1 : 0),
+  };
 }
 
-async function activateSeeded(db: D1Database, versionId: string): Promise<void> {
+// validates a candidate and switches it on, with a message both test administrators signed
+async function activateSeeded(db: D1Database, versionId: string, actor: string = 'test-admin'): Promise<void> {
   await validateSeeded(db, versionId);
-  await approveSeeded(db, versionId);
-  await activateVersion(db, { versionId, action: 'activate', actor: 'test-admin', reason: 'test' });
+  await activateVersion(db, { versionId, action: 'activate', actor, reason: 'test', approval: await signSeeded(db, versionId) });
 }
 
 /*
@@ -238,7 +293,6 @@ export type { SeedOptions, SeededCandidate };
 
 export {
   activateSeeded,
-  approveSeeded,
   clearCandidateSnapshot,
   fixtureCatalog,
   fixtureComet,
@@ -246,6 +300,7 @@ export {
   overlayOfNetwork,
   seedCandidate,
   sha256Hex,
+  signSeeded,
   snapshotChecksumOf,
   validateSeeded,
   writeCandidateSnapshot,

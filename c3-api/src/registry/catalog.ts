@@ -200,7 +200,7 @@ function isServed(market: MarketV1): market is ServedMarket {
  * the source has just added arrives that way, with nothing about it reviewed
  * — and is left out.
  */
-function servedNetworks(snapshot: RegistrySnapshotV1): Array<{ network: NetworkV1, markets: ServedMarket[] }> {
+function servedNetworks(snapshot: Pick<RegistrySnapshotV1, 'networks'>): Array<{ network: NetworkV1, markets: ServedMarket[] }> {
   return snapshot.networks
     .map(network => ({ network, markets: network.markets.filter(isServed) }))
     .filter(({ markets }) => markets.length > 0);

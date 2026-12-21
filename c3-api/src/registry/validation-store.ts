@@ -144,18 +144,24 @@ function recorded(versionId: string, attempt: number): Condition {
 function endCandidateStatement(
   db: D1Database,
   versionId: string,
-  ending: { status: 'validated', checksum: string } | { status: 'invalid' },
+  ending: { status: 'validated', checksum: string, served: { checksum: string, schemaVersion: number } } | { status: 'invalid' },
   at: string,
   condition?: Condition,
 ): D1PreparedStatement {
+  const validated = ending.status === 'validated';
   return conditioned(
     db,
     `UPDATE registry_versions
-     SET status            = ?1,
-         snapshot_checksum = CASE WHEN ?1 = 'validated' THEN ?2 ELSE snapshot_checksum END,
-         validated_at      = CASE WHEN ?1 = 'validated' THEN ?3 ELSE validated_at END
+     SET status                = ?1,
+         snapshot_checksum     = CASE WHEN ?1 = 'validated' THEN ?2 ELSE snapshot_checksum END,
+         validated_at          = CASE WHEN ?1 = 'validated' THEN ?3 ELSE validated_at END,
+         served_checksum       = CASE WHEN ?1 = 'validated' THEN ?5 ELSE served_checksum END,
+         served_schema_version = CASE WHEN ?1 = 'validated' THEN ?6 ELSE served_schema_version END
      WHERE id = ?4 AND status = 'importing'`,
-    [ ending.status, ending.status === 'validated' ? ending.checksum : null, at, versionId ],
+    [
+      ending.status, validated ? ending.checksum : null, at, versionId,
+      validated ? ending.served.checksum : null, validated ? ending.served.schemaVersion : null,
+    ],
     condition,
   );
 }
