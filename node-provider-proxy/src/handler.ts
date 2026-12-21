@@ -178,8 +178,24 @@ export async function handleRequest(
    *    default:
    *      active-fallback: JSON filter the selected endpoint must match
    */
+  /*
+   * A request that asks for a single provider (`X-Single-Provider: true`) is
+   * answered by the network's top-ranked provider, or not at all, whatever
+   * the settings say: it does not follow the active fallback, and none of
+   * its calls is asked of another provider, since another provider's chain
+   * can differ from that one's near the head. A call the provider fails is
+   * answered with its error, and a request it fails whole with 503; the
+   * fallback such a failure activates takes the next requests that do not
+   * ask so. c3-api's transaction history asks so for what it reads at and
+   * near the head, and for the check of the head, so that none of it is
+   * asked of another provider than the one the check asks.
+   */
+  const singleProvider            = request.headers.get('x-single-provider') === 'true';
+  const retryIndividualFailedRpcs = settings.retryIndividualFailedRpcs && !singleProvider;
+  const retryWithActiveFallback   = settings.retryWithActiveFallback   && !singleProvider;
+
   const prefix = `provider:${app}:${canonicalName}`;
-  const activeFallback = await kv.get(`${prefix}:active-fallback`);
+  const activeFallback = singleProvider ? null : await kv.get(`${prefix}:active-fallback`);
   // default to the top-ranked endpoint for the target chain network.
   let nodeEndpoint = availableEndpoints[0];
   // if there is a valid active-fallback, treat it as a JSON filter.
@@ -300,7 +316,8 @@ export async function handleRequest(
      * will set a Retry-After header asking the client to wait some time.
      *
      * A fallback set here does not shorten the wait: a 503 asks for the
-     * same Retry-After, and the client's retry goes to the fallback.
+     * same Retry-After, and the client's retry goes to the fallback, unless
+     * it asks for a single provider, which is the top-ranked one again.
      *
      */
     // TODO: per-app-key configurable settings.
@@ -322,11 +339,11 @@ export async function handleRequest(
      */
     const answered    = error instanceof PartlyAnswered ? error.answered   : [];
     const failedCalls = error instanceof PartlyAnswered ? error.unanswered : rpcs;
-    if (error instanceof PartlyAnswered && settings.retryIndividualFailedRpcs) {
+    if (error instanceof PartlyAnswered && retryIndividualFailedRpcs) {
       // asked below, with the calls that fail one by one
       responses.push(...answered);
       unanswered = failedCalls;
-    } else if (settings.retryWithActiveFallback) {
+    } else if (retryWithActiveFallback) {
       // retry with fallback on behalf of client
       try {
         responses.push(...answered, ...await performRpcs_reportLatency(failedCalls, fallback));
@@ -356,11 +373,7 @@ export async function handleRequest(
       maskedResponses.push(response);
       continue;
     }
-    if (!settings.retryIndividualFailedRpcs) {
-      erroredResponses.push(response);
-    }
     const rpc = rpcs.find(({ id }) => id === response.id)!;
-    erroredRpcs.push(rpc);
     logRpcError({
       app,
       rpc,
@@ -368,6 +381,15 @@ export async function handleRequest(
       network: canonicalName,
       endpoint: nodeEndpoint,
     });
+    // a range refused for its size (its logs, or the blocks it spans), which the client can read in parts: answered as such, not retried
+    if (settings.reportResponseTooLarge && isRefusalForSize(rpc, response.error)) {
+      maskedResponses.push({ ...response, error: { ...jsonRpc.RESPONSE_TOO_LARGE } });
+      continue;
+    }
+    if (!retryIndividualFailedRpcs) {
+      erroredResponses.push(response);
+    }
+    erroredRpcs.push(rpc);
   }
 
   /*
@@ -376,7 +398,7 @@ export async function handleRequest(
    */
   const retried: jsonRpc.Response[] = [];
   const retrying = [ ...erroredRpcs, ...unanswered ];
-  if (settings.retryIndividualFailedRpcs && retrying.length > 0) {
+  if (retryIndividualFailedRpcs && retrying.length > 0) {
     // TODO: per-app-key configurable settings.
     // const expirationTtl = settings.defaultFallbackExpirationTtlSeconds;
     const fallback = findNewProvider(nodeEndpoint, availableEndpoints);
@@ -411,7 +433,6 @@ export async function handleRequest(
           maskedResponses.push(response);
           continue;
         }
-        erroredResponses.push(response);
         logRpcError({
           app,
           rpc,
@@ -419,6 +440,8 @@ export async function handleRequest(
           network: canonicalName,
           endpoint: fallback,
         });
+        // a refusal for size is masked too, to be asked again: the first provider failed the call for another reason, and every part would go to it first again (isRefusalForSize)
+        erroredResponses.push(response);
       }
     } else {
       // with no other provider to ask, the errors are the answer
@@ -461,6 +484,36 @@ export async function handleRequest(
  */
 function isFailure(response: jsonRpc.Response): response is jsonRpc.Response & { error: NonNullable<jsonRpc.Response['error']> } {
   return response.error !== undefined && !jsonRpc.isExecutionReverted(response.error);
+}
+
+/*
+ * A provider's refusal of an eth_getLogs whose logs do not fit one answer, as
+ * Alchemy words it — "Log response size exceeded", over 10,000 logs — and as
+ * Infura does: "query returned more than 10000 results", or of a range that
+ * spans more blocks than the provider reads at once, however few logs they
+ * hold, as QuickNode, Ethereum's fallback, words it: "eth_getLogs and
+ * eth_newFilter are limited to a 10,000 blocks range" (the singular "block
+ * range" is matched too), and before that "eth_getLogs is limited to a 10,000
+ * range". Either way the same range asked in parts is answered. Where the
+ * settings say so, the proxy answers such a refusal with its own error rather
+ * than retry it at the fallback and mask it.
+ *
+ * Such a refusal counts only from the provider a call is asked of first: the
+ * network's top-ranked provider, or the active fallback. A call the proxy
+ * asks again, one by one, of the next provider (retryIndividualFailedRpcs),
+ * after the first provider failed it for another reason, such as a rate
+ * limit, is masked as before, whatever the next provider answers: every part
+ * would go to the first provider again, and a rate limit would turn into more
+ * calls. The client asks again instead. So for c3-api's reads, QuickNode's
+ * refusals count while it is Ethereum's active fallback, which they then go
+ * to first. An answer whose id names no call refuses nothing the proxy knows
+ * of.
+ */
+function isRefusalForSize(rpc: jsonRpc.Request | undefined, error: jsonRpc.Error): boolean {
+  return rpc?.method === 'eth_getLogs' && (false
+    || /log response size exceeded|query returned more than \d+ results/i.test(error.message)
+    || /limited to a [\d,]+ (?:blocks? )?range/i.test(error.message)
+  );
 }
 
 function findMatchingEndpoint(

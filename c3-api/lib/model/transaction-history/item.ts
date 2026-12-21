@@ -29,6 +29,12 @@ type RawTransactionHistoryItem = {
   blockNumber:     number,
   transactionHash: Eth.TransactionHash,
   actions:         RawTransactionHistoryAction[],
+  /*
+   * The hash of the block the transaction is in, as its logs name it: a
+   * cursor keeps it, and a reorg that replaces the block changes it. A range
+   * cached before items named it has none.
+   */
+  blockHash?:      string,
 };
 
 type TransactionHistoryItem =

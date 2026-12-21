@@ -83,7 +83,7 @@ t.test(`Test enrichment market history items with proper balanceOf info`, async 
   const expectationDumpPath = (
     `./${dumpPath}/${accountAddress}@startBlock:${startBlock.number}.result.json`
   );
-  let expectationDump: account.RawTransactionHistoryItems['returns'] = [];
+  let expectationDump: account.RawTransactionHistoryItems['returns']['items'] = [];
   if (!flags.testRegenerateDump) {
     testDebug.log(`loading expectation dump from ${expectationDumpPath}`);
     expectationDump = await jsonUtil.load(expectationDumpPath);
@@ -118,7 +118,7 @@ t.test(`Test enrichment market history items with proper balanceOf info`, async 
         catalog,
       },
     },
-    rawItems => evaluator.split(rawItems.map(item => evaluator.pull1({
+    range => evaluator.split(range.items.map(item => evaluator.pull1({
       enrichTransactionHistoryItem: {
         apiHost,
         nodeHost,
@@ -207,7 +207,7 @@ t.test(`Test enrichment market history items with proper actions split function 
   const expectationDumpPath = (
     `./${dumpPath}/${accountAddress}@startBlock:${startBlock.number}.result.json`
   );
-  let expectationDump: account.RawTransactionHistoryItems['returns'] = [];
+  let expectationDump: account.RawTransactionHistoryItems['returns']['items'] = [];
   if (!flags.testRegenerateDump) {
     testDebug.log(`loading expectation dump from ${expectationDumpPath}`);
     expectationDump = await jsonUtil.load(expectationDumpPath);
@@ -244,7 +244,7 @@ t.test(`Test enrichment market history items with proper actions split function 
         catalog,
       },
     },
-    rawItems => evaluator.split(rawItems.map(item => evaluator.pull1({
+    range => evaluator.split(range.items.map(item => evaluator.pull1({
       enrichTransactionHistoryItem: {
         apiHost,
         nodeHost,
@@ -334,7 +334,7 @@ t.test(`Test enrichment market history items`, async t => {
   const expectationDumpPath = (
     `./${dumpPath}/${accountAddress}@startBlock:${startBlock.number}.result.json`
   );
-  let expectationDump: account.RawTransactionHistoryItems['returns'] = [];
+  let expectationDump: account.RawTransactionHistoryItems['returns']['items'] = [];
   if (!flags.testRegenerateDump) {
     testDebug.log(`loading expectation dump from ${expectationDumpPath}`);
     expectationDump = await jsonUtil.load(expectationDumpPath);
@@ -371,7 +371,7 @@ t.test(`Test enrichment market history items`, async t => {
         catalog,
       },
     },
-    rawItems => evaluator.split(rawItems.map(item => evaluator.pull1({
+    range => evaluator.split(range.items.map(item => evaluator.pull1({
       enrichTransactionHistoryItem: {
         apiHost,
         nodeHost,

@@ -37,8 +37,12 @@ function configure<FetchFailure>({
     configure,
     formatError,
     isExecutionReverted,
+    RESPONSE_TOO_LARGE,
+    isResponseTooLarge,
     NotServed,
     isNotServed,
+    BodyTooLarge,
+    isBodyTooLarge,
     expectBatch,
     expectRequest,
     expectResponse,
@@ -49,8 +53,8 @@ function configure<FetchFailure>({
     post({ call, endpoint, fetch = defaultFetch, headers = defaultHeaders }) {
       return post({ call, endpoint, fetch, headers });
     },
-    postBatch({ calls, endpoint, fetch = defaultFetch, headers = defaultHeaders }) {
-      return postBatch({ calls, endpoint, fetch, headers });
+    postBatch({ calls, endpoint, fetch = defaultFetch, headers = defaultHeaders, maxBytes }) {
+      return postBatch({ calls, endpoint, fetch, headers, maxBytes });
     },
     // Request preparation methods
     preparePost({ call, endpoint, headers = defaultHeaders }) {
@@ -149,6 +153,28 @@ function isNotServed(error: unknown): error is NotServed {
 }
 
 /*
+ * An answer longer than its reader takes (postBatch, maxBytes): the reading
+ * stopped there, and the rest was not read. The node served the calls, but
+ * not in a size this reader holds: as for any NotServed, a reader that does
+ * not ask again in smaller parts fails the request with it. An answer that
+ * long with an error status is the request not served instead
+ * (expectJsonBody).
+ */
+class BodyTooLarge extends NotServed {
+  readonly maxBytes: number;
+
+  constructor(maxBytes: number) {
+    super(`JSON-RPC answer longer than ${maxBytes} bytes`);
+    this.name     = 'BodyTooLarge';
+    this.maxBytes = maxBytes;
+  }
+}
+
+function isBodyTooLarge(error: unknown): error is BodyTooLarge {
+  return error instanceof BodyTooLarge;
+}
+
+/*
  * A fetch that failed rather than answered, or an answer whose body broke off
  * before it ended: what failed is the cause, for the caller's log, beside the
  * status and the wait the answer began with, if one had begun.
@@ -194,11 +220,13 @@ function refused(error: unknown, response: Response): never {
  * The Promise rejects if the batch response is not an array of valid
  * JSON-RPC response objects, or not enough responses are returned.
  */
-async function postBatch({ calls, fetch = globalThis.fetch, ...rpcParameters }: {
+async function postBatch({ calls, fetch = globalThis.fetch, maxBytes, ...rpcParameters }: {
   calls:    Call[] | JsonRpcRequest[],
   endpoint: string,
   fetch?:   FetchImplementation,
   headers?: { [key: string]: string },
+  // the most bytes of the answer read: past them, it fails as BodyTooLarge, or as NotServed when its status is an error (expectJsonBody)
+  maxBytes?: number | undefined,
 })
   : Promise<Fallible.Outcome.OrJust<JsonRpcResponse[]>>
 {
@@ -211,7 +239,7 @@ async function postBatch({ calls, fetch = globalThis.fetch, ...rpcParameters }: 
     return outcome;
   }
   const answer = Fallible.unwrap(outcome);
-  return expectBatch(payloads, answer).catch((error: unknown) => refused(error, answer));
+  return expectBatch(payloads, answer, maxBytes).catch((error: unknown) => refused(error, answer));
 }
 
 /*
@@ -312,11 +340,12 @@ function prepareCalls(calls: Call[] | JsonRpcRequest[]): JsonRpcRequest[] {
 async function expectBatch(
   batch:        JsonRpcRequest[],
   httpResponse: Response,
+  maxBytes?:    number | undefined,
 )
   : Promise<JsonRpcResponse[]>
 {
   // expect the httpResponse body to be valid JSON
-  const responses = await expectJsonBody(httpResponse);
+  const responses = await expectJsonBody(httpResponse, maxBytes);
   // bail if the parsed JSON of the HTTP response is not an array
   if (!(responses instanceof Array)) {
     throw InvalidResponse(`Invalid JSON-RPC batch response: not an array`, responses);
@@ -366,6 +395,22 @@ function isExecutionReverted(error: JsonRpcError): boolean {
   return error.code === 3
     || /^execution reverted/i.test(error.message)
     || (error.code === -32015 && /revert/i.test(String(error.data ?? '')));
+}
+
+/*
+ * The error the node provider proxy answers an eth_getLogs with when the
+ * provider refused it for its size, where the proxy reports that
+ * (node-provider-proxy, reportResponseTooLarge): its logs do not fit one
+ * answer, or it spans more blocks than the provider reads at once, as
+ * QuickNode refuses one of more than 10,000. -32005 is the code EIP-1474
+ * gives a request over a limit. The proxy masks every other error of a
+ * provider, so this one alone says something of the range: read in parts,
+ * each holds fewer logs and spans fewer blocks.
+ */
+const RESPONSE_TOO_LARGE = { code: -32005, message: 'response too large' } as const;
+
+function isResponseTooLarge(error: JsonRpcError): boolean {
+  return error.code === RESPONSE_TOO_LARGE.code && error.message === RESPONSE_TOO_LARGE.message;
 }
 
 /*
@@ -534,11 +579,28 @@ function expectJsonIsResponseBody(body: object)
  *
  * TODO(jordan): convert to Fallible
  */
-async function expectJsonBody(httpMessage: Request | Response)
+async function expectJsonBody(httpMessage: Request | Response, maxBytes?: number | undefined)
   : Promise<object>
 {
   // bail if the parsed JSON of the HTTP response is not an array
-  const responseText = await httpMessage.text().catch((error: unknown) => {
+  const responseText = await textOf(httpMessage, maxBytes).catch((error: unknown) => {
+    /*
+     * A reader that took as much as it holds, and stopped. An answer that
+     * long with an error status is taken for an error page, such as a
+     * gateway's 503, rather than an answer a reader could ask for in smaller
+     * parts: the request was not served, as with an error page of any
+     * length, and its status and the wait it asked for are kept.
+     */
+    if (isBodyTooLarge(error)) {
+      if (httpMessage instanceof Response && !httpMessage.ok) {
+        throw new NotServed(`JSON-RPC request failed: HTTP ${httpMessage.status}`, {
+          status:     httpMessage.status,
+          retryAfter: retryAfterOf(httpMessage),
+          cause:      error,
+        });
+      }
+      throw error;
+    }
     // an answer cut off before its body ended was not served, whatever its status said
     if (httpMessage instanceof Response) {
       notReached(error, httpMessage);
@@ -573,6 +635,33 @@ async function expectJsonBody(httpMessage: Request | Response)
     throw InvalidResponse(`not JSON`, details);
   }
   return json;
+}
+
+/*
+ * The text of a body, read to its end, or to `maxBytes` when they are given:
+ * past them the reading stops, the rest is cancelled, and it fails as
+ * BodyTooLarge, so that no more than that is ever held.
+ */
+async function textOf(httpMessage: Request | Response, maxBytes: number | undefined): Promise<string> {
+  if (maxBytes === undefined || httpMessage.body === null) {
+    return httpMessage.text();
+  }
+  const reader  = httpMessage.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let read = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return text + decoder.decode();
+    }
+    read += value.byteLength;
+    if (read > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new BodyTooLarge(maxBytes);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
 }
 
 /*
@@ -616,9 +705,15 @@ export {
   postBatch,
   formatError,
   isExecutionReverted,
+  // the node provider proxy's answer to a range of logs a provider refused for its size
+  RESPONSE_TOO_LARGE,
+  isResponseTooLarge,
   // a request the node did not serve
   NotServed,
   isNotServed,
+  // an answer longer than its reader takes
+  BodyTooLarge,
+  isBodyTooLarge,
   // Request preparation methods
   preparePost,
   preparePostBatch,

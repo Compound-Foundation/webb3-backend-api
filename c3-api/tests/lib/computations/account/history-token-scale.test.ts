@@ -71,10 +71,10 @@ async function pageOf(algorithm: typeof ALGORITHMS[number], logs: unknown[], dec
     erc20Decimals: stub(({ contract }) => { asked.push(contract.address); return decimals[contract.address.toLowerCase()]; }),
   }, { algorithm });
 
-  const items = await evaluate(pull1({ rawTransactionHistoryItems: {
+  const { items } = await evaluate(pull1({ rawTransactionHistoryItems: {
     apiHost: '', nodeHost: '', nodeKey: '', network, accountAddress: ACCOUNT, proxyAddresses: [],
     blockNumber: BLOCK, marketContracts: [ usdc ], rewardsContract: usdc.rewards!.contract, catalog,
-  } })) as Array<{ actions: Array<{ token: { address: string, symbol: string }, amount: BigFixnum }> }>;
+  } })) as { items: Array<{ actions: Array<{ token: { address: string, symbol: string }, amount: BigFixnum }> }> };
   const actions = items.flatMap(item => item.actions).map(action => [ action.token.address, action.token.symbol, action.amount.toString() ]);
   return { actions, asked };
 }

@@ -36,7 +36,10 @@ import { setConfigurationFunctionArgTypes } from '../../../lib/well-known/signat
 import { defaultAbiCoder } from '@ethersproject/abi';
 import { rewardGroups, rewardsInclusion, rewardsSummary } from '../../../src/account-handlers/rewards.js';
 import type { MarketRouteData } from '../../../src/router.js';
-import { streamEventsOf, streamKeyOf } from '../../../src/transaction-history-handler/cursor.js';
+import {
+  streamEventsOf,
+  streamKeyOf,
+} from '../../../src/transaction-history-handler/streams.js';
 
 import { consoleLines } from '../../util/console.js';
 import { evaluatorOver, stub } from '../../util/evaluator.js';
