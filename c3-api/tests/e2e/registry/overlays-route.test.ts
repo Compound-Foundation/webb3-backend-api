@@ -368,6 +368,79 @@ t.test('a directory says what each of its documents was decided against', async 
   }
 });
 
+/*
+ * `GET …/overlays` answers the directory the PUT takes: every network and
+ * market of the version, reviewed or not, each as the GET of its scope
+ * answers it, and the digest that GET answers. Some of it, changed, goes back
+ * through the PUT with those digests as its expectations.
+ */
+t.test('a version reads back as one directory, each scope as its own route reads it', async t => {
+  const { db, versionId } = await freshCandidate();
+  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  type Overlay = Record<string, unknown>;
+  type Directory = {
+    versionId: string, networks: Record<string, Overlay>, markets: Record<string, Overlay>, digests: Record<string, string | null>,
+  };
+  const readDirectory = async () => await (await server.fetch(`/registry/v1/admin/versions/${versionId}/overlays`, auth))
+    .json() as Directory;
+  const scope = async (path: string) => await (await server.fetch(`/registry/v1/admin/versions/${versionId}/${path}/overlay`, auth))
+    .json() as { digest: string | null, overlay: Overlay };
+
+  // a market and a network nobody has reviewed, which answer what their import wrote
+  await db.prepare(
+    `UPDATE markets SET status = 'disabled', is_default = 0, reviewed = 0 WHERE registry_version_id = ?1 AND deployment_key = 'weth'`
+  ).bind(versionId).run();
+  await db.prepare(`UPDATE registry_networks SET reviewed = 0 WHERE registry_version_id = ?1 AND chain_id = 534352`).bind(versionId).run();
+
+  const directoryBefore = await readDirectory();
+  const networks = snapshot.networks.map(network => String(network.chainId));
+  const markets  = snapshot.networks.flatMap(network => network.markets.map(market => `${network.chainId}/${market.deploymentKey}`));
+  t.equal(directoryBefore.versionId, versionId);
+  t.same(Object.keys(directoryBefore.networks).sort(), [ ...networks ].sort(), 'every network of the version is in it');
+  t.same(Object.keys(directoryBefore.markets).sort(), [ ...markets ].sort(), 'and every market, reviewed or not');
+  t.same(Object.keys(directoryBefore.digests).sort(), [ ...networks, ...markets ].sort(), 'each with its digest');
+
+  for (const [ key, path, reviewed ] of [
+    [ '1',        'networks/1',        true ],
+    [ '534352',   'networks/534352',   false ],
+    [ '1/usdc',   'markets/1/usdc',    true ],
+    [ '1/weth',   'markets/1/weth',    false ],
+  ] as const) {
+    const one  = await scope(path);
+    const held = key.includes('/') ? directoryBefore.markets[key] : directoryBefore.networks[key];
+    t.same([ held, directoryBefore.digests[key] ], [ one.overlay, one.digest ], `${key} is what its own route answers`);
+    t.equal(directoryBefore.digests[key] !== null, reviewed,
+      reviewed ? 'with the digest of its review' : 'and no digest, as nobody reviewed it');
+  }
+
+  const changed = await put(versionId, {
+    reason:   'review weth, rename usdc',
+    markets:  {
+      '1/usdc': { ...directoryBefore.markets['1/usdc'], displayName: 'USD Coin' },
+      '1/weth': directoryBefore.markets['1/weth'],
+    },
+    expectedDigests: { '1/usdc': directoryBefore.digests['1/usdc']!, '1/weth': null },
+  });
+  t.equal(changed.status, 200, 'a part of it, changed, is written with the digests it was read with');
+  const written = await changed.json() as { documents: Array<{ scopeKey: string, digest: string }> };
+  const directoryAfter = await readDirectory();
+  t.same(written.documents.map(document => [ document.scopeKey, directoryAfter.digests[document.scopeKey] ]),
+    written.documents.map(document => [ document.scopeKey, document.digest ]), 'and read again, it holds what was written');
+  t.equal(directoryAfter.markets['1/usdc']!.displayName, 'USD Coin');
+
+  t.equal((await put(versionId, {
+    reason:          'rename usdc again',
+    markets:         { '1/usdc': directoryBefore.markets['1/usdc'] },
+    expectedDigests: { '1/usdc': directoryBefore.digests['1/usdc']! },
+  })).status, 409, 'while a change decided against the directory read before is refused');
+
+  t.equal((await server.fetch(`/registry/v1/admin/versions/00000000-0000-4000-8000-000000000000/overlays`, auth)).status, 404,
+    'a version that does not exist has no overlays');
+  t.equal((await server.fetch(`/registry/v1/admin/versions/${versionId}/overlays`)).status, 401, 'and the read is authenticated');
+  const wrongMethod = await server.fetch(`/registry/v1/admin/versions/${versionId}/overlays`, { method: 'POST', headers: auth.headers });
+  t.equal(wrongMethod.headers.get('allow'), 'PUT, GET, OPTIONS', 'the path takes both verbs');
+});
+
 t.test('only an importing candidate can be reviewed', async t => {
   const { db, versionId } = await freshCandidate();
   await validateSeeded(db, versionId);

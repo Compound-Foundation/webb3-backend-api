@@ -336,18 +336,21 @@ type ActivationResultV1 = {
 /*
  * One switch of the active version, as the history of a version lists it. It
  * names both versions as the activate answer does, so the version to go back
- * to is read from either under the same name.
+ * to is read from either under the same name, and gives the number of each,
+ * as the version listing does.
  */
 type ActivationRecordV1 = {
-  id:                string,
-  action:            ActivationAction,
-  previousVersionId: string | null,
-  targetVersionId:   string,
-  actor:             string,
-  reason:            string,
-  createdAt:         string,
+  id:                    string,
+  action:                ActivationAction,
+  previousVersionId:     string | null,
+  previousVersionNumber: number | null,
+  targetVersionId:       string,
+  targetVersionNumber:   number,
+  actor:                 string,
+  reason:                string,
+  createdAt:             string,
   // null for a rollback, and for a move made before approvals existed
-  approvalId:        string | null,
+  approvalId:            string | null,
 };
 
 /*

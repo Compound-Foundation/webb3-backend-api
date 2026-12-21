@@ -1198,7 +1198,9 @@ t.test('the versions there are can be listed, newest first', async t => {
     listed.versions.find(version => version.id === active),
     {
       id:               active,
+      number:           1,
       status:           'validated',
+      stage:            'active',
       attempt:          1,
       isActive:         true,
       sourceRepository: snapshot.registryVersion.sourceRepository.toLowerCase(),
@@ -1246,6 +1248,124 @@ t.test('the versions there are can be listed, newest first', async t => {
     );
   }
   t.equal((await server.fetch('/registry/v1/admin/versions')).status, 401, 'the listing is behind the token');
+});
+
+/*
+ * A version carries its number, which the console names it by, and its stage,
+ * which says what can be done with it next. The stage moves with the import,
+ * the validation, the approvals and the pointer, none of which writes it.
+ */
+t.test('a version says where it stands, by its number and its stage', async t => {
+  const db   = await freshDatabase();
+  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  const listed = async () => {
+    const { versions } = await (await server.fetch('/registry/v1/admin/versions', auth)).json() as {
+      versions: Array<{ id: string, number: number, stage: string }>,
+    };
+    return Object.fromEntries(versions.map(version => [ version.id, [ version.number, version.stage ] ]));
+  };
+  const detail = async (versionId: string) => {
+    const { version } = await (await server.fetch(`/registry/v1/admin/versions/${versionId}`, auth)).json() as {
+      version: { number: number, stage: string },
+    };
+    return [ version.number, version.stage ];
+  };
+
+  const first = await seedValidated(db);
+  t.same(await listed(), { [first]: [ 1, 'validated' ] }, 'a validated version waits for an approval');
+  const expectedSnapshotChecksum = await snapshotChecksumOf(db, first);
+  await server.fetch(...admin(
+    `/registry/v1/admin/versions/${first}/approve`, { reason: 'read it', expectedActiveVersionId: null, expectedSnapshotChecksum }, BOB,
+  ));
+  t.same(await detail(first), [ 1, 'approved' ], 'and is approved once an activation by another admin could use an approval');
+  t.same(await listed(), { [first]: [ 1, 'approved' ] }, 'as the listing says too');
+  await server.fetch(...admin(`/registry/v1/admin/versions/${first}/activate`, { reason: 'bring it up' }, ALICE));
+  t.same(await detail(first), [ 1, 'active' ], 'and active once it is on');
+
+  // a draft whose import is running, as a run holds it, and then once that run has ended
+  const { versionId: draft } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 2 });
+  const run = randomUUID();
+  await db.prepare(
+    `INSERT INTO sync_runs (id, source_commit_sha, tracked_ref, registry_version_id, trigger_kind, status, started_at)
+     VALUES (?1, ?2, 'main', ?3, 'scheduled', 'running', ?4)`
+  ).bind(run, snapshot.registryVersion.sourceCommitSha, draft, new Date().toISOString()).run();
+  t.same(await detail(draft), [ 2, 'importing' ], 'a version a run imports is importing');
+  await db.prepare(
+    `UPDATE sync_runs SET status = 'failed', last_error = 'stopped', completed_at = ?2 WHERE id = ?1`
+  ).bind(run, new Date().toISOString()).run();
+  t.same(await detail(draft), [ 2, 'draft' ], 'and a draft once no run does');
+
+  const { versionId: failed } = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 3 });
+  await db.prepare(`UPDATE markets SET is_default = 0 WHERE registry_version_id = ?1`).bind(failed).run();
+  await server.fetch(...admin(`/registry/v1/admin/versions/${failed}/validate`, {}));
+
+  const second = await seedValidated(db, { versionId: randomUUID() });
+  await switchOn(second, 'the next one', first);
+  t.same(await listed(), {
+    [first]:  [ 1, 'validated' ],
+    [draft]:  [ 2, 'draft' ],
+    [failed]: [ 3, 'invalid' ],
+    [second]: [ 4, 'active' ],
+  }, 'every version has a number of its own, in the order they were created, and the one switched off is validated again');
+});
+
+/*
+ * The history of the registry: every move, whichever versions it named, and
+ * the version a rollback would restore now, which the moves alone leave to
+ * the rule of POST …/rollback.
+ */
+t.test('every move is listed, newest first, with the version a rollback would restore', async t => {
+  const db   = await freshDatabase();
+  const auth = { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } };
+  type Move = {
+    id: string, action: string, previousVersionId: string | null, previousVersionNumber: number | null,
+    targetVersionId: string, targetVersionNumber: number, actor: string, reason: string, createdAt: string, approvalId: string | null,
+  };
+  type History = { rollbackTo: { versionId: string, number: number } | null, next: string | null, activations: Move[] };
+  const history = async (query: string = '') => await (await server.fetch(`/registry/v1/admin/activations${query}`, auth)).json() as History;
+  const moves = (read: History) => read.activations.map(move => [
+    move.action, move.previousVersionId, move.previousVersionNumber, move.targetVersionId, move.targetVersionNumber, move.actor,
+  ]);
+
+  t.same(await history(), { rollbackTo: null, next: null, activations: [] }, 'an environment where nothing moved lists nothing');
+
+  const first  = await seedValidated(db);
+  const second = await seedValidated(db, { versionId: randomUUID() });
+  await switchOn(first, 'first');
+  await switchOn(second, 'second', first);
+
+  const switched = await history();
+  t.same(moves(switched), [
+    [ 'activate', first, 1,    second, 2, 'alice' ],
+    [ 'activate', null,  null, first,  1, 'alice' ],
+  ], 'every move, newest first, names both versions by id and number');
+  t.same(switched.rollbackTo, { versionId: first, number: 1 }, 'and a rollback would restore the version the one on replaced');
+  const [ latest ] = switched.activations;
+  t.same(
+    { reason: latest!.reason, approved: latest!.approvalId !== null, dated: !Number.isNaN(Date.parse(latest!.createdAt)) },
+    { reason: 'second', approved: true, dated: true },
+    'with why, the approval it used, and when',
+  );
+
+  const { activations } = await (await server.fetch(`/registry/v1/admin/versions/${second}`, auth)).json() as { activations: Move[] };
+  t.same(activations, switched.activations.slice(0, 1), 'a version\'s own history lists its moves the same way');
+
+  await server.fetch(...admin(`/registry/v1/admin/versions/${first}/rollback`, { reason: 'restore' }));
+  const restored = await history();
+  t.same(moves(restored)[0], [ 'rollback', second, 2, first, 1, 'test-admin' ], 'a rollback is a move like any other');
+  t.equal(restored.rollbackTo, null, 'and from the version it restored, which replaced nothing, there is no step back');
+
+  const one  = await history('?limit=1');
+  const rest = await history(`?limit=2&before=${one.next}`);
+  t.equal(one.next, one.activations[0]!.id, 'a page names where the next one starts');
+  t.same([ ...one.activations, ...rest.activations ], restored.activations, 'and the pages are the listing, in its order');
+  t.equal(rest.next, null, 'the last page names no next one');
+  t.equal((await server.fetch(`/registry/v1/admin/activations?before=${randomUUID()}`, auth)).status, 404,
+    'a page cannot start after a move that does not exist');
+  for (const query of [ '?limit=0', '?limit=101', '?limit=half' ]) {
+    t.equal((await server.fetch(`/registry/v1/admin/activations${query}`, auth)).status, 400, `${query} is refused`);
+  }
+  t.equal((await server.fetch('/registry/v1/admin/activations')).status, 401, 'and the history is behind the token');
 });
 
 t.test('a sync run reports its checkpoints without its lease owner', async t => {

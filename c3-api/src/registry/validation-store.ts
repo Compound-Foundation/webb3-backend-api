@@ -47,17 +47,6 @@ function validationResultsStatement(
   );
 }
 
-/*
- * The latest complete validation attempt of a version, which is the one that
- * decided its status.
- */
-async function latestValidationAttempt(db: D1Database, versionId: string): Promise<number> {
-  const attempt = await db.prepare(
-    `SELECT max(validation_attempt) AS attempt FROM validation_results WHERE registry_version_id = ?1`
-  ).bind(versionId).first<number | null>('attempt');
-  return attempt ?? 0;
-}
-
 // the checks the latest validation attempt of a version failed
 async function failedChecks(db: D1Database, versionId: string): Promise<string[]> {
   const { results } = await db.prepare(
@@ -69,29 +58,40 @@ async function failedChecks(db: D1Database, versionId: string): Promise<string[]
   return (results ?? []).map(row => row.check_name);
 }
 
-async function readValidationSummary(db: D1Database, versionId: string): Promise<ValidationSummaryV1> {
-  const attempt = await latestValidationAttempt(db, versionId);
-  if (attempt === 0) {
-    return { attempt: 0, passed: 0, failed: 0, checks: [] };
-  }
-  const { results } = await db.prepare(
-    `SELECT check_name, scope, passed, details FROM validation_results
-     WHERE registry_version_id = ?1 AND validation_attempt = ?2
+/*
+ * The checks of a version's latest validation attempt, as one statement a
+ * batch can hold, and the summary they make: attempt 0, with no checks,
+ * before its first.
+ */
+function latestChecksStatement(db: D1Database, versionId: string): D1PreparedStatement {
+  return db.prepare(
+    `SELECT validation_attempt, check_name, scope, passed, details FROM validation_results
+     WHERE registry_version_id = ?1
+       AND validation_attempt = (SELECT max(validation_attempt) FROM validation_results WHERE registry_version_id = ?1)
      ORDER BY passed, check_name, scope`
-  ).bind(versionId, attempt).all<{ check_name: string, scope: string, passed: number, details: string }>();
+  ).bind(versionId);
+}
 
-  const checks = (results ?? []).map(row => ({
+function validationSummaryOf(read: D1Result): ValidationSummaryV1 {
+  const rows = (read.results ?? []) as Array<{
+    validation_attempt: number, check_name: string, scope: string, passed: number, details: string,
+  }>;
+  const checks = rows.map(row => ({
     name:   row.check_name,
     scope:  row.scope,
     passed: row.passed === 1,
     ...(row.passed === 1 ? {} : { details: JSON.parse(row.details) as unknown }),
   }));
   return {
-    attempt,
-    passed: checks.filter(check => check.passed).length,
-    failed: checks.filter(check => !check.passed).length,
+    attempt: rows[0]?.validation_attempt ?? 0,
+    passed:  checks.filter(check => check.passed).length,
+    failed:  checks.filter(check => !check.passed).length,
     checks,
   };
+}
+
+async function readValidationSummary(db: D1Database, versionId: string): Promise<ValidationSummaryV1> {
+  return validationSummaryOf(await latestChecksStatement(db, versionId).all());
 }
 
 /*
@@ -164,9 +164,11 @@ export type { ResultInput };
 export {
   endCandidateStatement,
   failedChecks,
+  latestChecksStatement,
   readRevision,
   readValidationSummary,
   recorded,
   unchanged,
   validationResultsStatement,
+  validationSummaryOf,
 };

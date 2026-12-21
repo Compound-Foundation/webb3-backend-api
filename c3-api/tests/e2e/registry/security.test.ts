@@ -322,6 +322,8 @@ const ROUTE_TABLE: RouteRow[] = [
   { method: 'GET',  path: `/registry/v1/admin/sync-runs/${UNKNOWN}`,                                                                role: 'reader' },
   { method: 'POST', path: `/registry/v1/admin/sync-runs/${UNKNOWN}/cancel`,                  body: { reason: 'not this one' },      role: 'operator' },
   { method: 'GET',  path: '/registry/v1/admin/status',                                                                              role: 'monitor' },
+  { method: 'GET',  path: '/registry/v1/admin/whoami',                                                                              role: 'monitor' },
+  { method: 'GET',  path: '/registry/v1/admin/activations',                                                                         role: 'reader' },
   { method: 'GET',  path: '/registry/v1/admin/versions',                                                                            role: 'reader' },
   { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}`,                                                                 role: 'reader' },
   { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}/changes`,                                                         role: 'reader' },
@@ -334,6 +336,7 @@ const ROUTE_TABLE: RouteRow[] = [
   { method: 'PUT',  path: `/registry/v1/admin/versions/${UNKNOWN}/markets/1/usdc/overlay`,   body: { reason: 'x', overlay: {} },    role: 'operator' },
   { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}/markets/1/usdc/overlay`,                                          role: 'reader' },
   { method: 'PUT',  path: `/registry/v1/admin/versions/${UNKNOWN}/overlays`,                 body: { reason: 'x' },                 role: 'operator' },
+  { method: 'GET',  path: `/registry/v1/admin/versions/${UNKNOWN}/overlays`,                                                        role: 'reader' },
   { method: 'GET',  path: '/registry/v1/admin/networks/1/tokens',                                                                   role: 'reader' },
   ...DECISION_KINDS.flatMap(decisionRows),
 ];
@@ -379,6 +382,28 @@ t.test('a token reaches the routes of its role and of every role before it, and 
       t.equal(error.message, `the token ${role} has the role ${role}, and this route needs ${row.role}`);
     }
   }
+});
+
+/*
+ * Whatever its role, a token may ask who it is: the name of its holder and
+ * its role, which a console shows and decides the commands it offers by.
+ */
+t.test('a token is told its own name and role', async t => {
+  await freshDatabase();
+
+  for (const [ rank, role ] of ROLES.entries()) {
+    const response = await server.fetch('/registry/v1/admin/whoami', {
+      headers: { 'Authorization': `Bearer ${ROLE_TOKENS[role]}`, 'CF-Connecting-IP': `198.51.100.${60 + rank}` },
+    });
+    t.equal(response.status, 200, `the ${role} token may ask`);
+    t.same(await response.json(), { name: role, role }, 'and is told its name and its role');
+  }
+  const rotated = await server.fetch('/registry/v1/admin/whoami', {
+    headers: { 'Authorization': `Bearer ${ROTATED_IN}`, 'CF-Connecting-IP': '198.51.100.64' },
+  });
+  t.same(await rotated.json(), { name: 'rotating', role: 'operator' }, 'a token rotated in is told the name it acts under');
+  t.equal((await server.fetch('/registry/v1/admin/whoami', { headers: { 'CF-Connecting-IP': '198.51.100.64' } })).status, 401,
+    'and a request without a token is told nothing');
 });
 
 /*

@@ -2,6 +2,7 @@ import {
   Address,
   MARKET_KEY_SEPARATOR,
   MarketStatus,
+  MarketV1,
   PriceQuote,
   marketKey,
 } from '../../lib/model/comet-registry.js';
@@ -14,8 +15,9 @@ import {
   parseNetworkOverlay,
   storedInstant,
 } from './overlay.js';
-import { priceExceptionOfRow } from './repository.js';
-import type { NetworkPriceExceptionRow } from './rows.js';
+import { ASSET_COLUMNS, marketOf, priceExceptionOfRow } from './repository.js';
+import type { AssetRowWithToken } from './repository.js';
+import type { MarketContractRow, MarketRow, NetworkPriceExceptionRow } from './rows.js';
 import type { SqlValue } from './sql-condition.js';
 
 /*
@@ -266,6 +268,75 @@ async function readNetworkOverlay(
 }
 
 /*
+ * Every network and market of a version, each with whether somebody reviewed
+ * it: a network's overlay as readNetworkOverlay reads it, and a market as
+ * readMarket does (marketOf), networks by chain id and the markets of each in
+ * the snapshot's order. Null for a version that does not exist. It is one
+ * batch, so the answer is of one moment: a review is never read beside the
+ * overlay from before it, and every market's network is among the networks.
+ */
+async function readVersionOverlays(db: D1Database, versionId: string): Promise<{
+  networks: Array<{ chainId: number, overlay: NetworkOverlay, reviewed: boolean }>,
+  markets:  Array<{ chainId: number, market: MarketV1, reviewed: boolean }>,
+} | null> {
+  const [ versionRows, networkRows, exceptionRows, marketRows, contractRows, assetRows ] = await db.batch([
+    db.prepare(`SELECT id FROM registry_versions WHERE id = ?1`),
+    db.prepare(
+      `SELECT id, chain_id, display_name, metadata, reviewed FROM registry_networks
+       WHERE registry_version_id = ?1 ORDER BY chain_id`
+    ),
+    db.prepare(`SELECT * FROM network_price_exceptions WHERE registry_version_id = ?1 ORDER BY price_feed_address`),
+    db.prepare(`SELECT * FROM markets WHERE registry_version_id = ?1 ORDER BY creation_block, deployment_key`),
+    db.prepare(
+      `SELECT contract.* FROM market_contracts AS contract
+       JOIN markets AS market ON market.id = contract.market_id
+       WHERE market.registry_version_id = ?1`
+    ),
+    db.prepare(
+      `SELECT ${ASSET_COLUMNS}
+       FROM market_assets AS asset
+       JOIN tokens AS token ON token.id = asset.token_id
+       WHERE asset.registry_version_id = ?1
+       ORDER BY asset.asset_index`
+    ),
+  ].map(statement => statement.bind(versionId))) as [
+    D1Result<{ id: string }>,
+    D1Result<{ id: string, chain_id: number, display_name: string, metadata: string, reviewed: number }>,
+    D1Result<NetworkPriceExceptionRow>, D1Result<MarketRow>, D1Result<MarketContractRow>, D1Result<AssetRowWithToken>,
+  ];
+  if ((versionRows.results ?? []).length === 0) {
+    return null;
+  }
+
+  const networks   = networkRows.results ?? [];
+  const exceptions = exceptionRows.results ?? [];
+  const contracts  = contractRows.results ?? [];
+  const assets     = assetRows.results ?? [];
+  return {
+    networks: networks.map(network => ({
+      chainId:  network.chain_id,
+      overlay:  networkOverlayOf(
+        network,
+        exceptions.filter(row => row.network_id === network.id),
+        `version ${versionId} network ${network.chain_id}`,
+      ),
+      reviewed: network.reviewed === 1,
+    })),
+    markets: networks.flatMap(network => (marketRows.results ?? [])
+      .filter(market => market.network_id === network.id)
+      .map(market => ({
+        chainId:  network.chain_id,
+        market:   marketOf(
+          market,
+          contracts.filter(row => row.market_id === market.id),
+          assets.filter(row => row.market_id === market.id),
+        ),
+        reviewed: market.reviewed === 1,
+      }))),
+  };
+}
+
+/*
  * The overlay an import applies: what the active version says, with what was
  * reviewed for the earlier attempts at the same commit over it.
  *
@@ -317,4 +388,4 @@ async function readImportOverlays(db: D1Database, versionId: string): Promise<Cl
 }
 
 export type { ClonedOverlays };
-export { readImportOverlays, readNetworkOverlay, readOverlays };
+export { readImportOverlays, readNetworkOverlay, readOverlays, readVersionOverlays };

@@ -358,48 +358,30 @@ t.test('an approval names the snapshot whose changes its giver read', async t =>
 });
 
 /*
- * A database on which an activation lands once, just before the statement
- * that reads approvals runs, whether alone or in a batch: the moment two
- * separate reads of one version's detail could fall on either side of.
+ * A database on which an activation lands once, just before the first batch
+ * after the statement that lists approvals is prepared: the moment two
+ * separate reads of one version's detail could fall on either side of. The
+ * version's stage looks at approvals too, and is not that statement. A read
+ * of approvals outside a batch runs before anything lands, so the activation
+ * the test looks for is not among them.
  */
 function landingBeforeApprovals(db: D1Database, land: () => Promise<void>): D1Database {
-  let landed = false;
   let armed = false;
-  const landOnce = async () => {
-    if (!landed) {
-      landed = true;
-      await land();
-    }
-  };
-  const reading = (statement: D1PreparedStatement): D1PreparedStatement => {
-    for (const method of [ 'all', 'first', 'raw', 'run' ] as const) {
-      const original = statement[method].bind(statement) as (...args: unknown[]) => Promise<unknown>;
-      (statement as unknown as Record<string, unknown>)[method] = async (...args: unknown[]) => {
-        await landOnce();
-        return original(...args);
-      };
-    }
-    const bind = statement.bind.bind(statement);
-    statement.bind = (...values: unknown[]) => reading(bind(...values));
-    return statement;
-  };
+  let landed = false;
   return new Proxy(db, {
     get(target, property, receiver) {
       const value = Reflect.get(target, property, receiver);
       if (property === 'prepare') {
         return (sql: string) => {
-          const statement = target.prepare(sql);
-          if (!/FROM registry_approvals AS approval/.test(sql)) {
-            return statement;
-          }
-          armed = true;
-          return reading(statement);
+          armed ||= /SELECT approval\.\*/.test(sql);
+          return target.prepare(sql);
         };
       }
       if (property === 'batch') {
         return async (statements: D1PreparedStatement[]) => {
-          if (armed) {
-            await landOnce();
+          if (armed && !landed) {
+            landed = true;
+            await land();
           }
           return target.batch(statements);
         };
@@ -413,9 +395,10 @@ function landingBeforeApprovals(db: D1Database, land: () => Promise<void>): D1Da
  * A version's detail lists its moves and its approvals, and an approval
  * names the activation that used it. Read at one moment, that activation is
  * always among the moves listed with it, even when the activation lands just
- * as the detail is read.
+ * as the detail is read, and the stage read with them is the one they give:
+ * `active`, never `approved` beside the approval the activation used.
  */
-t.test('a version\'s detail reads its moves and its approvals at one moment', async t => {
+t.test('a version\'s detail reads its stage, its moves and its approvals at one moment', async t => {
   const db = await freshDatabase();
   const version = versionsOf(db);
   const first = await version();
@@ -433,8 +416,63 @@ t.test('a version\'s detail reads its moves and its approvals at one moment', as
   const landing = landingBeforeApprovals(db, async () => {
     await activateVersion(db, { versionId: second, action: 'activate', actor: 'alice', reason: 'meanwhile' });
   });
-  const { activations, approvals } = await readVersionDecisions(landing, second);
+  const { version: read, activations, approvals } = await readVersionDecisions(landing, second);
   const used = approvals.find(listed => listed.id === approval.id)?.activationId ?? null;
   t.not(used, null, 'the activation that landed is read with its approval');
   t.ok(activations.some(activation => activation.id === used), 'and among the moves read with it');
+  t.equal(read?.stage, 'active', 'and the stage read with them is the one the activation gave');
+});
+
+/*
+ * A database whose clock has passed `instant` by the time the statement that
+ * lists approvals runs, a moment after the one that reads the version's
+ * stage: an approval expires between the two. That statement is asked about
+ * `instant` as about the clock, since an approval is usable only before the
+ * later of the reader's instant and the database's.
+ */
+function expiringBeforeApprovals(db: D1Database, instant: string): D1Database {
+  // a wrapper, since the statements a test's bindings hand out keep no property set on them
+  const asOf = (statement: D1PreparedStatement): D1PreparedStatement => new Proxy(statement, {
+    get(target, property) {
+      if (property === 'bind') {
+        return (versionId: unknown) => target.bind(versionId, instant);
+      }
+      const value = Reflect.get(target, property);
+      return typeof(value) === 'function' ? (value as () => unknown).bind(target) : value;
+    },
+  });
+  return new Proxy(db, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (property === 'prepare') {
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          return /SELECT approval\.\*/.test(sql) ? asOf(statement) : statement;
+        };
+      }
+      return typeof(value) === 'function' ? (value as () => unknown).bind(target) : value;
+    },
+  }) as D1Database;
+}
+
+/*
+ * The stage and each approval's `usable` are asked of the database's clock
+ * by statements of their own. An approval that expires between the two
+ * leaves the version `validated`, as the approvals listed with it say, not
+ * `approved` beside none that can be used.
+ */
+t.test('a version\'s stage is the one the approvals read with it give, if one expires as they are read', async t => {
+  const db = await freshDatabase();
+  const version = versionsOf(db);
+  const first = await version();
+  const approval = await approveVersion(db, {
+    versionId: first, actor: 'bob', reason: 'first', ttlSeconds: 3600, expectedActiveVersionId: null,
+    expectedSnapshotChecksum: (await snapshotChecksumOf(db, first))!,
+  });
+  t.equal((await readVersionDecisions(db, first)).version?.stage, 'approved', 'read before its approval expires, the version is approved');
+
+  const expiring = expiringBeforeApprovals(db, new Date(Date.parse(approval.expiresAt) + 1).toISOString());
+  const { version: read, approvals } = await readVersionDecisions(expiring, first);
+  t.same(approvals.map(listed => listed.usable), [ false ], 'the approval read past its expiry can no longer be used');
+  t.equal(read?.stage, 'validated', 'and the stage read with it is the one it gives');
 });
