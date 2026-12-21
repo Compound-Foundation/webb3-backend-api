@@ -650,6 +650,11 @@ copied once from it at a named commit. Of the presentation, this API reads
 only the overrides that rename a token in place, at its own address:
 transaction history names such a token as the website does. The first version
 already serves all of it, and the frontend stops being where it is decided.
+The seed also turns on the transaction history of eight markets that had
+none: each shares its rewards contract with a market whose history was
+served, so its logs come in the same two requests per range of blocks. How
+many ranges a page reads still depends on the items it finds, which these
+markets add to.
 
 Each document is complete, in the form the registry stores it, which is how
 `GET …/overlay` answers. The `PUT` writes all of them or none, in one D1
