@@ -20,7 +20,9 @@ import { signersOf } from './repository.js';
  * Nothing else is announced. Overlay writes, imports, validations and cancels
  * change no answer the API gives, and what the overlay writes changed reaches
  * the channel with the move that switches it on, in its summary; bringing an
- * environment up writes a hundred documents, which would drown it.
+ * environment up writes a hundred documents, which would drown it. A decision
+ * about a token or a collateral is not announced either: it takes effect at
+ * once, one admin's alone (decision-handlers.ts).
  *
  * The webhook is COMET_REGISTRY_WEBHOOK_URL, a Slack incoming webhook, whose
  * URL is its credential: whoever holds it can post to the channel. It is read

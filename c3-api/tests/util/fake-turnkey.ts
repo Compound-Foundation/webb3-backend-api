@@ -4,6 +4,7 @@ import { SigningKey } from '@ethersproject/signing-key';
 
 import type { Address, RegistryActivationMessageV1 } from '../../lib/model/comet-registry.js';
 import { messageDigest, normalizeSignature, typedDataOf } from '../../src/registry/approval-message.js';
+import type { ServeCheck } from '../../src/registry/serve-check.js';
 
 /*
  * The administrators the tests sign with: Hardhat's first two accounts, whose
@@ -51,6 +52,13 @@ function signerListOf(signers: readonly TestSigner[]): string {
 
 // COMET_REGISTRY_APPROVAL_SIGNERS for the test administrators
 const TEST_SIGNER_LIST = signerListOf(TEST_SIGNERS);
+
+// the serve check of the tests' workers: the `test` environment, its two administrators, enforced
+const TEST_SERVE_CHECK: ServeCheck = {
+  environment: 'test',
+  mode:        'enforce',
+  lists:       [ TEST_SIGNERS.map(({ address, subOrganizationId }) => ({ address, subOrganizationId })) ],
+};
 
 /*
  * The worker's Turnkey key in the tests, COMET_REGISTRY_TURNKEY_API_KEY: a
@@ -242,4 +250,14 @@ function fakeTurnkey({ publicKey = TEST_TURNKEY_KEY.publicKey }: FakeTurnkeyOpti
 }
 
 export type { Activity, FakeTurnkey, TestSigner };
-export { OTHER_SIGNERS, TEST_SIGNERS, TEST_SIGNER_LIST, TEST_TURNKEY_KEY, TEST_TURNKEY_KEY_JSON, fakeTurnkey, signatureOf, signerListOf };
+export {
+  OTHER_SIGNERS,
+  TEST_SERVE_CHECK,
+  TEST_SIGNERS,
+  TEST_SIGNER_LIST,
+  TEST_TURNKEY_KEY,
+  TEST_TURNKEY_KEY_JSON,
+  fakeTurnkey,
+  signatureOf,
+  signerListOf,
+};

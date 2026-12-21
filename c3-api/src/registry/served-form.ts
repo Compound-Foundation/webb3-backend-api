@@ -9,7 +9,7 @@ import type {
   TokenV1,
 } from '../../lib/model/comet-registry.js';
 import { jcs } from '../../lib/jcs.js';
-import { sha256Hex } from '../../lib/hash.js';
+import { sha256 } from '../../lib/hash.js';
 
 import { servedNetworks } from './catalog.js';
 
@@ -147,7 +147,7 @@ function servedFormV1(networks: NetworkV1[]): unknown {
  * `0x`, which is how D1 stores it; the message carries it with the prefix.
  */
 async function servedChecksum(networks: NetworkV1[]): Promise<string> {
-  return sha256Hex(jcs(servedFormV1(networks)));
+  return sha256(jcs(servedFormV1(networks)));
 }
 
 export { SERVED_SCHEMA_VERSION, SERVED_SCHEMA_VERSIONS, servedChecksum, servedFormV1 };

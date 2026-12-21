@@ -3,8 +3,8 @@ import t, { Test } from 'tap';
 import { randomUUID } from 'node:crypto';
 
 import C3Api, { Env } from '../../../entrypoint.js';
+import { sha256 } from '../../../lib/hash.js';
 import type { ActivationResultV1 } from '../../../lib/model/comet-registry.js';
-import { sha256Hex } from '../../../src/http/bearer-auth.js';
 import type { FieldChange, VersionChanges } from '../../../src/registry/changes.js';
 import type { WebhookBody } from '../../../src/registry/notifications.js';
 import type { SignedApproval } from '../../../src/registry/repository.js';
@@ -14,6 +14,8 @@ import { activeRegistryDatabase } from '../../util/registry-database.js';
 import type { RegistryDatabase } from '../../util/registry-database.js';
 import { loadRegistrySnapshotFixture, seedCandidate, signSeeded, validateSeeded } from '../../util/registry-fixture.js';
 import { makeTestEnv } from '../../util/test-env.js';
+
+import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 import '../../../shim/node-self.js';
 
@@ -38,7 +40,7 @@ async function envWith(registry: RegistryDatabase, overrides: Partial<Env> = {})
     ENVIRONMENT:                      'test',
     APP_DB:                           registry.db,
     COMET_REGISTRY_ADMIN_TOKENS:      JSON.stringify([
-      { name: 'alice', sha256: await sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null },
+      { name: 'alice', sha256: await sha256(ADMIN_TOKEN), role: 'admin', notAfter: null },
     ]),
     COMET_REGISTRY_WEBHOOK_URL:       WEBHOOK,
     REGISTRY_ADMIN_RATE_LIMITER:      { limit: async () => ({ success: true }) },
@@ -395,4 +397,39 @@ t.test('a webhook that refuses or fails leaves the move answered, and the log sa
     'and the log names the move given up, and why');
 
   t.notOk(lines.some(line => SECRET.test(line)), 'and no line logged names the webhook, in either spelling, nor its path');
+});
+
+/*
+ * A decision about a token or a collateral takes effect at once and is one
+ * admin's (decision-handlers.ts): nothing announces it, whether it is set on
+ * its own or a list that changes it is applied.
+ */
+t.test('a decision about a token or a collateral is not announced', async t => {
+  const registry = await activeRegistryDatabase();
+  t.teardown(() => registry.dispose());
+  const env = await envWith(registry);
+  const { posted } = webhook(t);
+
+  for (const kind of [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS ]) {
+    const set = invocation();
+    const decided = await C3Api.fetch(new Request(`https://api.test.local${kind.path(1, kind.subject)}`, {
+      method:  'PATCH',
+      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ [kind.flag]: true, reason: 'decided on its own' }),
+    }), env, set.execution);
+    t.equal(decided.status, 200, `a ${kind.label} decision is set`);
+
+    // the list as exported, with the decision just set reversed
+    const exported = await (await get(env, kind.list.export)).json() as Record<string, unknown>;
+    const rows     = exported[kind.list.key] as Array<Record<string, unknown>>;
+    const reversed = { ...exported, reason: 'reversed by a list', [kind.list.key]: rows.map(row => (
+      Object.entries(kind.subject).every(([ name, address ]) => String(row[name]).toLowerCase() === address) ? { ...row, [kind.flag]: false } : row
+    )) };
+    const applied = invocation();
+    const answer  = await post(env, kind.list.apply, reversed, applied.execution);
+    t.equal(answer.status, 200, 'and reversed by a list applied');
+    t.match(await answer.json(), { summary: { changed: 1 } }, 'which changes it');
+    await Promise.allSettled([ ...set.tasks, ...applied.tasks ]);
+  }
+  t.same(posted, [], 'and nothing of either is posted to the webhook');
 });

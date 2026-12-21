@@ -17,12 +17,9 @@ import type { NetworkOverlay } from '../../src/registry/overlay.js';
 import { orderNetworks, overlayOfException } from '../../src/registry/overlay.js';
 import {
   activateVersion,
-  createCandidate,
-  markValidated,
   marketWrites,
   readActiveVersionId,
   readSnapshot,
-  recordValidationResults,
   snapshotChecksum,
 } from '../../src/registry/repository.js';
 import type { SignedApproval } from '../../src/registry/repository.js';
@@ -30,6 +27,8 @@ import { SERVED_SCHEMA_VERSION, servedChecksum } from '../../src/registry/served
 
 import { TEST_SIGNERS, signatureOf } from './fake-turnkey.js';
 import type { TestSigner } from './fake-turnkey.js';
+
+import { createCandidate, markValidated, recordValidationResults } from './registry-repository.js';
 
 /*
  * Loads the frozen RegistrySnapshotV1 fixture and seeds it into D1 as an

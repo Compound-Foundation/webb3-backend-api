@@ -1,18 +1,15 @@
 import t from 'tap';
 
-import { createTestHarness } from 'wrangler';
-
-import type { Env } from '../../../entrypoint.js';
 import type { RegistryActivationMessageV1, RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 import { marketKey } from '../../../lib/model/comet-registry.js';
 import type { MarketOverlay } from '../../../src/registry/overlay.js';
 import { readSnapshot, readUnreviewed } from '../../../src/registry/repository.js';
 
-import { applyMigrations } from '../../util/d1.js';
 import { fakeTurnkey } from '../../util/fake-turnkey.js';
-import { loadRegistrySnapshotFixture, seedCandidate, sha256Hex } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture, seedCandidate } from '../../util/registry-fixture.js';
+import { registryHarness } from '../../util/registry-harness.js';
 import { bodyFor, readSeed, readSeedComets, readSeedText } from '../../util/registry-seed.js';
-import { registryWorker } from '../../util/registry-worker.js';
+import { ADMIN_TOKEN } from '../../util/test-env.js';
 
 /*
  * An environment's first review as an operator sends it: the seed file, to
@@ -22,20 +19,8 @@ import { registryWorker } from '../../util/registry-worker.js';
  * names, so the PUT reads nothing from the chain: that is the preflight's to
  * check, against a real node (REGISTRY_RUNBOOK.md).
  */
-const ADMIN_TOKEN = 'registry-admin-token-for-tests';
-
-const server = createTestHarness({
-  workers: [ registryWorker({
-    COMET_REGISTRY_ADMIN_TOKENS: JSON.stringify([
-      { name: 'test-admin', sha256: sha256Hex(ADMIN_TOKEN), role: 'admin', notAfter: null },
-    ]),
-  }) ],
-});
-
-t.before(async () => {
-  await server.listen();
-});
-t.teardown(() => server.close());
+// the worker lists the tests' admin tokens (test-env.ts); most requests send test-admin's
+const { server, freshDatabase } = await registryHarness({ admin: true });
 
 // Turnkey, where the administrators sign a version before it is switched on
 const turnkey = fakeTurnkey();
@@ -46,9 +31,7 @@ const UNDESCRIBED = '0x5555555555555555555555555555555555555555';
 
 // a candidate as the first import of an environment leaves it: every market written, none reviewed
 async function unreviewedCandidate(): Promise<{ db: D1Database, versionId: string, snapshot: RegistrySnapshotV1 }> {
-  await server.reset();
-  const { APP_DB: db } = await server.getWorker<Env>().getEnv();
-  await applyMigrations(db);
+  const db = await freshDatabase();
 
   const snapshot = loadRegistrySnapshotFixture();
   const mainnet  = snapshot.networks.find(network => network.chainId === 1)!;
