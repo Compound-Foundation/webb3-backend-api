@@ -265,10 +265,13 @@ function describeContractCallForHumans(
    * The scale of an amount of the token at an address, for a call that
    * states none: the decimals the constants or the registry version give
    * the token (tokenDecimalsOf). A token neither knows, such as one added
-   * to a market since the version was imported, is read at 18 until a
-   * version describes it.
+   * to a market since the version was imported, or any the constants do not
+   * keep while the registry cannot be read, has none: a call that needs its
+   * scale is shown as it was made, its amount in the token's smallest unit,
+   * as a transfer of a token without a scale is, rather than at a scale
+   * that may be wrong.
    */
-  const decimalsAt = (address: Eth.Address) => tokenDecimalsOf(lookupContract(address)) ?? 18;
+  const decimalsAt = (address: Eth.Address) => tokenDecimalsOf(lookupContract(address));
   // the scale of the target where it is a token, at which a transfer of it, or an approval of it to a bridge, is written
   const calleeDecimals = tokenDecimalsOf(callee);
   const formatContractAddress = (address: Eth.Address) => (
@@ -300,10 +303,9 @@ function describeContractCallForHumans(
     }
     if (functionName == '_reduceReserves') {
       if (BigNumber.isBigNumber(functionValues[0]) && CTokenv2.is(callee)) {
-        // at the scale of any amount of the underlying, the version's where it holds the token (decimalsAt)
-        const underlyingTokenDecimals = 'address' in callee.underlying
-          ? decimalsAt(callee.underlying.address)
-          : callee.underlying.decimals;
+        // at the scale of any amount of the underlying, the version's where it holds the token (decimalsAt), and the constants' otherwise
+        const underlyingTokenDecimals = ('address' in callee.underlying ? decimalsAt(callee.underlying.address) : undefined)
+          ?? callee.underlying.decimals;
         const reduceAmount = roundAmount(toTokenBase(functionValues[0], underlyingTokenDecimals));
         return { title: `Reduce reserves of ${nameForDisplay(callee)} by ${reduceAmount} ${callee.underlying.canonicalName}` };
       }
@@ -520,9 +522,9 @@ function describeContractCallForHumans(
       functionName === 'depositFor' && (callee.network === 'ethereum-mainnet')
       && functionValues.length === 3
       && callee.address === wellKnownContracts[callee.network]['PolygonBridge']['default'].address
+      && decimalsAt(functionValues[1]) !== undefined
     ) {
-      const assetDecimals = decimalsAt(functionValues[1]);
-      const assetAmount = toTokenBase(functionValues[2], assetDecimals);
+      const assetAmount = toTokenBase(functionValues[2], decimalsAt(functionValues[1])!);
       const mappedPolygonNetwork = callee.network === 'ethereum-mainnet' ? 'polygon-mainnet' : 'polygon-mumbai';
       const formattedPolygonAddress = formatContractAddressWithMap(mappedPolygonNetwork, functionValues[0], wellKnownContracts);
       return { title: `Bridge ${assetAmount} ${formatContractAddress(functionValues[1])} tokens over Polygon to ${formattedPolygonAddress}` };
@@ -578,9 +580,9 @@ function describeContractCallForHumans(
       functionName === 'outboundTransferCustomRefund' && (callee.network === 'ethereum-mainnet')
       && functionValues.length === 7
       && callee.address === wellKnownContracts[callee.network]['ArbitrumGatewayRouter']['default'].address
+      && decimalsAt(functionValues[0]) !== undefined
     ) {
-      const assetDecimals = decimalsAt(functionValues[0]);
-      const assetAmount = toTokenBase(functionValues[3], assetDecimals);
+      const assetAmount = toTokenBase(functionValues[3], decimalsAt(functionValues[0])!);
       const mappedArbitrumNetwork = callee.network === 'ethereum-mainnet' ? 'arbitrum-mainnet' : 'arbitrum-goerli';
       const formattedArbitrumAddress = formatContractAddressWithMap(mappedArbitrumNetwork, functionValues[2], wellKnownContracts);
       return { title: `Bridge ${assetAmount} ${formatContractAddress(functionValues[0])} tokens over Arbitrum to ${formattedArbitrumAddress}` };
@@ -635,10 +637,10 @@ function describeContractCallForHumans(
       && callee.network === 'ethereum-mainnet'
       && callee.address === wellKnownContracts[callee.network]['OptimismL1StandardBridge']['default'].address
       && functionValues.length === 6
+      && decimalsAt(functionValues[0]) !== undefined
     ) {
       // function depositERC20To(address _l1Token, address _l2Token, address _to, uint256 _amount, uint32 _l2Gas,bytes calldata _data)
-      const assetDecimals = decimalsAt(functionValues[0]);
-      const assetAmount = toTokenBase(functionValues[3], assetDecimals);
+      const assetAmount = toTokenBase(functionValues[3], decimalsAt(functionValues[0])!);
       const mappedOptimismNetwork = 'optimism-mainnet';
       const formattedOptimismAddress = formatContractAddressWithMap(mappedOptimismNetwork, functionValues[2], wellKnownContracts);
       return { title: `Bridge ${assetAmount} ${formatContractAddress(functionValues[0])} tokens over Optimism to ${formattedOptimismAddress}` };
@@ -694,10 +696,10 @@ function describeContractCallForHumans(
       && (callee.network === 'ethereum-mainnet')
       && callee.address === wellKnownContracts[callee.network]['BaseL1StandardBridge']['default'].address
       && functionValues.length === 6
+      && decimalsAt(functionValues[0]) !== undefined
     ){
       // function depositERC20To(address _l1Token, address _l2Token, address _to, uint256 _amount, uint32 _l2Gas,bytes calldata _data)
-      const assetDecimals = decimalsAt(functionValues[0]);
-      const assetAmount = toTokenBase(functionValues[3], assetDecimals);
+      const assetAmount = toTokenBase(functionValues[3], decimalsAt(functionValues[0])!);
       const mappedBaseNetwork = callee.network === 'ethereum-mainnet' ? 'base-mainnet' : 'base-goerli';
       const formattedBaseAddress = formatContractAddressWithMap(mappedBaseNetwork, functionValues[2], wellKnownContracts);
       return { title: `Bridge ${assetAmount} ${formatContractAddress(functionValues[0])} tokens over Base to ${formattedBaseAddress}` };
@@ -727,9 +729,12 @@ function describeContractCallForHumans(
       const formattedDestinationAddress = formatContractAddress(address);
       return { title: `Transfer ${formattedAmount} ${linkToTargetContract} to ${formattedDestinationAddress}` };
     }
-    if (functionName == 'updateAssetSupplyCap' && Eth.parseAddress(functionValues[0]) && Eth.parseAddress(functionValues[1]) && BigNumber.isBigNumber(functionValues[2])) {
+    if (
+      functionName == 'updateAssetSupplyCap' && Eth.parseAddress(functionValues[0]) && Eth.parseAddress(functionValues[1]) && BigNumber.isBigNumber(functionValues[2])
+      && decimalsAt(functionValues[1]) !== undefined
+    ) {
       const [cometAddress, assetAddress, supplyCap] = functionValues;
-      const formattedSupplyCap = roundAmount(toTokenBase(supplyCap, decimalsAt(assetAddress)));
+      const formattedSupplyCap = roundAmount(toTokenBase(supplyCap, decimalsAt(assetAddress)!));
       const formattedCometAddress = formatContractAddress(cometAddress);
       const formattedAssetAddress = formatContractAddress(assetAddress);
       return { title: `Set supply cap for ${formattedAssetAddress} on ${formattedCometAddress} via ${linkToTargetContract} to ${formattedSupplyCap}` };

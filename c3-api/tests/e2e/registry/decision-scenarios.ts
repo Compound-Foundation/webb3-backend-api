@@ -369,6 +369,26 @@ function decisionScenarios(harness: RegistryHarness, kind: DecisionKindUnderTest
     t.equal(await count(db, kind.tables.rows, ...rowOf({ ...kind.other, [kind.flag]: 1 })), 1, 'and the decision made meanwhile stands');
   });
 
+  /*
+   * In the same window, someone else may make the very change a row of the
+   * list makes. That is no conflict: the list leaves the decision as they
+   * wrote it, writes the rest, and counts that row as unchanged, the one
+   * event of its change theirs.
+   */
+  t.test('a change made while a list is being applied, the one the list makes, is no conflict', async t => {
+    const db = await harness.freshDatabase();
+    await admin.switchTo(await seedValidated(db));
+    const racing = interleaved(db, writing, async () => {
+      await decide(kind.other, true, 'decided meanwhile');
+    });
+
+    const applied = await kind.apply(racing, { reason: 'the list\'s reason', rows: [ [ kind.subject, true, null ], [ kind.other, true, null ] ] }, 'test-admin');
+    t.same((applied as { summary: unknown }).summary, { changed: 1, unchanged: 1 }, 'the list is applied, counting the row decided meanwhile as unchanged');
+    t.equal(await count(db, kind.tables.rows, ...rowOf({ ...kind.subject, [kind.flag]: 1 })), 1, 'its own change is written');
+    t.equal(await count(db, kind.tables.rows, ...rowOf({ ...kind.other, [kind.flag]: 1 })), 1, 'and the decision made meanwhile stands');
+    t.equal(await count(db, kind.tables.events), 2, 'one event each, the list\'s and the one made meanwhile');
+  });
+
   if (!kind.flagged) {
     return;
   }

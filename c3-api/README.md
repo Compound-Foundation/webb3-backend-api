@@ -271,11 +271,12 @@ What that means for the endpoints:
   asset, the USD feed from the version alone; what the Comet holds, the feed
   it reads for each collateral at the block, and the prices are read on
   chain. Its totals are given in the market's quote unit and, beside them,
-  in USD. A collateral the Comet listed after the import is left out until a
-  version describes it. Transaction history reads a token's amounts at the
-  decimals the version states for it on a market of the network that is not
-  disabled, or, where no such market has it, at those the token reports
-  ([API.md](./API.md));
+  in USD. A collateral the Comet listed after the import is reported as one
+  that could not be valued, by its address and without a symbol, and makes the
+  summary `partially` until a version describes it. Transaction history reads
+  a token's amounts at the decimals the version states for it on a market of
+  the network that is not disabled, or, where no such market has it, at those
+  the token reports ([API.md](./API.md));
 - routes that resolve no market — V2 and gas price — never read `APP_DB`,
   and governance reads it only to describe proposal actions: to name their
   markets, and the tokens and price feeds the static constants do not name,
@@ -307,8 +308,9 @@ What that means for the endpoints:
   is written in full. A market the active version does not hold, and a token
   or feed neither it nor the constants name, shows as its address. While the
   registry cannot be read, or no version is active, so does every one the
-  constants do not keep, and the cap `updateAssetSupplyCap` sets for such a
-  token, or an amount of it bridged, is written at 18 decimals: every action
+  constants do not keep, and a call that needs the scale of such a token,
+  such as the cap `updateAssetSupplyCap` sets for it or an amount of it
+  bridged, is shown as it was made, in the token's smallest unit: every action
   is then described against the constants alone, by the build answering
   rather than the one that cached it, and the answer is given all the same.
   Three feeds show as their address whether the registry answers or not,

@@ -1873,8 +1873,8 @@ says. A summary prices each collateral the version describes with the feed
 its Comet reads at the block, so a collateral's new feed is priced right all
 along; but it names collateral as the version does and prices the base asset
 through the base feed the version stores first. So a collateral the Comet
-added is left out of the summaries, and one it replaced at an index is
-reported as one that could not be read (`partially`). A user's transaction
+added, by its address with an empty symbol, and one it replaced at an index,
+are reported as ones that could not be read (`partially`). A user's transaction
 history names a collateral the Comet added, and reads its amounts, as the
 version describes it for another market of the network that is not disabled;
 where no such market has it, the transaction history reads it at the

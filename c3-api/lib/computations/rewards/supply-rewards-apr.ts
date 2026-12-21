@@ -46,8 +46,12 @@ type SupplyRewardsApr = Compute.Spec<{
 
 const { implement, pipe } = Compute.Functor<SupplyRewardsApr>({});
 const supplyRewardsApr = implement({
-  // 4: where the feed the registry version names reverts, the base price is read from the one the Comet names
-  version: 4,
+  /*
+   * 5: a side whose principal is at baseMinForRewards has its rate, as the
+   * Comet pays it (rewards-apr.ts). 4: where the feed the registry version
+   * names reverts, the base price is read from the one the Comet names.
+   */
+  version: 5,
   compute({ apiHost, nodeHost, nodeKey, rewardsTokenPriceFeed, blockNumber, contract, network }) {
     const frame = { apiHost, nodeHost, nodeKey, blockNumber, contract, network };
     return pipe([

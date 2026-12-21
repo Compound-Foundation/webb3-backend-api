@@ -12,7 +12,7 @@ import * as evm    from '../../lib/computations/evm.js';
 import * as comet  from '../../lib/computations/comet.js';
 import * as market from '../../lib/computations/market.js';
 
-import type { Address, RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
+import { type Address, type RegistrySnapshotV1, checksumAddress } from '../../lib/model/comet-registry.js';
 import type { Catalog } from '../../src/registry/catalog.js';
 
 import * as marketHandlers from '../../src/market.js';
@@ -271,4 +271,66 @@ t.test('the history answers every day as the recursive evaluator does, and keeps
   t.ok(loggedAt.length > 0, 'the replacement is logged on a day neither answers');
   t.ok(loggedAt.every(block => block < revertsBefore.get(feeds.comp)!), 'and on no day the feed it replaces answers');
   t.notOk(batched.body.includes(REPLACEMENT) || JSON.stringify(batched.stored).includes(REPLACEMENT), 'and nothing the history answers or keeps names it');
+});
+
+/*
+ * A Comet can list a collateral after the registry version was imported, and
+ * hold some of it, before a version describes it. The days it was listed on
+ * are `partially`, reporting it by the address the Comet holds, with an
+ * empty symbol and why it could not be valued: their totals count only the
+ * collaterals the version describes, and must not be answered as a success.
+ * What it is worth is never read, and the days before it was listed, and
+ * every other market, answer as they did.
+ */
+t.test('a collateral the version does not describe makes the days it was listed on partial', async t => {
+  const usdc      = marketOf(USDC);
+  const index     = usdc.collateralAssets.length;
+  const ADDED     = '0x00000000000000000000000000000000000000bb';
+  const ADDED_FEED = '0x00000000000000000000000000000000000000cc';
+  // listed ten days before the latest block, at mainnet's 7,200 blocks a day and 12 seconds a block
+  const LISTED_AT = LATEST.number - 10 * 7_200;
+  const LISTED_TS = LATEST.timestamp - 10 * 86_400;
+  const worth: string[] = [];
+  const node = fakeNode(snapshot, LATEST, {
+    answer: read => {
+      const listed = read.comet === USDC && read.block >= LISTED_AT;
+      if (listed && read.name === 'numAssets') {
+        return [ index + 1 ];
+      }
+      if (listed && read.name === 'getAssetInfo' && read.argument === String(index)) {
+        return [ [ index, ADDED, ADDED_FEED, BigNumber.from(10).pow(18), 0, 0, 0, 0 ] ];
+      }
+      // a thousand of it held, which a total counting it would show
+      if (read.name === 'totalsCollateral' && read.argument === ADDED || read.name === 'getPrice' && read.argument === ADDED_FEED) {
+        worth.push(`${read.name} ${read.argument}`);
+        return read.name === 'totalsCollateral' ? [ BigNumber.from(10).pow(21) ] : undefined;
+      }
+      return undefined;
+    },
+  });
+  serve(t, node);
+  const { context } = contextOf();
+
+  const response = await marketHandlers.historicalSummary(everyMarket(), context);
+  t.equal(response.status, 200);
+  type Day = { comet: { address: string }, status: string, timestamp: number, total_collateral_value: string, collateral_asset_symbols: string[], collaterals: unknown[] };
+  const days   = await response.json() as Day[];
+  const isUsdc = (day: Day) => day.comet.address.toLowerCase() === USDC;
+  const listed = days.filter(day => isUsdc(day) && day.timestamp >= LISTED_TS);
+  const before = days.filter(day => isUsdc(day) && day.timestamp < LISTED_TS);
+
+  t.ok(listed.length > 0 && before.length > 0, `${listed.length} days of the market with it listed, ${before.length} before`);
+  t.ok(listed.every(day => day.status === 'partially'), 'each day it was listed on is partial');
+  t.strictSame(listed.map(day => day.collaterals[index]), listed.map(() => ({
+    address: checksumAddress(ADDED),
+    symbol:  '',
+    status:  'error',
+    message: `asset ${index} of the Comet is ${checksumAddress(ADDED)}, which the registry version does not describe`,
+  })), 'reporting it by its address, without a symbol');
+  t.ok(listed.every(day => day.collateral_asset_symbols.length === index + 1), 'among the collaterals it lists');
+  t.strictSame([ ...new Set(days.filter(isUsdc).map(day => day.total_collateral_value)) ], [ before[0]!.total_collateral_value ],
+    'its totals count the collaterals the version describes, on every day alike');
+  t.strictSame(worth, [], 'and what it is worth is never read');
+  t.ok(before.every(day => day.status === 'success' && day.collaterals.length === index), 'the days before it was listed answer as they did');
+  t.ok(days.filter(day => !isUsdc(day)).every(day => day.status === 'success'), 'and so does every other market');
 });

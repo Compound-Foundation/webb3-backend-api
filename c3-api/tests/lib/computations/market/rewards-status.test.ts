@@ -51,8 +51,9 @@ t.test('a rewards rate reports a price it could not read', async t => {
   const rateOf = (prices: { reward: unknown, base: unknown }) => {
     const { evaluate, pull1 } = evaluator({
       supplyRewardsApr:           rewards.supplyRewardsApr,
-      totalsBasic:                stub(() => ({ totalSupplyBase: BigFixnum.from({ value: 100 }) })),
-      baseMinForRewards:          stub(() => BigFixnum.from({ value: 1 })),
+      // what the Comet answers: its principal and minimum are integers
+      totalsBasic:                stub(() => ({ totalSupplyBase: BigNumber.from(100) })),
+      baseMinForRewards:          stub(() => BigNumber.from(1)),
       totalSupply:                stub(() => BigFixnum.from({ value: 100 })),
       supplyRewardsRatePerSecond: stub(() => BigFixnum.from({ value: 0 })),
       getPrice:                   stub(() => prices.reward),

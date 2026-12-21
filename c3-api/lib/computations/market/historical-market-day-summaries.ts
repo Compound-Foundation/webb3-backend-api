@@ -39,8 +39,10 @@ const SECONDS_PER_DAY = 60 * 60 * 24;
 
 const historicalMarketDaySummaries: Compute.Implementation<HistoricalMarketDaySummaries> = implement({
   /*
-   * 13: the market's totals in USD as well, and its collaterals as the
-   * registry version names them (marketSummary, version 12). 12: a day whose
+   * 14: a collateral the Comet lists at an index the registry version does
+   * not describe makes a day `partially` (marketSummary, version 13). 13: the
+   * market's totals in USD as well, and its collaterals as the registry
+   * version names them (marketSummary, version 12). 12: a day whose
    * base feed reverted is summarized again, through the feed the Comet named
    * that day (base-price.ts), rather than kept as the `error` cached before.
    * 11: every past day is summarized at the first block of its UTC day, and
@@ -48,7 +50,7 @@ const historicalMarketDaySummaries: Compute.Implementation<HistoricalMarketDaySu
    * to 9, days were a fixed number of blocks apart, by an average block time
    * per network, and their timestamps exactly 86,400 seconds apart.
    */
-  version: 13,
+  version: 14,
   index: Index.Everything,
   /*
    * One history per market and UTC day of the start block: a request later

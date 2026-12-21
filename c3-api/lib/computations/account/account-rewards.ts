@@ -48,8 +48,13 @@ type AccountRewards = Compute.Spec<{
 
 const { implement, pipe } = Compute.Functor<AccountRewards>({});
 const accountRewards = implement({
-  // 5: where the feed the registry version names reverts, its market's APRs read the base price from the one the Comet names
-  version: 5,
+  /*
+   * 6: a side of its market whose principal is at baseMinForRewards has its
+   * rate (rewards-apr.ts). 5: where the feed the registry version names
+   * reverts, its market's APRs read the base price from the one the Comet
+   * names.
+   */
+  version: 6,
   index: Index.BlockIndexOnIntervalSeconds(60 * 5),
   key(name, { block, ...context }) {
     const { block: projected } = Fallible.must(this.index.project({ block, ...context }));

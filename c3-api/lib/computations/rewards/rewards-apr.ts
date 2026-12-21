@@ -36,7 +36,10 @@ function basePriceOf(read: { basePrice: PriceRead } | { baseUsdPrice: PriceRead 
 /*
  * The annual value of the rewards one side of a market pays, over the value
  * of that side. A price that could not be read is the answer, the reward
- * price's before the base price's, even where the rate would be 0.
+ * price's before the base price's, even where the rate would be 0. A side
+ * earns rewards from the moment its principal reaches baseMinForRewards, as
+ * the Comet accrues them (accrueInternal: totalSupplyBase >= baseMinForRewards),
+ * and one without principal has nothing to divide by, whatever its minimum.
  */
 function rewardsAprOf({ rewardPrice, basePrice, principal, total, baseMin, ratePerSecond }: {
   rewardPrice:   PriceRead,
@@ -54,7 +57,7 @@ function rewardsAprOf({ rewardPrice, basePrice, principal, total, baseMin, rateP
   if (basePrice.status === 'error') {
     return basePrice;
   }
-  if (principal.lte(baseMin)) {
+  if (principal.lt(baseMin) || principal.isZero()) {
     return { status: 'success', apr: BigFixnum.from({ value: 0 }) };
   }
   const value              = basePrice.price.mul(total);

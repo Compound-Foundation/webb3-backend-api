@@ -51,8 +51,12 @@ type RewardsSummary = Compute.Spec<{
 
 const { implement, pipe } = Compute.Functor<RewardsSummary>({});
 const rewardsSummary = implement({
-  // 5: where the feed the registry version names reverts, its APRs read the base price from the one the Comet names
-  version: 5,
+  /*
+   * 6: a side whose principal is at baseMinForRewards has its rate
+   * (rewards-apr.ts). 5: where the feed the registry version names reverts,
+   * its APRs read the base price from the one the Comet names.
+   */
+  version: 6,
   /*
    * Since RewardsSummary['expects'] is just MarketDaySummary['expects']
    * but with an added rewardsTokenPriceFeed address, we can also reuse
