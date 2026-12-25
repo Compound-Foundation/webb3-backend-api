@@ -905,6 +905,21 @@ npm run test:offline
 its file, and says why. A new test runs there, in whichever directory it
 lives, unless it is added to that list as one that needs either.
 
+It runs half as many test files at once as the machine has cores, and at least
+four, because each file that runs the worker takes over a gigabyte. On a
+machine other checkouts or agents are testing on, use fewer:
+
+```sh
+TAP_JOBS=2 npm run test:offline
+```
+
+While working, run only the files your change touches, and the whole suite
+once before you push:
+
+```sh
+npm run build && npx tap --disable-coverage dist/tests/e2e/registry/api.test.js
+```
+
 ## How to Update E2E test dumps
 
 The E2E tests have been configured with dumps in order to significantly cut down on requests to
