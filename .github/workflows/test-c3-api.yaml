@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - 'c3-api/**'
+      # no test, build or bundle reads the documents
+      - '!c3-api/**/*.md'
       # tests/lib/wrangler-local-proxy.test.ts reads the name the proxy runs
       # under locally, which c3-api/wrangler.local-proxy.toml binds
       - 'node-provider-proxy/wrangler.toml'
