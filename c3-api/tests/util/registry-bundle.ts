@@ -11,8 +11,8 @@ import { fileURLToPath } from 'node:url';
  * The harness starts the worker again for every fresh environment, and from
  * wrangler.toml it would bundle it again each time, though its source cannot
  * change in between: most of the CPU of a reset. It is given the config
- * written here instead, which is wrangler.toml with `main` naming a bundle
- * wrangler made from it, and `no_bundle`.
+ * written here instead, which is wrangler.toml with `no_bundle`, and `main`
+ * naming an entry in front of the bundle wrangler made from it.
  *
  * tests/offline.sh makes one bundle for the whole run and names its directory
  * in REGISTRY_TEST_BUNDLE. A test file run by itself makes its own, so it
@@ -20,7 +20,37 @@ import { fileURLToPath } from 'node:url';
  */
 const WRANGLER_CONFIG = './wrangler.toml';
 const SOURCE_MAIN     = 'main = "./entrypoint"';
-const BUNDLED_MAIN    = 'main = "./entrypoint.js"\nno_bundle = true';
+const BUNDLED_MAIN    = `main = "./test-entrypoint.js"
+no_bundle = true
+find_additional_modules = true
+rules = [ { type = "ESModule", globs = [ "entrypoint.js" ] } ]`;
+
+/*
+ * The worker, reading what it left unread of a request's body before the
+ * request ends. `wrangler dev` puts the same step in front of a worker it
+ * bundles, and `no_bundle` leaves it out: without it, the answer to a request
+ * refused before its body is read sometimes arrives empty.
+ */
+const TEST_ENTRYPOINT = `import worker from './entrypoint.js';
+
+async function drain(request) {
+  if (request.body !== null && !request.bodyUsed) {
+    const reader = request.body.getReader();
+    while (!(await reader.read()).done) {}
+  }
+}
+
+export default {
+  fetch: async (request, env, context) => {
+    try {
+      return await worker.fetch(request, env, context);
+    } finally {
+      await drain(request).catch((error) => console.error('the unread request body could not be drained', error));
+    }
+  },
+  scheduled: (event, env, context) => worker.scheduled(event, env, context),
+};
+`;
 
 function writeBundle(directory: string): void {
   const wrangler = join(dirname(createRequire(import.meta.url).resolve('wrangler/package.json')), 'bin', 'wrangler.js');
@@ -32,6 +62,7 @@ function writeBundle(directory: string): void {
   if (!config.includes(SOURCE_MAIN)) {
     throw new Error(`${WRANGLER_CONFIG} does not hold ${SOURCE_MAIN}, which the test bundle replaces`);
   }
+  writeFileSync(join(directory, 'test-entrypoint.js'), TEST_ENTRYPOINT);
   writeFileSync(join(directory, 'wrangler.toml'), config.replace(SOURCE_MAIN, BUNDLED_MAIN));
 }
 
