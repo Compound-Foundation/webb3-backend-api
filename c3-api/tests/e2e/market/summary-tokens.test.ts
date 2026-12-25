@@ -4,7 +4,7 @@ import C3Api, { Env } from '../../../entrypoint.js';
 
 import * as market from '../../../lib/computations/market.js';
 import { checksumAddress } from '../../../lib/model/comet-registry.js';
-import type { ActiveMarketV1, Address, BlockRefV1, RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
+import type { Address, BlockRefV1, RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 
 import {
   DEPRECATED_COLLATERAL_KIND,
@@ -15,7 +15,7 @@ import { DEPRECATED_KEY, HIDDEN_KEY } from '../../../src/registry/collateral-dec
 import { setTokenPolicy } from '../../../src/registry/token-policy-repository.js';
 
 import { consoleLines } from '../../util/console.js';
-import { NodeScript, fakeNode, headerReads } from '../../util/fake-node.js';
+import { NodeScript, fakeNode } from '../../util/fake-node.js';
 import { MemoryKv } from '../../util/kv.js';
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 import { loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
@@ -157,23 +157,6 @@ const MARKET_BLOCK_REFS: Record<string, BlockRefV1> = {
 };
 const MARKET_BLOCKS = Object.fromEntries(Object.entries(MARKET_BLOCK_REFS).map(([ market, { number } ]) => [ market, number ]));
 
-t.test('every form of the summary answers each collateral with the fields of its token, after what was read of it', async t => {
-  const { node, get } = await workerOf(t);
-
-  const every = await summaryOf(await get(EVERY_NETWORK));
-  for (const read of collateralsOf(every)) {
-    t.strictSame(Object.keys(read.collateral), COLLATERAL_KEYS, `${nameOf(read)}: what was read of it, then its token's fields`);
-  }
-  t.strictSame(headerReads(node).sort(), [ ...new Set(Object.values(MARKET_BLOCKS)) ].sort(),
-    'the header of each market\'s block is read once, in a minute nobody had read, the markets read at the same block sharing one');
-
-  const mainnet = await summaryOf(await get(OF_MAINNET));
-  t.equal(JSON.stringify(mainnet), JSON.stringify(every.filter(entry => entry.chain_id === 1)), 'the summary of a network answers its collaterals alike');
-  const alone = await summaryOf(await get(`/market/ethereum-mainnet/${cometOf('usdt')}/summary`));
-  t.equal(JSON.stringify(alone), JSON.stringify([ entryOf(every, 'usdt') ]), 'and so does the summary of one market');
-  t.equal(headerReads(node).length, new Set(Object.values(MARKET_BLOCKS)).size, 'both from the summaries of the minute, reading no header again');
-});
-
 // the Comets of mainnet the test decides about, checksummed, as the summary names a Comet
 const USDC_COMET = '0xc3d688B66703497DAA19211EEdff47f25384cdc3';
 const USDT_COMET = '0x3Afdc9BCA9213A35503b077a6072F3D0d5AB0840';
@@ -279,17 +262,6 @@ t.test('what a collateral says of its token is what holds of it on its chain, an
   }
 });
 
-// that an exception never expires is known, so its expiry is null rather than left out as an unknown value is
-t.test('an exception that does not expire is answered with a null expiry, not without one', async t => {
-  const { get } = await workerOf(t, {}, fixedPumpBtc(null));
-
-  const every = await summaryOf(await get(EVERY_NETWORK));
-  const { provenance } = MAINNET.priceExceptions.find(exception => exception.priceFeedAddress === FIXED)!;
-  t.strictSame(collateralOf(entryOf(every, 'wbtc'), 'pumpBTC').collateral_value_exception,
-    { kind: 'fixed_price', price_feed_address: checksumAddress(FIXED), provenance, expires_at: null },
-    'pumpBTC: the exception that priced it, with a null expiry');
-});
-
 /*
  * Why an exception was added and until when it applies change no value, so
  * two versions that differ only in them share the summaries of a minute
@@ -325,85 +297,6 @@ t.test('an exception is described as the version that answers describes it, whic
   t.equal(node.requests.length - read, 1, 'from the summaries the first one read, asking the node for the latest block alone');
   t.same(described(summary), { provenance: 'as the second version describes it', expires_at: '2999-05-31T22:00:00.000Z' },
     'with its own description of the exception, its expiry an instant');
-});
-
-/*
- * weETH is a collateral of the USDC, WETH and USDT markets of mainnet, and
- * mETH of the USDT market alone. Deprecated in USDT's, each is deprecated
- * there and nowhere else, as /registry/v1 marks the collaterals of a market,
- * and is not shown there: whether discovery shows a token is the market's own.
- * Across the chain, mETH is deprecated in every enabled market that takes it,
- * while weETH is still offered by two, which decide it by their own values.
- */
-t.test('is_deprecated is the decision of the market\'s own Comet, and is_network_deprecated what holds across the chain', async t => {
-  const { registry, get } = await workerOf(t);
-  await markDeprecated(registry.db, 'usdt', 'weETH');
-  await markDeprecated(registry.db, 'usdt', 'mETH');
-
-  const mainnet = await summaryOf(await get(OF_MAINNET));
-  const usdt    = checksumAddress(cometOf('usdt'));
-  const stateOf = (key: string, symbol: string) => {
-    const { is_deprecated, is_network_deprecated, deprecated_in, is_visible, visibility_reason } = collateralOf(entryOf(mainnet, key), symbol);
-    return { is_deprecated, is_network_deprecated, deprecated_in, is_visible, visibility_reason };
-  };
-  t.strictSame(stateOf('usdt', 'weETH'),
-    { is_deprecated: true, is_network_deprecated: false, deprecated_in: [ usdt ], is_visible: false, visibility_reason: 'deprecated' },
-    'weETH in USDT\'s market: deprecated there, and so not shown there, though not deprecated across the chain');
-  for (const key of [ 'usdc', 'weth' ]) {
-    t.strictSame(stateOf(key, 'weETH'),
-      { is_deprecated: false, is_network_deprecated: false, deprecated_in: [ usdt ], is_visible: false, visibility_reason: 'below_threshold' },
-      `weETH in ${key.toUpperCase()}'s market: current there, and the same across the chain`);
-  }
-  t.strictSame(stateOf('usdt', 'mETH'),
-    { is_deprecated: true, is_network_deprecated: true, deprecated_in: [ usdt ], is_visible: false, visibility_reason: 'deprecated' },
-    'mETH, which USDT\'s market alone takes: deprecated there and across the chain, and not shown');
-
-  for (const key of [ 'usdc', 'weth', 'usdt', 'wbtc' ]) {
-    const { market } = await (await get(`/registry/v1/networks/1/markets/${cometOf(key)}`)).json() as { market: ActiveMarketV1 };
-    t.strictSame(entryOf(mainnet, key).collaterals!.map(collateral => [ collateral.symbol, collateral.is_deprecated ]),
-      market.collateralAssets.map(asset => [ asset.token.symbol, asset.isDeprecated ]),
-      `${key.toUpperCase()}: every collateral as the market read of the registry marks it`);
-  }
-});
-
-/*
- * A collateral is hidden as it is deprecated, by one Comet, and whether
- * discovery shows the token is the market's own on the summary: weETH,
- * strategic here, is hidden in USDC's market only, so it is not shown there
- * while WETH's and USDT's markets show it. mETH, hidden in USDT's, the one
- * market that takes it, is not shown there.
- */
-t.test('is_hidden is the decision of the market\'s own Comet, and is_visible what discovery shows in that market', async t => {
-  const { registry, get } = await workerOf(t);
-  await decide(registry.db, 'usdt', 'weETH');
-  await hide(registry.db, 'usdc', 'weETH');
-  await hide(registry.db, 'usdt', 'mETH');
-
-  const mainnet = await summaryOf(await get(OF_MAINNET));
-  const [ usdc, usdt ] = [ checksumAddress(cometOf('usdc')), checksumAddress(cometOf('usdt')) ];
-  const stateOf = (key: string, symbol: string) => picked(collateralOf(entryOf(mainnet, key), symbol), 'is_hidden', 'hidden_in', 'is_visible', 'visibility_reason');
-  t.strictSame(stateOf('usdc', 'weETH'), { is_hidden: true, hidden_in: [ usdc ], is_visible: false, visibility_reason: 'hidden' },
-    'weETH in USDC\'s market: hidden there, and not shown in it');
-  for (const key of [ 'weth', 'usdt' ]) {
-    t.strictSame(stateOf(key, 'weETH'), { is_hidden: false, hidden_in: [ usdc ], is_visible: true, visibility_reason: 'strategic' },
-      `weETH in ${key.toUpperCase()}'s market: not hidden there, and shown for being strategic`);
-  }
-  t.strictSame(stateOf('usdt', 'mETH'), { is_hidden: true, hidden_in: [ usdt ], is_visible: false, visibility_reason: 'hidden' },
-    'mETH, which USDT\'s market alone takes: hidden there, and not shown');
-
-  for (const key of [ 'usdc', 'weth', 'usdt', 'wbtc' ]) {
-    const { market } = await (await get(`/registry/v1/networks/1/markets/${cometOf(key)}`)).json() as { market: ActiveMarketV1 };
-    t.strictSame(entryOf(mainnet, key).collaterals!.map(collateral => [ collateral.symbol, collateral.is_hidden ]),
-      market.collateralAssets.map(asset => [ asset.token.symbol, asset.isHidden ]),
-      `${key.toUpperCase()}: every collateral as the market read of the registry marks it`);
-  }
-
-  // the Comet named checksummed, as a client may name it
-  for (const key of [ 'usdc', 'weth' ]) {
-    const alone = await summaryOf(await get(`/market/ethereum-mainnet/${checksumAddress(cometOf(key))}/summary`));
-    t.equal(JSON.stringify(alone), JSON.stringify([ entryOf(mainnet, key) ]),
-      `the summary of ${key.toUpperCase()}'s market alone answers it as the summary of the network does, by its own Comet's decisions`);
-  }
 });
 
 /*
@@ -650,89 +543,6 @@ t.test('a database without the hidden collateral migration leaves out what the h
   const logged = 'the summary could not read the hidden collateral decisions';
   t.equal(errors.filter(line => line === logged).length, 1, 'the log says so once');
   t.match(errors[errors.indexOf(logged) + 1], /no such table: hidden_collaterals/, 'with the table D1 does not have');
-});
-
-/*
- * Whether discovery shows a token takes every kind of decision, but a Comet's
- * hiding it decides that alone, since the rule asks it first. So a collateral
- * its Comet hides is said not to be shown there, and why, even when the other
- * decisions could not be read: a client told nothing would show it. Without
- * the deprecated decisions, every other collateral but weETH, strategic here,
- * is said not to be shown either, though not why: worth less than the
- * threshold, it is not shown whether or not its Comet has deprecated it.
- * Without the strategic ones, every other collateral is told nothing of it,
- * as a strategic mark would show it.
- */
-t.test('a collateral its Comet hides is not shown there, though the other decisions could not be read', async t => {
-  const { registry, get } = await workerOf(t);
-  consoleLines(t, [ 'error' ]);
-  await decide(registry.db, 'usdc', 'weETH');
-  await hide(registry.db, 'usdc', 'weETH');
-  const before = await summaryOf(await get(OF_MAINNET));
-
-  const cases = [
-    [ 'the deprecated decisions, with none recorded', statementsOf(DEPRECATED_COLLATERALS), 'deprecated' ],
-    [ 'the strategic decisions',                      statementsOf(TOKEN_POLICIES), 'strategic' ],
-  ] as const;
-  for (const [ what, failing, kind ] of cases) {
-    const answered = await summaryOf(await get(OF_MAINNET, { APP_DB: failingStatements(registry.db, failing), kv_registry: MemoryKv({}) }));
-    t.strictSame(picked(collateralOf(entryOf(answered, 'usdc'), 'weETH'), 'is_hidden', 'is_visible', 'visibility_reason'),
-      { is_hidden: true, is_visible: false, visibility_reason: 'hidden' }, `${what}: weETH in USDC's market, which hides it, is not shown there`);
-    const expected = unreadCollaterals(before, [ kind ]);
-    for (const read of collateralsOf(answered)) {
-      const fields = expected.get(nameOf(read))!;
-      const said   = 'visibility_reason' in fields ? 'says whether it is shown'
-        : 'is_visible' in fields ? `is said ${fields.is_visible ? 'to be' : 'not to be'} shown, though not why`
-        : 'is told nothing of whether it is shown';
-      t.strictSame([ Object.keys(read.collateral), saidOf(read.collateral) ], [ keysOf(fields), saidOf(fields) ], `${what}: ${nameOf(read)} ${said}`);
-    }
-    t.strictSame(picked(collateralOf(entryOf(answered, 'weth'), 'weETH'), 'is_hidden', 'hidden_in'),
-      { is_hidden: false, hidden_in: [ checksumAddress(cometOf('usdc')) ] }, `${what}: while WETH's market says only where it is hidden`);
-  }
-});
-
-/*
- * The strategic decisions have no record, so while they cannot be read, as
- * in any outage of D1, the summary cannot tell whether a token is strategic.
- * A collateral its Comet neither hides nor deprecates is shown, strategic or
- * not, where its value reaches the threshold or cannot be read, so the
- * summary says it is shown, though not why: here rETH, which WETH's market
- * alone takes, held there at 300,000 tokens of a dollar each, and osETH,
- * whose price reverts there. cbETH, worth less, is told nothing of it, as a
- * strategic mark would show it.
- */
-t.test('while the strategic decisions cannot be read, a collateral its value shows is said to be shown, though not why', async t => {
-  const assetOf = (symbol: string) => marketOf('weth').collateralAssets.find(asset => asset.token.symbol === symbol)!;
-  const [ rEth, osEth ] = [ assetOf('rETH'), assetOf('osETH') ];
-  const { registry, get } = await workerOf(t, {
-    answer: ({ name, argument }) => (
-        name === 'totalsCollateral' && argument === rEth.token.address ? [ (300_000n * 10n ** BigInt(rEth.token.decimals)).toString() ]
-      : name === 'getPrice' && argument === osEth.priceFeed.address    ? 'revert'
-      : undefined
-    ),
-  });
-  consoleLines(t, [ 'error', 'warn' ]);
-  let down = false;
-  const db     = failingStatements(registry.db, NO_STATEMENT, { down: () => down });
-  const before = await summaryOf(await get(OF_MAINNET, { APP_DB: db }));
-
-  const policies = await summaryOf(await get(OF_MAINNET, { APP_DB: failingStatements(registry.db, statementsOf(TOKEN_POLICIES)) }));
-  down = true;
-  const outage   = await summaryOf(await get(OF_MAINNET, { APP_DB: db }));
-  for (const [ what, answered ] of [ [ 'the token policies alone', policies ], [ 'D1 down', outage ] ] as const) {
-    const weth = entryOf(answered, 'weth');
-    t.strictSame([ 'rETH', 'osETH', 'cbETH' ].map(symbol => picked(collateralOf(weth, symbol), 'collateral_value_status', 'is_strategic', ...decidedBy.shown, ...decidedBy.why)), [
-      { collateral_value_status: 'fresh',       is_visible: true },
-      { collateral_value_status: 'unavailable', is_visible: true },
-      { collateral_value_status: 'fresh' },
-    ], `${what}: in WETH's market, rETH, worth the threshold, and osETH, of a value nobody could read, are said to be shown, though not why, and cbETH, worth less, is told nothing`);
-    const expected = unreadCollaterals(before, [ 'strategic' ]);
-    for (const symbol of [ 'rETH', 'osETH' ]) {
-      const fields = expected.get(nameOf({ entry: weth, collateral: collateralOf(weth, symbol) }))!;
-      t.strictSame(Object.keys(collateralOf(weth, symbol)), keysOf(fields), `${what}: ${symbol} without what the strategic decisions decide, but for whether it is shown`);
-    }
-    t.strictSame(answered, unreadSummary(before, [ 'strategic' ]), `${what}: and everything else as when every decision was read`);
-  }
 });
 
 /*

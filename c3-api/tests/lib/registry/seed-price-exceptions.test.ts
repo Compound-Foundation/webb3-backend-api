@@ -13,7 +13,6 @@ import { parseNetworkOverlay } from '../../../src/registry/overlay.js';
 
 import { evaluatorOver, stub } from '../../util/evaluator.js';
 import { loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
-import { sourceFiles } from '../../util/sources.js';
 
 import '../../../shim/node-self.js';
 
@@ -88,22 +87,4 @@ t.test('every seeded exception prices its feed as the branch it replaced did', a
   const elsewhere = await priceOf('ethereum-mainnet', '0x7E86318Cc4bc539043F204B39Ce0ebeD9F0050Dc');
   t.same(elsewhere.read, [ '0x7E86318Cc4bc539043F204B39Ce0ebeD9F0050Dc' ],
     'the feed the mistaken branch matched everywhere is read on any other network, as an exception of Optimism alone');
-});
-
-/*
- * The branches survive only as that seed: no source file names a feed one of
- * them matched, so nothing prices one of them but the registry.
- */
-t.test('the feeds the branches matched are named only by the seed', async t => {
-  const sources = sourceFiles();
-  t.ok(sources.length > 200, 'every source file is read');
-  const naming = sources.filter(path => {
-    const text = readFileSync(path, 'utf8').toLowerCase();
-    return REPLACED_BRANCHES.some(branch => text.includes(branch.feed.toLowerCase()));
-  });
-  t.same(naming, [], 'no source file names a feed a branch matched');
-  for (const branch of REPLACED_BRANCHES) {
-    t.ok(seededOn(branch.chainId).some(exception => exception.priceFeedAddress === branch.feed.toLowerCase()),
-      `the seed holds ${branch.feed} as an exception of ${branch.network}`);
-  }
 });

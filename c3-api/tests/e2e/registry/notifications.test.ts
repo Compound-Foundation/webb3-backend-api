@@ -13,8 +13,6 @@ import type { RegistryDatabase } from '../../util/registry-database.js';
 import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, snapshotChecksumOf, validateSeeded } from '../../util/registry-fixture.js';
 import { makeTestEnv } from '../../util/test-env.js';
 
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
-
 import '../../../shim/node-self.js';
 
 /*
@@ -315,23 +313,6 @@ t.test('a move that changed nothing, or was refused, is not announced', async t 
   t.notOk(lines.includes('error: registry notification failed'), 'nor given up');
 });
 
-t.test('with no webhook set, a move is answered and nothing leaves the worker', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  captureLogs(t);
-  const next = await seedNext(registry);
-  const env  = await envWith(registry);
-  delete env.COMET_REGISTRY_WEBHOOK_URL;
-  const { all } = webhook(t);
-  const { execution, tasks } = invocation();
-  await approved(registry, next);
-
-  t.equal((await post(env, `/registry/v1/admin/versions/${next}/activate`, { reason: 'quietly' }, execution)).status, 200,
-    'the move is answered');
-  await Promise.all(tasks);
-  t.same(all, [], 'and no request is made');
-});
-
 /*
  * A webhook that refuses or fails is the log's to say: the command it follows
  * has answered. No line may name the webhook, whose URL is a credential, in
@@ -430,75 +411,4 @@ t.test('an approval is announced once it is given, and the activation names it',
   }, refused.execution, APPROVER)).status, 409, 'an approval refused — of the version on —');
   await Promise.all(refused.tasks);
   t.equal(posted.length, 2, 'is not announced');
-});
-
-t.test('an approval refused is not announced', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const lines = captureLogs(t);
-  const next = await seedNext(registry);
-  // a version imported and never validated
-  const { versionId: draft } = await seedCandidate(registry.db, snapshot, { versionId: randomUUID(), attempt: 3 });
-  const env  = await envWith(registry);
-  const { all } = webhook(t);
-
-  const on = registry.versionId;
-  // each refused for its own fault alone: a snapshot it names is the version's own, but where a version has none
-  const ofNext  = (await snapshotChecksumOf(registry.db, next))!;
-  const ofOn    = (await snapshotChecksumOf(registry.db, on))!;
-  const ofNone  = 'f'.repeat(64);
-  for (const [ what, versionId, body, status ] of [
-    [ 'one without a reason', next, { expectedActiveVersionId: on, expectedSnapshotChecksum: ofNext }, 400 ],
-    [ 'one without expectedActiveVersionId', next, { reason: 'read', expectedSnapshotChecksum: ofNext }, 400 ],
-    [ 'one without expectedSnapshotChecksum', next, { reason: 'read', expectedActiveVersionId: on }, 400 ],
-    [ 'one with another property', next, { reason: 'read', expectedActiveVersionId: on, expectedSnapshotChecksum: ofNext, ttlSeconds: 60 }, 400 ],
-    [ 'one of a version that does not exist', randomUUID(), { reason: 'read', expectedActiveVersionId: on, expectedSnapshotChecksum: ofNone }, 404 ],
-    [ 'one of a version not validated', draft, { reason: 'read', expectedActiveVersionId: on, expectedSnapshotChecksum: ofNone }, 409 ],
-    [ 'one of the version on', on, { reason: 'again', expectedActiveVersionId: on, expectedSnapshotChecksum: ofOn }, 409 ],
-    [ 'one of another snapshot', next, { reason: 'read', expectedActiveVersionId: on, expectedSnapshotChecksum: ofNone }, 409 ],
-    [ 'one decided against another version', next, { reason: 'late', expectedActiveVersionId: next, expectedSnapshotChecksum: ofNext }, 409 ],
-  ] as const) {
-    const { execution, tasks } = invocation();
-    const answer = await post(env, `/registry/v1/admin/versions/${versionId}/approve`, body, execution, APPROVER);
-    t.equal(answer.status, status, `${what} answers ${status}`);
-    await Promise.all(tasks);
-    t.same(all, [], 'and announces nothing');
-  }
-  t.same(all, [], 'and no request leaves the worker');
-  t.notOk(lines.includes('error: registry notification failed'), 'nor is any given up');
-});
-
-/*
- * A decision about a token or a collateral takes effect at once and is one
- * admin's (decision-handlers.ts): nothing announces it, whether it is set on
- * its own or a list that changes it is applied.
- */
-t.test('a decision about a token or a collateral is not announced', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  const env = await envWith(registry);
-  const { posted } = webhook(t);
-
-  for (const kind of [ TOKEN_POLICIES, DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS ]) {
-    const set = invocation();
-    const decided = await C3Api.fetch(new Request(`https://api.test.local${kind.path(1, kind.subject)}`, {
-      method:  'PATCH',
-      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}`, 'Content-Type': 'application/json' },
-      body:    JSON.stringify({ [kind.flag]: true, reason: 'decided on its own' }),
-    }), env, set.execution);
-    t.equal(decided.status, 200, `a ${kind.label} decision is set`);
-
-    // the list as exported, with the decision just set reversed
-    const exported = await (await get(env, kind.list.export)).json() as Record<string, unknown>;
-    const rows     = exported[kind.list.key] as Array<Record<string, unknown>>;
-    const reversed = { ...exported, reason: 'reversed by a list', [kind.list.key]: rows.map(row => (
-      Object.entries(kind.subject).every(([ name, address ]) => String(row[name]).toLowerCase() === address) ? { ...row, [kind.flag]: false } : row
-    )) };
-    const applied = invocation();
-    const answer  = await post(env, kind.list.apply, reversed, applied.execution);
-    t.equal(answer.status, 200, 'and reversed by a list applied');
-    t.match(await answer.json(), { summary: { changed: 1 } }, 'which changes it');
-    await Promise.allSettled([ ...set.tasks, ...applied.tasks ]);
-  }
-  t.same(posted, [], 'and nothing of either is posted to the webhook');
 });

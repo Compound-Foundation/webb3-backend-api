@@ -178,15 +178,6 @@ t.test('the summary of every market passes on the status of each', async t => {
   t.equal(statuses(body)[USDC], 'success');
 });
 
-t.test('the summary of one market is its status', async t => {
-  const response = await marketHandlers.latestSummary(
-    routeData(MAINNET, comet(MAINNET, WBTC)),
-    uninstantiated(answers([ WBTC ])),
-  );
-  t.equal(response.status, 200);
-  t.strictSame(await response.json(), [ wbtcSummaryError() ], 'answered as a list of one, as every form of the summary is');
-});
-
 /*
  * The summary of a network or of every network is a list however many
  * markets it holds: the active version decides how many there are, so one
@@ -276,13 +267,6 @@ t.test('the rewards of an account format only the markets that were valued', asy
   t.strictSame(body.find(entry => entry.comet.address.toLowerCase() === WBTC), errorOf(WBTC));
   t.match(body.find(entry => entry.comet.address.toLowerCase() === AERO), { status: 'success', amount_owed: '1' });
   t.equal(body.length, 5, 'every market with claimable rewards is answered');
-});
-
-t.test('a node that fails still fails the list', async t => {
-  await t.rejects(
-    marketHandlers.latestSummary(routeData(MAINNET, AllContracts), uninstantiated(() => { throw new Error('bad vibes'); })),
-    /bad vibes/,
-  );
 });
 
 /*

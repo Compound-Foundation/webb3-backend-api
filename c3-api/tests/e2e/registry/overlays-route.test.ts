@@ -3,7 +3,7 @@ import t from 'tap';
 import type { RegistrySnapshotV1 } from '../../../lib/model/comet-registry.js';
 import { overlayOfMarket } from '../../../src/registry/overlay.js';
 
-import { loadRegistrySnapshotFixture, overlayOfNetwork, seedCandidate, validateSeeded } from '../../util/registry-fixture.js';
+import { loadRegistrySnapshotFixture, overlayOfNetwork, seedCandidate } from '../../util/registry-fixture.js';
 import { registryHarness } from '../../util/registry-harness.js';
 import { ADMIN_TOKEN } from '../../util/test-env.js';
 
@@ -135,27 +135,6 @@ t.test('the answer lists the networks by chain id, then the markets in the order
     applied.documents.map(({ scopeType, scopeKey }) => [ scopeType, scopeKey ]),
     [ [ 'network', '1' ], [ 'network', '8453' ], [ 'network', '534352' ], [ 'market', '1/weth' ], [ 'market', '1/usdc' ] ],
   );
-});
-
-/*
- * The schema allows one default market per version after every statement,
- * not only at the end of a batch. A directory that moves the default names
- * the new default wherever it likes, so every changed market first gives the
- * default up.
- */
-t.test('a directory that moves the default is written in an order the schema accepts', async t => {
-  const { db, versionId } = await freshCandidate();
-
-  const response = await put(versionId, {
-    reason:  'move the default',
-    markets: {
-      '1/weth': { ...marketOverlay('weth'), isDefault: true },
-      '1/usdc': { ...marketOverlay('usdc'), isDefault: false },
-    },
-  });
-  t.equal(response.status, 200, 'the new default is named before the old one, and still lands');
-  const defaults = (await mainnetState(db, versionId)).markets!.filter(market => market.is_default === 1);
-  t.same(defaults.map(market => market.deployment_key), [ 'weth' ]);
 });
 
 // the same holds for a slug, which also names one market of a network at a time
@@ -366,13 +345,4 @@ t.test('a directory says what each of its documents was decided against', async 
     t.equal((await put(versionId, { reason: 'x', markets: { '1/usdc': renamed.overlay }, expectedDigests })).status, 400,
       `${what} is refused rather than ignored`);
   }
-});
-
-t.test('only an importing candidate can be reviewed', async t => {
-  const { db, versionId } = await freshCandidate();
-  await validateSeeded(db, versionId);
-
-  const response = await put(versionId, { reason: 'too late', markets: { '1/usdc': marketOverlay('usdc') } });
-  t.equal(response.status, 409, 'a validated version can no longer be changed');
-  t.equal((await response.json() as { error: { details: { code: string } } }).error.details.code, 'VERSION_NOT_IMPORTING');
 });

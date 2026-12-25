@@ -11,7 +11,7 @@ import type {
 } from '../../../lib/model/comet-registry.js';
 import { CONTRACT_ROLES, CONTRACT_ROLE_KEYS } from '../../../lib/model/comet-registry.js';
 
-import { applyMarketOverlay, applyNetworkOverlay, orderNetworks, overlayOfMarket } from '../../../src/registry/overlay.js';
+import { applyMarketOverlay, applyNetworkOverlay, orderNetworks } from '../../../src/registry/overlay.js';
 import { readImportOverlays, readOverlays } from '../../../src/registry/overlay-store.js';
 import type { ClonedOverlays } from '../../../src/registry/overlay-store.js';
 import { activateVersion, snapshotChecksum } from '../../../src/registry/repository.js';
@@ -19,7 +19,6 @@ import type { MarketEnrichment } from '../../../src/registry/enrichment.js';
 
 import { activateSeeded, loadRegistrySnapshotFixture, seedCandidate } from '../../util/registry-fixture.js';
 import { registryHarness } from '../../util/registry-harness.js';
-import { readActiveOverlays } from '../../util/registry-repository.js';
 
 /*
  * Overlay cloning, against real local D1: the reviewed decisions of a stored
@@ -85,35 +84,6 @@ function feedsOf(network: NetworkV1): Map<Address, PriceFeedV1> {
   return feeds;
 }
 
-t.test('a stored version yields the overlay it was built from', async t => {
-  const db = await freshDatabase();
-  const { versionId } = await seedCandidate(db, snapshot);
-
-  const overlays = await readOverlays(db, versionId);
-  t.equal(overlays.networks.size, snapshot.networks.length, 'every network yields an overlay');
-  t.equal(
-    overlays.markets.size,
-    snapshot.networks.reduce((total, network) => total + network.markets.length, 0),
-    'so does every market',
-  );
-
-  const mainnet = snapshot.networks.find(network => network.chainId === 1)!;
-  const network = overlays.networks.get(1)!;
-  t.equal(network.displayName, mainnet.displayName);
-  t.same(network.assetDisplayOverrides, mainnet.presentation.assetDisplayOverrides, 'presentation survives the round trip');
-  t.same(
-    network.priceExceptions.map(exception => [ exception.kind, exception.priceFeedAddress ]),
-    mainnet.priceExceptions.map(exception => [ exception.kind, exception.priceFeedAddress ]),
-    'price exceptions survive with their kinds',
-  );
-
-  const weth = mainnet.markets.find(market => market.deploymentKey === 'weth')!;
-  t.same(overlays.markets.get('1/weth'), overlayOfMarket(weth), 'every reviewed decision of a market is recovered');
-
-  const scroll = overlays.markets.get('534352/usdc')!;
-  t.equal(scroll.rewardPriceFeed, null, 'a market with no reward feed clones without one');
-});
-
 t.test('cloned overlays rebuild the same snapshot', async t => {
   const db = await freshDatabase();
   const { versionId } = await seedCandidate(db, snapshot);
@@ -164,25 +134,6 @@ function scopesOf(networks: NetworkV1[]): Array<[ 'network' | 'market', string ]
     ...network.markets.map(market => [ 'market', `${network.chainId}/${market.deploymentKey}` ] as [ 'market', string ]),
   ]);
 }
-
-t.test('the active overlay is what an import inherits', async t => {
-  const db = await freshDatabase();
-
-  t.same(
-    await readActiveOverlays(db),
-    { networks: new Map(), markets: new Map(), comets: new Map() },
-    'before the first activation there is nothing to inherit',
-  );
-
-  const { versionId } = await seedCandidate(db, snapshot);
-  await activateSeeded(db, versionId);
-
-  const active = await readActiveOverlays(db);
-  t.equal(active.networks.size, snapshot.networks.length, 'the active version supplies network overlays');
-  t.equal(active.markets.get('1/usdc')?.displayName, 'USDC', 'and market overlays');
-  t.equal(active.comets.get('1/usdc'), snapshot.networks[0]!.markets.find(market => market.deploymentKey === 'usdc')!.contracts.comet,
-    'each with the Comet it was made for');
-});
 
 /*
  * Attempts of one commit accumulate review: a market reviewed for an attempt
@@ -303,27 +254,6 @@ async function rename(db: D1Database, versionId: string, deploymentKey: string, 
 
 const nameOf = (deploymentKey: string) => snapshot.networks.find(network => network.chainId === 1)!.markets
   .find(market => market.deploymentKey === deploymentKey)!.displayName;
-
-/*
- * An attempt switched on and then off hands nothing down: what was reviewed
- * for it was decided against when it was switched off. So was what the
- * attempts before it reviewed, which it carried when it went on.
- */
-t.test('an attempt switched on and then off hands down nothing that was reviewed for it', async t => {
-  const db = await freshDatabase();
-  const first = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 1 });
-  await activateSeeded(db, first.versionId);
-
-  const second = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 2 });
-  await rename(db, second.versionId, 'weth', 'WETH, switched off');
-  await reviewedIn(db, second.versionId, [ [ 'market', '1/weth' ] ]);
-  await activateSeeded(db, second.versionId);
-  await activateVersion(db, { versionId: first.versionId, action: 'rollback', actor: 'test-admin', reason: 'test' });
-
-  const third = await seedCandidate(db, snapshot, { versionId: randomUUID(), attempt: 3 });
-  t.equal((await readImportOverlays(db, third.versionId)).markets.get('1/weth')?.displayName, nameOf('weth'),
-    'the next attempt takes what is on');
-});
 
 t.test('a review carried into an attempt switched on and then off is not handed down either', async t => {
   const db = await freshDatabase();

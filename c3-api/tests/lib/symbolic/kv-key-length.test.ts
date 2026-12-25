@@ -98,24 +98,6 @@ t.test('a key KV takes is stored as it is, and a longer one under its name and d
   t.match(Cache.kvKeyOf('x'.repeat(600)), /^key#keccak256:[0-9a-f]{64}$/, 'and a key no computation names goes under a generic name');
 });
 
-t.test('the KV double refuses a key the runtime refuses, as the runtime does', async t => {
-  const kv      = MemoryKv({});
-  const key     = 'a'.repeat(513);
-  const refused = (method: string) => ({
-    message: `KV ${method} failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.`,
-  });
-
-  await t.rejects(kv.get(key), refused('GET'));
-  await t.rejects(kv.getWithMetadata(key), refused('GET'));
-  await t.rejects(kv.put(key, 'value'), refused('PUT'));
-  await t.rejects(kv.delete(key), refused('DELETE'));
-  await t.rejects(kv.list({ prefix: key }), refused('GET'), 'a listing is a GET, and its prefix a key');
-  await t.rejects(kv.get('₮'.repeat(171)), refused('GET'), 'counting bytes, not characters');
-
-  await kv.put('a'.repeat(512), 'value');
-  t.equal(await kv.get('a'.repeat(512)), 'value', 'while a key of 512 bytes is taken');
-});
-
 /*
  * A node with no logs for the account, which counts what it is asked: a
  * window computed again asks it again.

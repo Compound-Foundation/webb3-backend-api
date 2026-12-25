@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { runScript } from '../util/run-script.js';
+
 /*
  * REGISTRY_RUNBOOK.md sets API from this, in "Before you start" and in step 4
  * of "The admin tokens", so the requests go to the environment ENVIRONMENT
@@ -184,7 +186,7 @@ routes = [ { pattern = "top.example.com", custom_domain = true } ]
 const ELSEWHERE = [ 'CLOUDFLARE_API_BASE_URL', 'CF_API_BASE_URL', 'WRANGLER_API_ENVIRONMENT', 'CLOUDFLARE_COMPLIANCE_REGION',
   'WRANGLER_AUTH_DOMAIN', 'WRANGLER_AUTH_URL', 'WRANGLER_TOKEN_URL', 'WRANGLER_REVOKE_URL', 'DOTENV_KEY' ];
 
-function address(environment: string | undefined, cwd: string, extra: Record<string, string> = {}): { status: number | null, stdout: string, stderr: string } {
+function environmentFor(environment: string | undefined, extra: Record<string, string>): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
   for (const variable of ELSEWHERE) {
     delete env[variable];
@@ -194,9 +196,23 @@ function address(environment: string | undefined, cwd: string, extra: Record<str
   if (environment !== undefined) {
     env['ENVIRONMENT'] = environment;
   }
-  const { status, stdout, stderr } = spawnSync(process.execPath, [ SCRIPT ], { cwd, env, encoding: 'utf8' });
-  return { status, stdout, stderr };
+  return env;
 }
+
+function address(environment: string | undefined, cwd: string, extra: Record<string, string> = {}): Promise<{ status: number, stdout: string, stderr: string }> {
+  return runScript(SCRIPT, cwd, environmentFor(environment, extra));
+}
+
+t.test('run as the runbook runs it, the script prints the address, or refuses and prints nothing', async t => {
+  const run = (environment: string | undefined) => spawnSync(process.execPath, [ SCRIPT ], { cwd: ROUTES, env: environmentFor(environment, {}), encoding: 'utf8' });
+  const taken = run('custom');
+  t.equal(taken.status, 0);
+  t.equal(taken.stdout, 'https://custom.example.com\n');
+  const refused = run(undefined);
+  t.equal(refused.status, 1);
+  t.equal(refused.stdout, '');
+  t.match(refused.stderr, /^ENVIRONMENT is not set/);
+});
 
 t.test('an environment deployed to one custom domain has its address', async t => {
   const taken: Array<[ string, string, string ]> = [
@@ -209,16 +225,16 @@ t.test('an environment deployed to one custom domain has its address', async t =
     [ 'own',      INHERITED, 'https://own.example.com\n' ],
   ];
   for (const [ name, cwd, printed ] of taken) {
-    const { status, stdout } = address(name, cwd);
+    const { status, stdout } = await address(name, cwd);
     t.equal(status, 0, `${name} is read`);
     t.equal(stdout, printed, `as ${printed.trim()}`);
   }
   // the tests run in c3-api, beside the wrangler.toml the runbook reads
-  const production = address('production', process.cwd());
+  const production = await address('production', process.cwd());
   t.equal(production.status, 0, 'production is read from this repository\'s wrangler.toml');
   t.equal(production.stdout, 'https://v3-api.compound.xyz\n', 'as its custom domain');
   // CLOUDFLARE_ENV names no environment here: Wrangler's reader would take it for the top level's read
-  const pinned = address('own', INHERITED, { CLOUDFLARE_ENV: 'own' });
+  const pinned = await address('own', INHERITED, { CLOUDFLARE_ENV: 'own' });
   t.equal(pinned.stdout, 'https://own.example.com\n', 'whatever CLOUDFLARE_ENV says');
 });
 
@@ -253,7 +269,7 @@ t.test('an environment not deployed to one custom domain is refused, and nothing
     [ 'one under another\'s wildcard route', 'under',      ROUTED,    /^the environment under shares its custom domain api\.under\.example\.com with the environment over: "\*\.under\.example\.com\/\*"/ ],
   ];
   for (const [ what, name, cwd, problem ] of refusals) {
-    const { status, stdout, stderr } = address(name, cwd);
+    const { status, stdout, stderr } = await address(name, cwd);
     t.equal(status, 1, `${what} is refused`);
     t.equal(stdout, '', 'and nothing is printed');
     t.match(stderr, problem, 'with what is wrong');
@@ -262,17 +278,17 @@ t.test('an environment not deployed to one custom domain is refused, and nothing
 
 t.test('a Wrangler that would talk to another API than Cloudflare\'s is refused, and nothing is printed', async t => {
   for (const variable of [ 'CLOUDFLARE_API_BASE_URL', 'WRANGLER_TOKEN_URL' ]) {
-    const shell = address('custom', ROUTES, { [variable]: 'http://127.0.0.1:9' });
+    const shell = await address('custom', ROUTES, { [variable]: 'http://127.0.0.1:9' });
     t.equal(shell.status, 1, `${variable} set in the shell is refused`);
     t.equal(shell.stdout, '', 'and nothing is printed');
     t.match(shell.stderr, new RegExp(`^${variable} is set in this shell, to "http://127\\.0\\.0\\.1:9": Wrangler can send its requests, or your login, elsewhere than Cloudflare's own API`), 'with what it can do');
   }
-  const keyed = address('custom', ROUTES, { DOTENV_KEY: 'dotenv://:key_0123456789abcdef@dotenv.org/vault/.env.vault?environment=custom' });
+  const keyed = await address('custom', ROUTES, { DOTENV_KEY: 'dotenv://:key_0123456789abcdef@dotenv.org/vault/.env.vault?environment=custom' });
   t.equal(keyed.status, 1, 'DOTENV_KEY set in the shell is refused');
   t.equal(keyed.stdout, '', 'and nothing is printed');
   t.notMatch(keyed.stderr, /key_0123456789abcdef/, 'the key least of all');
   writeFileSync(join(ROUTES, '.env.custom'), 'CF_API_BASE_URL=http://127.0.0.1:9\n');
-  const filed = address('custom', ROUTES);
+  const filed = await address('custom', ROUTES);
   rmSync(join(ROUTES, '.env.custom'));
   t.equal(filed.status, 1, 'set in a .env file of the environment, which Wrangler reads, is refused');
   t.equal(filed.stdout, '', 'and nothing is printed');

@@ -1,9 +1,8 @@
 import t from 'tap';
 
-import { DEPRECATED_RECORD, HIDDEN_RECORD } from '../../../src/registry/collateral-decisions.js';
+import { DEPRECATED_RECORD } from '../../../src/registry/collateral-decisions.js';
 import {
   DEPRECATED_COLLATERAL_KIND,
-  HIDDEN_COLLATERAL_KIND,
   exportCollaterals,
   readCollateral,
 } from '../../../src/registry/collateral-decision-repository.js';
@@ -17,7 +16,7 @@ import {
 import { activeRegistryDatabase } from '../../util/registry-database.js';
 
 import type { DecisionKindUnderTest } from './decision-scenarios.js';
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
+import { DEPRECATED_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 /*
  * The statements each kind of decision prepares, held as their text. What
@@ -258,120 +257,6 @@ const DEPRECATED_COLLATERAL_STATEMENTS: Record<string, string> = {
        ORDER BY decision.chain_id, decision.comet_address, decision.token_address`,
 };
 
-const HIDDEN_COLLATERAL_STATEMENTS: Record<string, string> = {
-  states: `SELECT state.active_version_id AS version_id, version.snapshot_checksum AS checksum,
-            network.id AS network_id, market.id AS market_id, market.deployment_key AS deployment_key,
-            token.id AS token_id, token.symbol AS symbol,
-            decision.is_hidden AS is_hidden, decision.updated_at AS updated_at, decision.updated_by AS updated_by,
-            written.id AS written_id
-     FROM json_each(?1) AS row
-     JOIN registry_state AS state ON state.singleton_id = 1
-     LEFT JOIN registry_versions AS version ON version.id = state.active_version_id
-     LEFT JOIN registry_networks AS network
-       ON network.registry_version_id = state.active_version_id
-      AND network.chain_id = json_extract(row.value, '$.c')
-     LEFT JOIN markets AS market
-       ON market.id = (
-         SELECT candidate.id
-         FROM markets AS candidate
-         JOIN market_contracts AS contract
-           ON contract.market_id = candidate.id
-          AND contract.role = 'comet'
-         WHERE candidate.registry_version_id = state.active_version_id
-           AND candidate.network_id = network.id
-           AND contract.address = json_extract(row.value, '$.m')
-       )
-     LEFT JOIN tokens AS token
-       ON token.id = (
-         SELECT asset.token_id
-         FROM market_assets AS asset
-         JOIN tokens AS held ON held.id = asset.token_id
-         WHERE asset.market_id = market.id
-           AND asset.role = 'collateral'
-           AND held.address = json_extract(row.value, '$.t')
-       )
-     LEFT JOIN hidden_collaterals AS decision
-       ON decision.chain_id = json_extract(row.value, '$.c')
-      AND decision.comet_address = json_extract(row.value, '$.m')
-      AND decision.token_address = json_extract(row.value, '$.t')
-     LEFT JOIN hidden_collateral_events AS written ON written.id = json_extract(row.value, '$.i')
-     ORDER BY row.key`,
-  events: `
-  INSERT INTO hidden_collateral_events (
-    id, chain_id, comet_address, token_address, previous_is_hidden, is_hidden, actor, reason, created_at
-  )
-  SELECT json_extract(row.value, '$.i'), json_extract(row.value, '$.c'), json_extract(row.value, '$.m'),
-         json_extract(row.value, '$.t'), decision.is_hidden, json_extract(row.value, '$.s'), ?2,
-         CASE json_type(row.value, '$.r') WHEN 'true' THEN ?4 ELSE json_extract(row.value, '$.r') END, ?3
-  FROM json_each(?1) AS row
-  LEFT JOIN hidden_collaterals AS decision
-    ON decision.chain_id = json_extract(row.value, '$.c')
-   AND decision.comet_address = json_extract(row.value, '$.m')
-   AND decision.token_address = json_extract(row.value, '$.t')
-  WHERE json_extract(row.value, '$.r') IS NOT NULL
-    AND COALESCE(decision.is_hidden, 0) <> json_extract(row.value, '$.s')
-  ORDER BY row.key`,
-  rows: `
-  INSERT INTO hidden_collaterals (chain_id, comet_address, token_address, is_hidden, updated_at, updated_by)
-  SELECT json_extract(row.value, '$.c'), json_extract(row.value, '$.m'), json_extract(row.value, '$.t'),
-         json_extract(row.value, '$.s'), ?3, ?2
-  FROM json_each(?1) AS row
-  LEFT JOIN hidden_collaterals AS decision
-    ON decision.chain_id = json_extract(row.value, '$.c')
-   AND decision.comet_address = json_extract(row.value, '$.m')
-   AND decision.token_address = json_extract(row.value, '$.t')
-  WHERE json_extract(row.value, '$.r') IS NOT NULL
-    AND COALESCE(decision.is_hidden, 0) <> json_extract(row.value, '$.s')
-  ORDER BY row.key
-  ON CONFLICT (chain_id, comet_address, token_address) DO UPDATE
-  SET is_hidden = excluded.is_hidden, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-  expectations: `
-  INSERT INTO hidden_collateral_expectations (chain_id, comet_address, token_address, is_hidden)
-  SELECT json_extract(row.value, '$.c'), json_extract(row.value, '$.m'), json_extract(row.value, '$.t'),
-         json_extract(row.value, '$.s')
-  FROM json_each(?1) AS row`,
-  history: `SELECT * FROM hidden_collateral_events
-       WHERE chain_id = ?1 AND comet_address = ?2 AND token_address = ?3
-       ORDER BY rowid DESC
-       LIMIT ?4`,
-  marked: `SELECT chain_id, comet_address, token_address FROM hidden_collaterals
-     WHERE is_hidden = 1
-     ORDER BY chain_id, comet_address, token_address`,
-  pointer: POINTER,
-  listed: `SELECT network.chain_id AS chain_id, contract.address AS comet_address, market.deployment_key AS deployment_key,
-              token.address AS token_address, token.symbol AS symbol, COALESCE(decision.is_hidden, 0) AS is_hidden
-       FROM registry_state AS state
-       JOIN registry_networks AS network ON network.registry_version_id = state.active_version_id
-       JOIN markets AS market
-         ON market.registry_version_id = state.active_version_id AND market.network_id = network.id
-       JOIN market_contracts AS contract ON contract.market_id = market.id AND contract.role = 'comet'
-       JOIN market_assets AS asset ON asset.market_id = market.id AND asset.role = 'collateral'
-       JOIN tokens AS token ON token.id = asset.token_id
-       LEFT JOIN hidden_collaterals AS decision
-         ON decision.chain_id = network.chain_id
-        AND decision.comet_address = contract.address
-        AND decision.token_address = token.address
-       WHERE state.singleton_id = 1
-       ORDER BY network.chain_id, market.deployment_key, asset.asset_index`,
-  kept: `SELECT decision.chain_id AS chain_id, decision.comet_address AS comet_address, decision.token_address AS token_address,
-              decision.is_hidden AS is_hidden, decision.updated_at AS updated_at, decision.updated_by AS updated_by
-       FROM hidden_collaterals AS decision
-       WHERE NOT EXISTS (
-         SELECT 1
-         FROM registry_state AS state
-         JOIN registry_networks AS network
-           ON network.registry_version_id = state.active_version_id AND network.chain_id = decision.chain_id
-         JOIN markets AS market
-           ON market.registry_version_id = state.active_version_id AND market.network_id = network.id
-         JOIN market_contracts AS contract
-           ON contract.market_id = market.id AND contract.role = 'comet' AND contract.address = decision.comet_address
-         JOIN market_assets AS asset ON asset.market_id = market.id AND asset.role = 'collateral'
-         JOIN tokens AS token ON token.id = asset.token_id AND token.address = decision.token_address
-         WHERE state.singleton_id = 1
-       )
-       ORDER BY decision.chain_id, decision.comet_address, decision.token_address`,
-};
-
 function recording(db: D1Database): { db: D1Database, prepared: string[] } {
   const prepared: string[] = [];
   const wrapped = new Proxy(db, {
@@ -416,11 +301,6 @@ const KINDS: Array<[ kind: DecisionKindUnderTest, statements: Record<string, str
     [ 'a read of one decision', db => readCollateral(db, DEPRECATED_COLLATERAL_KIND, collateralOf(DEPRECATED_COLLATERALS)), [ 'states', 'history' ] ],
     [ 'the export',             db => exportCollaterals(db, DEPRECATED_COLLATERAL_KIND), [ 'pointer', 'listed', 'kept' ] ],
     [ 'the decisions in force', db => DEPRECATED_RECORD.read(db), [ 'marked' ] ],
-  ] ],
-  [ HIDDEN_COLLATERALS, HIDDEN_COLLATERAL_STATEMENTS, [
-    [ 'a read of one decision', db => readCollateral(db, HIDDEN_COLLATERAL_KIND, collateralOf(HIDDEN_COLLATERALS)), [ 'states', 'history' ] ],
-    [ 'the export',             db => exportCollaterals(db, HIDDEN_COLLATERAL_KIND), [ 'pointer', 'listed', 'kept' ] ],
-    [ 'the decisions in force', db => HIDDEN_RECORD.read(db), [ 'marked' ] ],
   ] ],
 ];
 

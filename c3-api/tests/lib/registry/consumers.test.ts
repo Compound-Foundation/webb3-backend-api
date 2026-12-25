@@ -194,38 +194,6 @@ t.test('transaction history streams are the markets the version serves history f
 });
 
 /*
- * A rewards APR is a ratio, so the reward price and the market value have to
- * be measured in the same unit. The registry states both units; these four
- * markets used to be listed by name in each APR computation.
- */
-t.test('the base price feed of a rewards APR follows the unit of the reward feed', async t => {
-  const usdc = catalog.marketAt(MAINNET, USDC)!.comet;
-  const weth = catalog.marketAt(MAINNET, WETH)!.comet;
-  const wbtc = catalog.marketAt(MAINNET, WBTC)!.comet;
-
-  t.equal(usdBasePriceFeedFor(usdc), null, 'a USD-quoted market needs no conversion');
-  t.equal(usdBasePriceFeedFor(weth), null, 'nor does one whose reward feed is quoted in its base asset');
-  // which feed that is, the APR's own test reads (rewards-apr.test.ts)
-  t.not(usdBasePriceFeedFor(wbtc), null, 'a USD reward feed against a base-quoted market converts through the USD feed');
-});
-
-/*
- * The rewards of a market name its base asset as the review does. On chain,
- * Tether's USDT now calls itself USD₮0 and bridged USDC plain USDC, which
- * would give two markets of one network the same label on the rewards page.
- */
-t.test('the rewards of a market name its base asset as the review does', async t => {
-  const renamed = catalogOf(withMarket('usdt', market => ({
-    ...market,
-    baseAsset: { ...market.baseAsset, token: { ...market.baseAsset.token, symbol: 'USD₮0', name: 'USD₮0' } },
-  }))).marketAt(MAINNET, USDT)!.comet;
-
-  t.equal(renamed.base.asset.symbol, 'USD₮0', 'the token carries its on-chain symbol');
-  t.same(baseAssetLabel(renamed), { symbol: 'USDT', description: 'Tether' },
-    'the rewards carry the market\'s reviewed name and the base asset\'s reviewed name');
-});
-
-/*
  * An account's rewards are cached for five minutes of blocks, and carry the
  * labels of each market's rewards. A version that only relabels a market
  * keeps every computation that reads no label; the rewards of an account

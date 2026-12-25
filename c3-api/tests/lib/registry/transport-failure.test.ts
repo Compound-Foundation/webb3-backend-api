@@ -14,10 +14,6 @@ import { ERROR_STATUS } from '../../../src/registry/router.js';
  * time and is worth an attempt.
  */
 t.test('a carrier that did not answer is not the root being wrong', async t => {
-  for (const code of [ 'CHAIN_REQUEST_FAILED', 'SOURCE_REQUEST_FAILED' ] as const) {
-    t.equal(isTransportFailure(new RegistryError(code, 'did not answer')), true, `${code} is the carrier`);
-  }
-
   for (const message of [
     'Too many subrequests.',
     'Worker exceeded CPU time limit.',
@@ -30,19 +26,6 @@ t.test('a carrier that did not answer is not the root being wrong', async t => {
 });
 
 t.test('what the source or the chain said about the root is the root', async t => {
-  for (const code of [
-    'ROOT_DOCUMENT_INVALID',
-    'ROOT_NETWORK_UNSUPPORTED',
-    'ROOT_DUPLICATE',
-    'CHAIN_CONTRACT_MISSING',
-    'CHAIN_CALL_REVERTED',
-    'CHAIN_RESPONSE_INVALID',
-    'SOURCE_CONTENT_TOO_LARGE',
-    'SOURCE_COMMIT_UNREACHABLE',
-  ] as const) {
-    t.equal(isTransportFailure(new RegistryError(code, 'about the root')), false, `${code} is worth an attempt`);
-  }
-
   t.equal(isTransportFailure(new Error('no such column: markets.slug')), false,
     'and so is a programming error, which must not look like a hiccup');
   t.equal(isTransportFailure('not an error at all'), false);

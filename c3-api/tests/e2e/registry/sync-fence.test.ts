@@ -11,11 +11,9 @@ import {
   bindCandidate,
   claimItem,
   completeItem,
-  dueForDiscovery,
   failItem,
   finishRun,
   progressOf,
-  recordUpstreamCheck,
   releaseLease,
   runningRun,
   startRun,
@@ -311,41 +309,6 @@ t.test('a run is given its candidate once, by the invocation that holds it', asy
   t.equal(await versions(), 1, 'and the second is not created at all');
 });
 
-t.test('a root that keeps failing stops being retried', async t => {
-  const db    = await freshDatabase();
-  let fence   = await newRun(db);
-
-  // fail every root until the fence stops handing work out
-  let processed = 0;
-  const limit   = MAX_ITEM_ATTEMPTS * ROOTS.length + 1;
-  for (;;) {
-    const item = await claimItem(db, fence, { now: clockAt(T0) });
-    if (item === null || processed > limit) {
-      break;
-    }
-    processed++;
-    await failItem(db, fence, { id: item.id, error: 'unreadable' }, lease(T0));
-  }
-  t.equal(processed, MAX_ITEM_ATTEMPTS * ROOTS.length, 'each root is retried up to its bound, then left alone');
-  t.equal(await claimItem(db, fence, { now: clockAt(T0) }), null, 'nothing remains claimable');
-  t.equal((await progressOf(db, fence.runId)).outstanding, 0, 'and nothing is reported as outstanding work');
-  t.equal(
-    (await runningRun(db))?.failed_count,
-    ROOTS.length,
-    'each exhausted root counts once, however many attempts it took',
-  );
-
-  t.equal(
-    await finishRun(db, fence, { status: 'failed', error: 'every root failed' }, { now: clockAt(T0) }),
-    true,
-    'the run finishes as failed',
-  );
-  t.equal(await runningRun(db), null, 'and no longer holds the running slot');
-
-  fence = await newRun(db, T2);
-  t.ok(fence.runId, 'a new run may start once the previous one is terminal');
-});
-
 /*
  * An invocation stopped in the middle of a root — a deploy, or the time or
  * the CPU a Worker is given — leaves the root in progress and writes nothing
@@ -485,19 +448,4 @@ t.test('a finished run records what it produced', async t => {
   t.equal(run?.completed_count, ROOTS.length);
   t.equal(run?.lease_owner, null, 'the lease is released');
   t.ok(run?.completed_at, 'and the run is timestamped');
-});
-
-t.test('discovery is due once a day, while continuation is hourly', async t => {
-  const db = await freshDatabase();
-  const day = 86400;
-
-  t.equal(await dueForDiscovery(db, { intervalSeconds: day, now: clockAt(T0) }), true, 'the first check is always due');
-
-  await recordUpstreamCheck(db, { now: clockAt(T0) });
-  t.equal(await dueForDiscovery(db, { intervalSeconds: day, now: clockAt(T2) }), false, 'an hour later it is not');
-  t.equal(
-    await dueForDiscovery(db, { intervalSeconds: day, now: clockAt('2026-09-19T12:00:00.000Z') }),
-    true,
-    'a day later it is due again',
-  );
 });

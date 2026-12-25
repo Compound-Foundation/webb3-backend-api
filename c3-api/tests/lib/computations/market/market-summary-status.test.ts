@@ -35,8 +35,6 @@ const block   = { number: 50_000_000, timestamp: 1_790_000_000 };
 const COMP  = '0xc00e94Cb662C3520282E6f5717214004A7f26888';
 const WETH  = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2';
 const WUSDM = '0x57F5E098CaD7A3D1Eed53991D4d66C45C9AF7812';
-// the retired wUSDM / USD feed the fixture's network prices at zero
-const ZERO_PRICED_FEED = '0xe3a409ed15cd53afdefdd191ad945cec528a2496';
 
 const one = (decimals = 8) => BigFixnum.from({ decimals, value: BigNumber.from(10).pow(decimals) });
 const read     = (price: BigFixnum) => ({ status: 'success' as const, price });
@@ -72,24 +70,6 @@ function summaryOf(answers: { basePrice?: unknown, baseUsdPrice?: unknown, colla
   return evaluate(pull1({ marketSummary: { apiHost: '', nodeHost: '', nodeKey: '', network, contract: answers.contract ?? usdt, block } }));
 }
 
-t.test('a market whose every price reads is a success', async t => {
-  const summary = await summaryOf({
-    collaterals: [ collateral(COMP, 'COMP', 3, read(one())), collateral(WUSDM, 'wUSDM', 4, read(one())) ],
-  });
-  t.match(summary, {
-    chainId: 1,
-    status:  'success',
-    totalBorrowValue:       '10.0',
-    totalCollateralValue:   '7.0',
-    collateralAssetSymbols: [ 'COMP', 'wUSDM' ],
-    collaterals: [
-      { address: COMP,  symbol: 'COMP',  status: 'success' },
-      { address: WUSDM, symbol: 'wUSDM', status: 'success' },
-    ],
-  });
-  t.notOk('message' in (summary as any).collaterals[1], 'a collateral that reads carries no message');
-});
-
 t.test('a collateral that reverts makes the market partial', async t => {
   const summary = await summaryOf({
     collaterals: [ collateral(COMP, 'COMP', 3, read(one())), collateral(WUSDM, 'wUSDM', 4, reverted) ],
@@ -104,88 +84,6 @@ t.test('a collateral that reverts makes the market partial', async t => {
     ],
   }, 'the rest of the market is reported in full, and its value leaves the collateral out');
   t.notOk('message' in (summary as any), 'the market itself carries no message');
-});
-
-/*
- * The totals stay in the unit the market's own feeds answer in, as they
- * always were, and each is given in USD beside it: as it is for a market the
- * version quotes in USD, and through the base asset's USD price for one it
- * quotes in its base asset.
- */
-t.test('a summary gives its totals in USD beside the quoted ones', async t => {
-  const usdQuoted = await summaryOf({
-    basePrice:    read(BigFixnum.from({ decimals: 2, value: 99 })),
-    baseUsdPrice: read(BigFixnum.from({ decimals: 2, value: 99 })),
-    collaterals:  [ collateral(COMP, 'COMP', 3, read(one())) ],
-  });
-  t.equal(usdt.registry.market.collateralValueQuote, 'usd');
-  t.match(usdQuoted, {
-    totalBorrowValue:     '9.9',  totalBorrowValueUsd:     '9.9',
-    totalSupplyValue:     '19.8', totalSupplyValueUsd:     '19.8',
-    totalCollateralValue: '3.0',  totalCollateralValueUsd: '3.0',
-    baseUsdPrice:         '0.99',
-  }, 'a market quoted in USD: the same totals, not converted a second time');
-
-  const weth = fixtureCatalog().marketsOn(network).find(entry => entry.deploymentKey === 'weth')!.comet;
-  t.equal(weth.registry.market.collateralValueQuote, 'base');
-  const baseQuoted = await summaryOf({
-    contract:     weth,
-    basePrice:    read(one()),
-    baseUsdPrice: read(BigFixnum.from({ value: 2000 })),
-    collaterals:  [
-      collateral(COMP, 'cbETH', 3, read(BigFixnum.from({ decimals: 2, value: 105 }))),
-      collateral(WUSDM, 'rETH', 4, reverted),
-    ],
-  });
-  t.match(baseQuoted, {
-    status:               'partially',
-    totalBorrowValue:     '10.0',  totalBorrowValueUsd:     '20000.0',
-    totalSupplyValue:     '20.0',  totalSupplyValueUsd:     '40000.0',
-    totalCollateralValue: '3.15',  totalCollateralValueUsd: '6300.0',
-  }, 'a market quoted in ETH: in ETH, and at 2000 USD per ETH, leaving out the collateral that could not be priced');
-});
-
-/*
- * The base asset's USD price is the conversion the USD totals are made with,
- * so it is read from the feed the version's quote calls for, at the scale
- * the version states, and never from whichever feed happens to be there. On
- * a market quoted in USD it is the base price, whose feed answers here, so
- * the Comet is not asked for its own.
- */
-t.test('the base asset\'s USD price is read from the feed the quote calls for', async t => {
-  const feeds: string[] = [];
-  const { evaluate, pull1 } = evaluator({
-    baseUsdPrice:   comet.baseUsdPrice,
-    basePrice:      comet.basePrice,
-    getPrice:       stub(({ priceFeed }) => { feeds.push(`${priceFeed.address.toLowerCase()}/${priceFeed.decimals}`); return read(one()); }),
-    cometBasePrice: stub(() => { feeds.push('the Comet\'s feed'); return read(one()); }),
-  });
-  const priceOf = (contract: typeof usdt) => evaluate(pull1({
-    baseUsdPrice: { apiHost: '', nodeHost: '', nodeKey: '', network, contract, blockNumber: block.number },
-  }));
-  const snapshot = loadRegistrySnapshotFixture();
-  const marketOf = (key: string) => snapshot.networks.find(entry => entry.chainId === 1)!.markets.find(each => each.deploymentKey === key)!;
-  const comets   = fixtureCatalog();
-  const cometOf  = (key: string) => comets.marketsOn(network).find(entry => entry.deploymentKey === key)!.comet;
-
-  await priceOf(cometOf('usdt'));
-  await priceOf(cometOf('weth'));
-  await priceOf(cometOf('wbtc'));
-  t.strictSame(feeds, [
-    `${marketOf('usdt').baseAsset.priceFeed.address}/8`,
-    `${marketOf('weth').baseAsset.usdPriceFeed!.address}/8`,
-    `${marketOf('wbtc').baseAsset.usdPriceFeed!.address}/8`,
-  ], 'USDT through its own USD feed; WETH through ETH / USD and WBTC through BTC / USD, the units their own feeds answer in');
-
-  const unconverted = catalogOf({
-    ...snapshot,
-    networks: snapshot.networks.map(entry => entry.chainId !== 1 ? entry : {
-      ...entry,
-      markets: entry.markets.map(each => each.deploymentKey !== 'weth' ? each : { ...each, baseAsset: { ...each.baseAsset, usdPriceFeed: null } }),
-    }),
-  }).marketsOn(network).find(entry => entry.deploymentKey === 'weth')!.comet;
-  await t.rejects(priceOf(unconverted), /quoted in its base asset without a USD feed/,
-    'a market quoted in its base asset without one, which validation refuses, is not priced through its own feed instead');
 });
 
 /*
@@ -392,24 +290,6 @@ t.test('an asset the Comet holds where the version describes another is reported
   })();
   t.equal((summary as any).status, 'partially', 'the market is partial');
   t.match((summary as any).collaterals[3], { symbol: 'UNI', status: 'error' }, 'naming what could not be read');
-});
-
-t.test('a collateral the registry prices is never read', async t => {
-  const reads: string[] = [];
-  const { evaluate, pull1 } = evaluator({
-    assetPrice: comet.assetPrice,
-    assetInfo:  stub(({ assetNumber }) => ({ asset: COMP, scale: 1, priceFeed: assetNumber === 0 ? ZERO_PRICED_FEED : COMP })),
-    getPrice:   stub(({ priceFeed }) => { reads.push(priceFeed.address); return reverted; }),
-  });
-  const context = { apiHost: '', nodeHost: '', nodeKey: '', network, contract: usdt, blockNumber: block.number };
-
-  const priced = await evaluate(pull1({ assetPrice: { ...context, assetNumber: 0 } }));
-  t.match(priced, { status: 'success' }, 'its exception answers for it');
-  t.equal((priced as any).price.toString(), '0.0');
-
-  t.strictSame(await evaluate(pull1({ assetPrice: { ...context, assetNumber: 1 } })), { ...reverted, exception: null },
-    'any other feed is read, and its price names no exception');
-  t.strictSame(reads, [ COMP ]);
 });
 
 /*

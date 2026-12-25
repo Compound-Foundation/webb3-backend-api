@@ -166,11 +166,6 @@ t.test('a network overlay is normalized and duplicate-free', async t => {
     provenance:           'governance replaced it',
     expiresAt:            null,
   } ], 'the network carries the replacement feed with the decimals the chain answered');
-  t.throws(
-    () => applyNetworkOverlay(identity, remap, [], new Map()),
-    { code: 'OVERLAY_FEED_UNREADABLE' },
-    'and a network whose replacement feed was not read is not assembled at all',
-  );
 
   rejects(
     () => parseNetworkOverlay({

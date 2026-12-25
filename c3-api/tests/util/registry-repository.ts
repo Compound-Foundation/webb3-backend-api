@@ -1,7 +1,5 @@
 import { RegistryError } from '../../src/registry/errors.js';
-import { readOverlays } from '../../src/registry/overlay-store.js';
-import type { ClonedOverlays } from '../../src/registry/overlay-store.js';
-import { candidateRow, readActiveVersionId } from '../../src/registry/repository.js';
+import { candidateRow } from '../../src/registry/repository.js';
 import type { CandidateInput } from '../../src/registry/repository.js';
 import type { RegistryVersionRow } from '../../src/registry/rows.js';
 import { changedRows, insertStatement } from '../../src/registry/sql-condition.js';
@@ -48,21 +46,9 @@ function assertChanged(result: D1Result, versionId: string, message: string): vo
   }
 }
 
-/*
- * The overlay of the currently active version, or empty maps when no version
- * has been activated yet, which is the first import. An import reads it
- * merged with what its earlier attempts reviewed (readImportOverlays); a test
- * reads it alone.
- */
-async function readActiveOverlays(db: D1Database): Promise<ClonedOverlays> {
-  const versionId = await readActiveVersionId(db);
-  return versionId === null ? { networks: new Map(), markets: new Map(), comets: new Map() } : readOverlays(db, versionId);
-}
-
 export {
   createCandidate,
   markInvalid,
   markValidated,
-  readActiveOverlays,
   recordValidationResults,
 };

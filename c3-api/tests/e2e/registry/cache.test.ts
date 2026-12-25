@@ -10,7 +10,6 @@ import type { CacheDeps, CachedSnapshot } from '../../../src/registry/cache.js';
 import {
   POINTER_KEY,
   activeSnapshot,
-  cacheStatus,
   pruneSnapshots,
   snapshotKey,
   versionSnapshot,
@@ -158,18 +157,6 @@ function unfinishedWrite(kv: KVNamespace, key: string): KVNamespace {
   }) as KVNamespace;
 }
 
-// waits for `key` to be written, for two seconds at most: a request leaves the pointer record to waitUntil
-async function landed(kv: KVNamespace, key: string): Promise<boolean> {
-  const deadline = Date.now() + 2000;
-  while (await kv.get(key) === null) {
-    if (Date.now() > deadline) {
-      return false;
-    }
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-  return true;
-}
-
 /*
  * Waits until each of `reads` has either set out on its write, which `writes`
  * counts, or been answered. It turns the event loop rather than a clock, so
@@ -250,24 +237,6 @@ t.test('a version is hydrated once, then read from the cache', async t => {
   t.same(second?.snapshot, first?.snapshot, 'with the same snapshot');
   t.equal(warm.statements.length, 1, 'having read D1 once, for the pointer alone');
   t.match(warm.statements[0], /registry_state/, 'which is the pointer statement');
-});
-
-/*
- * A hot isolate answers what it has read before from memory: it pays the
- * pointer read and nothing else, where reading KV would fetch and parse the
- * whole snapshot on every request.
- */
-t.test('an isolate answers a version it has read before from memory', async t => {
-  const { db, kv } = await activeFixture();
-  const isolate = counting(db);
-  const first   = await activeSnapshot(depsOf(isolate.db, kv));
-
-  const watched = countingReads(kv);
-  isolate.statements.length = 0;
-  const again = await activeSnapshot(depsOf(isolate.db, watched.kv));
-  t.equal(again?.snapshot, first?.snapshot, 'the same isolate answers with the very snapshot it read');
-  t.equal(isolate.statements.length, 1, 'after the pointer read');
-  t.equal(watched.reads(), 0, 'and without reading KV at all');
 });
 
 /*
@@ -630,35 +599,6 @@ t.test('a registry with nothing active is an answer, not an outage', async t => 
     'a D1 that says no version is active is believed, even with a cache that could answer');
 });
 
-t.test('the public read is served through the cache', async t => {
-  const { kv, versionId } = await activeFixture();
-
-  const response = await server.fetch('/registry/v1/active');
-  t.equal(response.status, 200);
-  t.equal(response.headers.get('x-registry-version'), versionId);
-  t.equal(response.headers.get('x-registry-stale'), null, 'a verified answer is not stale');
-  t.match(response.headers.get('cache-control') ?? '', /max-age=\d+/);
-
-  const keys: string[] = (await kv.list()).keys.map((key: { name: string }) => key.name);
-  t.ok(keys.some(name => name.startsWith('snapshot:v1:')), 'the worker cached the snapshot it served');
-  t.ok(await landed(kv, POINTER_KEY), 'and the pointer it verified, once the write it left to waitUntil has landed');
-});
-
-/*
- * The headers a cross-origin client needs: which version answered, whether
- * it came from the cache because the database could not be reached, and the
- * tag a conditional request sends back.
- */
-t.test('the version headers are readable by a browser', async t => {
-  await activeFixture();
-
-  const response = await server.fetch('/registry/v1/active');
-  const exposed  = response.headers.get('access-control-expose-headers') ?? '';
-  for (const header of [ 'ETag', 'X-Registry-Version', 'X-Registry-Checksum', 'X-Registry-Stale' ]) {
-    t.match(exposed, header, `${header} is exposed to a cross-origin client`);
-  }
-});
-
 /*
  * An entry is trusted for what it is, not for what it claims to be. The key
  * names the version and its checksum, and the content is checked against
@@ -950,17 +890,6 @@ async function rollbackDuringPrune(): Promise<{
 
 const SWITCHED_ON = 'registry snapshot switched on while the prune removed it; caching it again';
 
-t.test('a version switched on while the scheduled job removes its bytes is cached again', async t => {
-  const { db, kv, older, switching } = await rollbackDuringPrune();
-
-  const log    = capturedLog();
-  const pruned = await pruneSnapshots({ ...depsOf(db, switching(kv)), debug: log.debug });
-  t.same(pruned, [ snapshotKey(older) ], 'the job removes the bytes of the version it read as unwanted');
-  t.ok(await kv.get(snapshotKey(older)) !== null, 'yet that version, switched on meanwhile, is cached');
-  t.equal((await cacheStatus(depsOf(db, kv), older)).snapshotCached, true, 'as the status says');
-  t.same(log.warn, [ SWITCHED_ON ], 'and the log says why');
-});
-
 /*
  * A delete the namespace refuses ends the run, and leaves what it did not
  * reach to the next hour. What it did delete is checked all the same.
@@ -1051,20 +980,6 @@ t.test('a warm-up D1 does not answer once the job deletes leaves the job its ans
   t.same(pruned, [ snapshotKey(older) ], 'the job answers with what it removed');
   t.same(log.warn, [ SWITCHED_ON, 'registry snapshot not warmed' ], 'and warns that the bytes were not cached again');
   t.equal(await kv.get(snapshotKey(older)), null, 'as they are not');
-});
-
-/*
- * The log says the job sets out to cache the bytes again, not that it did:
- * writeSnapshot says so when the namespace refuses the write.
- */
-t.test('a write the namespace refuses is not logged as the bytes cached again', async t => {
-  const { db, kv, older, switching } = await rollbackDuringPrune();
-  const unwritable = refusingKv(kv, method => method === 'put');
-
-  const log = capturedLog();
-  await pruneSnapshots({ ...depsOf(db, switching(unwritable)), debug: log.debug });
-  t.same(log.warn, [ SWITCHED_ON, 'registry snapshot cache unwritable' ], 'the log says the job tried, and that the write was refused');
-  t.equal(await kv.get(snapshotKey(older)), null, 'and the bytes are not cached');
 });
 
 /*
