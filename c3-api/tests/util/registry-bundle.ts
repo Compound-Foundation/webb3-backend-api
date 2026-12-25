@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { D1_URL, D1_WORKER } from './remote-d1.js';
+
 /*
  * The worker, bundled once for every harness that runs it.
  *
@@ -12,7 +14,8 @@ import { fileURLToPath } from 'node:url';
  * wrangler.toml it would bundle it again each time, though its source cannot
  * change in between: most of the CPU of a reset. It is given the config
  * written here instead, which is wrangler.toml with `no_bundle`, and `main`
- * naming an entry in front of the bundle wrangler made from it.
+ * naming an entry in front of the bundle wrangler made from it, which also
+ * hands the tests its database (remote-d1.ts).
  *
  * tests/offline.sh makes one bundle for the whole run and names its directory
  * in REGISTRY_TEST_BUNDLE. A test file run by itself makes its own, so it
@@ -23,7 +26,7 @@ const SOURCE_MAIN     = 'main = "./entrypoint"';
 const BUNDLED_MAIN    = `main = "./test-entrypoint.js"
 no_bundle = true
 find_additional_modules = true
-rules = [ { type = "ESModule", globs = [ "entrypoint.js" ] } ]`;
+rules = [ { type = "ESModule", globs = [ "entrypoint.js", "d1.js" ] } ]`;
 
 /*
  * The worker, reading what it left unread of a request's body before the
@@ -32,6 +35,7 @@ rules = [ { type = "ESModule", globs = [ "entrypoint.js" ] } ]`;
  * refused before its body is read sometimes arrives empty.
  */
 const TEST_ENTRYPOINT = `import worker from './entrypoint.js';
+import d1 from './d1.js';
 
 async function drain(request) {
   if (request.body !== null && !request.bodyUsed) {
@@ -42,6 +46,9 @@ async function drain(request) {
 
 export default {
   fetch: async (request, env, context) => {
+    if (request.url === '${D1_URL}') {
+      return d1.fetch(request, env);
+    }
     try {
       return await worker.fetch(request, env, context);
     } finally {
@@ -62,6 +69,7 @@ function writeBundle(directory: string): void {
   if (!config.includes(SOURCE_MAIN)) {
     throw new Error(`${WRANGLER_CONFIG} does not hold ${SOURCE_MAIN}, which the test bundle replaces`);
   }
+  writeFileSync(join(directory, 'd1.js'), D1_WORKER);
   writeFileSync(join(directory, 'test-entrypoint.js'), TEST_ENTRYPOINT);
   writeFileSync(join(directory, 'wrangler.toml'), config.replace(SOURCE_MAIN, BUNDLED_MAIN));
 }

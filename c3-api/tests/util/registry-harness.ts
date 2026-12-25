@@ -7,6 +7,7 @@ import type { Env } from '../../entrypoint.js';
 
 import { RELEASED_BEFORE, applyMigrations } from './d1.js';
 import { registryWorker } from './registry-worker.js';
+import { remoteD1 } from './remote-d1.js';
 import { ADMIN_TOKENS, tokenList } from './test-env.js';
 import type { ListedToken } from './test-env.js';
 
@@ -53,7 +54,27 @@ async function registryHarness({ admin = false, tokens = [], vars }: HarnessOpti
     ...registryWorker({ ...secrets, ...beside }),
     ...(vars === undefined && more === undefined ? {} : { vars: { ...vars, ...more } }),
   });
-  const server = createTestHarness({ workers: [ worker() ] });
+  const harness = createTestHarness({ workers: [ worker() ] });
+  /*
+   * The harness, handing out an environment whose APP_DB is reached through
+   * remote-d1.ts; the rest of it is Miniflare's. Each environment has its own,
+   * as Miniflare's have, because the worker keeps what it cached by binding.
+   */
+  const server: TestHarness = {
+    ...harness,
+    getWorker: <Bindings>(name?: string) => {
+      const handle = harness.getWorker<Bindings>(name);
+      return {
+        ...handle,
+        getEnv: async () => {
+          const APP_DB = remoteD1((url, init) => harness.getWorker().fetch(url, init));
+          return new Proxy(await handle.getEnv() as object, {
+            get: (target, property) => property === 'APP_DB' ? APP_DB : Reflect.get(target, property),
+          }) as Bindings;
+        },
+      };
+    },
+  };
 
   t.before(async () => {
     await server.listen();
