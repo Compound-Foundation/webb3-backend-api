@@ -19,10 +19,18 @@
 # - the legacy gas price, which reads blocknative;
 # - timestamp-estimate, which reads a dump and a live chain.
 #
-# Arguments are passed on to tap.
+# The worker the registry suites run is bundled once here, for all of them
+# (tests/util/registry-bundle.ts). Arguments are passed on to tap.
 set -eu
 
-exec npx tap --disable-coverage --timeout=600 \
+REGISTRY_TEST_BUNDLE="$(mktemp -d)"
+export REGISTRY_TEST_BUNDLE
+trap 'rm -rf "$REGISTRY_TEST_BUNDLE"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+node dist/tests/util/registry-bundle.js "$REGISTRY_TEST_BUNDLE"
+
+npx tap --disable-coverage --timeout=600 \
   --include='dist/tests/**/*.test.js' \
   --exclude='dist/tests/e2e/governance/mainnet/all/proposal-vote-receipts.test.js' \
   --exclude='dist/tests/e2e/governance/mainnet/all/proposals.test.js' \
