@@ -14,7 +14,8 @@ on:
 jobs:
   offline-tests:
     name: offline tests (${{ matrix.shard }}/4)
-    runs-on: ubuntu-latest
+    # free for a public repository, as the x64 runners are, and faster here
+    runs-on: ubuntu-24.04-arm
     strategy:
       # a failure in one shard leaves the others to finish and say what they found
       fail-fast: false
