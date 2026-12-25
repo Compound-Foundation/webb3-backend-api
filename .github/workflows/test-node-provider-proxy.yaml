@@ -17,6 +17,13 @@ on:
       - '.github/workflows/test-node-provider-proxy.yaml'
   workflow_dispatch:
 
+# A push to a branch cancels the run of the push before it, whose result
+# nobody waits for any more. Each push to main and dev is a group of its own,
+# so every one of them is tested.
+concurrency:
+  group: ${{ github.workflow }}-${{ contains(fromJSON('["refs/heads/main", "refs/heads/dev"]'), github.ref) && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: build and tests
