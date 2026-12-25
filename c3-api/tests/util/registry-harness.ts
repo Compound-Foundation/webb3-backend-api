@@ -18,10 +18,9 @@ import type { ListedToken } from './test-env.js';
  * With `admin`, the worker lists ADMIN_TOKEN and APPROVER_TOKEN (test-env.ts),
  * and `tokens` beside them, as production lists only the digests of its
  * tokens, and the tests present the tokens themselves. A worker that lists
- * none has its administrative routes closed. No test is answered by a token
- * list or a webhook of a developer's .dev.vars (registryWorker). `vars` are
- * set over the ones wrangler.toml and a developer's .dev.vars give the
- * worker.
+ * none has its administrative routes closed. No test is answered by a
+ * developer's .dev.vars (registryWorker). `vars` are set over the ones
+ * wrangler.toml gives the worker.
  */
 type HarnessOptions = {
   admin?:  boolean,
