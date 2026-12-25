@@ -874,6 +874,11 @@ npm test tests/lib/computations/market/historical-market-day-summaries.test.ts
 npm test dist/tests/lib/computations/market/historical-market-day-summaries.test.js
 ```
 
+`tsc` is TypeScript 7, the native compiler, which `package.json` installs as
+`@typescript/native`. The `typescript` package beside it is Microsoft's
+TypeScript 6 compatibility package: tap loads the compiler's JavaScript API,
+which TypeScript 7 no longer exports there.
+
 Tests that need real Workers bindings run the worker in workerd with local
 D1, KV, and rate-limit bindings through Wrangler's test harness
 ([`registryHarness`](./tests/util/registry-harness.ts)), applying the

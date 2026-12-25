@@ -9,7 +9,7 @@
     "fallible": "1.0.0-alpha.1"
   },
   "devDependencies": {
-    "typescript": "^4.9.5"
+    "typescript": "^7.1.2"
   },
   "scripts": {
     "test": "node --test",

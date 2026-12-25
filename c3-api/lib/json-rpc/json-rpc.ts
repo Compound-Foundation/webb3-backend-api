@@ -635,6 +635,7 @@ export {
 export type {
   Call,
   FallibleFetch,
+  JsonRpcModule,
   JsonRpcError    as Error,
   JsonRpcRequest  as Request,
   JsonRpcResponse as Response,
