@@ -12,9 +12,14 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
-    name: build, offline tests, migrations, dry-run bundles
+  offline-tests:
+    name: offline tests (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    strategy:
+      # a failure in one shard leaves the others to finish and say what they found
+      fail-fast: false
+      matrix:
+        shard: [ 1, 2, 3, 4 ]
     defaults:
       run:
         working-directory: c3-api
@@ -42,7 +47,34 @@ jobs:
       # real workerd with local D1, KV, and rate-limit bindings from
       # wrangler.toml, and the unit tests of the rest of the worker
       - name: Offline tests
-        run: npm run test:offline
+        run: |
+          others="$(node tests/shard.mjs ${{ matrix.shard }}/4)"
+          sh tests/offline.sh $others
+
+  checks:
+    name: migrations, dry-run bundles
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: c3-api
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # the c3-api preinstall script also installs, builds, and tests the
+      # repo-root workspace libraries
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
 
       - name: Apply migrations to an empty local database
         run: npx wrangler d1 migrations apply APP_DB --local --persist-to "$RUNNER_TEMP/d1-state"
@@ -65,3 +97,17 @@ jobs:
 
       - name: Dry-run production bundle
         run: npx wrangler deploy --dry-run --env production --outdir "$RUNNER_TEMP/bundle-production"
+
+  # the one check that says whether all of the above passed
+  test:
+    name: build, offline tests, migrations, dry-run bundles
+    if: ${{ always() }}
+    needs: [ offline-tests, checks ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          test "$RESULTS" = "success success"
