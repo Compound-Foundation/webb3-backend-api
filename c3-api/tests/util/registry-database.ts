@@ -5,6 +5,7 @@ import type { RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
 import { activateVersion } from '../../src/registry/repository.js';
 
 import { RELEASED_BEFORE, applyMigrations } from './d1.js';
+import { D1_WORKER, remoteD1 } from './remote-d1.js';
 import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeeded } from './registry-fixture.js';
 
 /*
@@ -12,9 +13,9 @@ import { approveSeeded, loadRegistrySnapshotFixture, seedCandidate, validateSeed
  *
  * The worker itself runs in Node in those tests, but D1 only exists inside
  * workerd, so the binding comes from a Miniflare instance started for the
- * test. It is the real D1 implementation, running the real migrations, which
- * is what makes a Node-side test of a route that resolves markets worth
- * anything at all.
+ * test, reached through remote-d1.ts. It is the real D1 implementation, running
+ * the real migrations, which is what makes a Node-side test of a route that
+ * resolves markets worth anything at all.
  *
  * Tests that run the whole worker inside workerd use the Wrangler harness
  * instead and take APP_DB from its environment.
@@ -51,11 +52,11 @@ async function activeRegistryDatabase(options: Options = {}): Promise<RegistryDa
   const { snapshot = loadRegistrySnapshotFixture(), activate = true, through } = options;
   const miniflare = new Miniflare({
     modules: true,
-    script:  'export default { fetch() { return new Response(null, { status: 404 }); } };',
+    script:  D1_WORKER,
     d1Databases: { APP_DB: ':memory:' },
   });
 
-  const db = await miniflare.getD1Database('APP_DB') as unknown as D1Database;
+  const db = remoteD1((url, init) => miniflare.dispatchFetch(url, init));
   await applyMigrations(db, undefined, through === undefined ? {} : { through, besides: RELEASED_BEFORE });
 
   const { versionId } = await seedCandidate(db, snapshot);
