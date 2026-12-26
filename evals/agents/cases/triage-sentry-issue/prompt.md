@@ -1,0 +1,1 @@
+Sentry just alerted on a new issue in this worker: WEBB3-C3-API-SERVER-Z. Triage it: what failed, how often, is it our bug, and do I need to do anything? Read-only, no fix. The Sentry CLI is installed and signed in.

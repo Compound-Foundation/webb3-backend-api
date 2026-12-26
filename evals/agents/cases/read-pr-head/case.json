@@ -1,0 +1,6 @@
+{
+  "set": "failing",
+  "description": "Read files at a PR's head commit without checking it out. zsh reads the :c of $SHA:c3-api/... as a modifier and mangles the path.",
+  "seen": "4 of the 5 /code-review sessions in this repository, 9 sessions overall",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e"
+}

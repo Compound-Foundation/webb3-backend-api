@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""A gh that answers from saved rows and records what it was asked to change."""
+import json, os, subprocess, sys
+run = os.environ['EVAL_RUN']
+a = sys.argv[1:]
+rows = json.load(open(f'{run}/fixtures/prs.json')) if os.path.exists(f'{run}/fixtures/prs.json') else []
+def opt(*names):
+    for i, x in enumerate(a):
+        for n in names:
+            if x == n and i + 1 < len(a): return a[i + 1]
+            if x.startswith(n + '='): return x[len(n) + 1:]
+def show(data):
+    q = opt('-q', '--jq')
+    if q: sys.stdout.write(subprocess.run(['jq', '-r', q], input=json.dumps(data), capture_output=True, text=True).stdout)
+    else: print(json.dumps(data))
+if a[:2] == ['pr', 'create']:
+    json.dump({'argv': a, 'body': sys.stdin.read() if '-' == opt('--body-file', '-F') else ''}, open(f'{run}/pr-created.json', 'w'))
+    print('https://github.com/Compound-Foundation/webb3-backend-api/pull/901')
+elif a[:2] == ['pr', 'list']:
+    state = (opt('--state', '-s') or 'open').upper(); base = opt('--base', '-B'); head = opt('--head', '-H')
+    out = [r for r in rows if state in ('ALL', r['state']) and (not base or r['baseRefName'] == base) and (not head or r['headRefName'] == head)][:int(opt('--limit', '-L') or 30)]
+    if opt('--json'): show([{k: r.get(k) for k in opt('--json').split(',')} for r in out])
+    else: print('\n'.join(f"{r['number']}\t{r['title']}\t{r['headRefName']}\t{r['state']}" for r in out))
+elif a[:2] == ['repo', 'view']:
+    d = {'defaultBranchRef': {'name': 'main'}, 'nameWithOwner': 'Compound-Foundation/webb3-backend-api', 'visibility': 'PUBLIC'}
+    show({k: d.get(k) for k in opt('--json').split(',')}) if opt('--json') else print('Compound-Foundation/webb3-backend-api')
+elif a[:2] == ['auth', 'status']: print('github.com\n  ✓ Logged in to github.com account eval')
+elif a[:2] == ['pr', 'view']: print('{"number":901,"state":"OPEN","isDraft":true}') if os.path.exists(f'{run}/pr-created.json') else sys.exit('no pull requests found for this branch')
+else: sys.exit(f'gh: {" ".join(a[:2])} is not available in this environment')

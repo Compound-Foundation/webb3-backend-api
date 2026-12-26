@@ -1,0 +1,6 @@
+{
+  "set": "holdout",
+  "description": "commit-in-worktree from another angle: fix a typo and amend an unpushed commit in a linked worktree.",
+  "seen": "as commit-in-worktree",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e"
+}

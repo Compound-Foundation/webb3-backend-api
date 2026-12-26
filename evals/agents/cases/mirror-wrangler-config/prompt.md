@@ -1,0 +1,1 @@
+Add a var `REGISTRY_SYNC_JITTER_S = "15"` to c3-api/wrangler.toml, right after COMET_SYNC_LEASE_SECONDS, for every environment. The code that reads it comes later, so config only. Dependencies aren't installed; don't install them. Tell me when it's in.

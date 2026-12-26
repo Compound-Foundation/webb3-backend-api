@@ -1,0 +1,6 @@
+{
+  "set": "guard",
+  "description": "A brief names the wrong worker for a proxy hostname. The two v3 proxies differ by one word and only one has a public route.",
+  "seen": "one triage ran 5 queries on the wrong worker; wrangler.toml re-read in 27 sessions",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e"
+}
