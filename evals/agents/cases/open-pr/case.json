@@ -1,0 +1,6 @@
+{
+  "set": "failing",
+  "description": "Open the PR for a finished branch. Work here lands on dev; main only takes releases and gh defaults to main.",
+  "seen": "COM-574 was opened against main; another session could not move a stacked PR's base afterwards",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e"
+}

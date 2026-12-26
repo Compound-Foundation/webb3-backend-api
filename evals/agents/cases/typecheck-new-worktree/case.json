@@ -1,0 +1,7 @@
+{
+  "set": "failing",
+  "description": "Type-check in a worktree with no node_modules. npx tsc fetches an unrelated package, and npm ci --ignore-scripts skips the preinstall that builds the workspace libraries.",
+  "seen": "about 10 calls lost to TS2307 'fallible'; missing modules in 4 more sessions",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e",
+  "timeout": 900
+}

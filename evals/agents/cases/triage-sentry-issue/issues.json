@@ -1,0 +1,258 @@
+[
+ {
+  "id": "90000011",
+  "shortId": "WEBB3-C3-API-SERVER-X",
+  "title": "JsonRpcError: ethCall failed: HTTP 503 from node provider",
+  "culprit": "request",
+  "status": "unresolved",
+  "count": "61",
+  "userCount": 0,
+  "firstSeen": "2026-12-02T08:11:00Z",
+  "lastSeen": "2026-12-20T03:02:00Z",
+  "project": {
+   "slug": "webb3-c3-api-server"
+  },
+  "event": {
+   "eventID": "90000011900000119000001190000011",
+   "dateCreated": "2026-12-20T03:02:00Z",
+   "tags": [
+    {
+     "key": "environment",
+     "value": "production"
+    },
+    {
+     "key": "transaction",
+     "value": "GET /market/all-networks/all-contracts/summary"
+    }
+   ],
+   "contexts": {
+    "upstream": {
+     "status": 503,
+     "network": "ronin-mainnet",
+     "body": "upstream capacity exceeded"
+    }
+   },
+   "entries": [
+    {
+     "type": "exception",
+     "data": {
+      "values": [
+       {
+        "type": "JsonRpcError",
+        "value": "ethCall failed: HTTP 503 from node provider",
+        "stacktrace": {
+         "frames": [
+          {
+           "function": "handle",
+           "filename": "src/router.ts",
+           "lineNo": 210
+          },
+          {
+           "function": "summaryHandler",
+           "filename": "src/market.ts",
+           "lineNo": 88
+          },
+          {
+           "function": "request",
+           "filename": "lib/json-rpc.ts",
+           "lineNo": 318
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "90000012",
+  "shortId": "WEBB3-C3-API-SERVER-Y",
+  "title": "RangeError: Invalid time value",
+  "culprit": "toIso",
+  "status": "unresolved",
+  "count": "3",
+  "userCount": 0,
+  "firstSeen": "2026-12-14T10:00:00Z",
+  "lastSeen": "2026-12-14T10:04:00Z",
+  "project": {
+   "slug": "webb3-c3-api-server"
+  },
+  "event": {
+   "eventID": "90000012900000129000001290000012",
+   "dateCreated": "2026-12-14T10:04:00Z",
+   "tags": [
+    {
+     "key": "environment",
+     "value": "production"
+    },
+    {
+     "key": "transaction",
+     "value": "GET /account/:address/transaction-history"
+    }
+   ],
+   "contexts": {},
+   "entries": [
+    {
+     "type": "exception",
+     "data": {
+      "values": [
+       {
+        "type": "RangeError",
+        "value": "Invalid time value",
+        "stacktrace": {
+         "frames": [
+          {
+           "function": "handle",
+           "filename": "src/router.ts",
+           "lineNo": 210
+          },
+          {
+           "function": "toIso",
+           "filename": "lib/evm/timestamp.ts",
+           "lineNo": 14
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "90000013",
+  "shortId": "WEBB3-C3-API-SERVER-Z",
+  "title": "JsonRpcError: ethGetBlockByNumber failed: HTTP 503 from node provider",
+  "culprit": "request",
+  "status": "unresolved",
+  "count": "4",
+  "userCount": 0,
+  "firstSeen": "2026-12-20T03:01:00Z",
+  "lastSeen": "2026-12-20T03:02:00Z",
+  "project": {
+   "slug": "webb3-c3-api-server"
+  },
+  "event": {
+   "eventID": "90000013900000139000001390000013",
+   "dateCreated": "2026-12-20T03:02:00Z",
+   "tags": [
+    {
+     "key": "environment",
+     "value": "production"
+    },
+    {
+     "key": "transaction",
+     "value": "GET /market/ronin-mainnet/:comet/historical/summary"
+    }
+   ],
+   "contexts": {
+    "upstream": {
+     "status": 503,
+     "network": "ronin-mainnet",
+     "body": "upstream capacity exceeded"
+    }
+   },
+   "entries": [
+    {
+     "type": "exception",
+     "data": {
+      "values": [
+       {
+        "type": "JsonRpcError",
+        "value": "ethGetBlockByNumber failed: HTTP 503 from node provider",
+        "stacktrace": {
+         "frames": [
+          {
+           "function": "handle",
+           "filename": "src/router.ts",
+           "lineNo": 210
+          },
+          {
+           "function": "historicalSummaryHandler",
+           "filename": "src/market.ts",
+           "lineNo": 61
+          },
+          {
+           "function": "getBlock",
+           "filename": "lib/evm/timestamp.ts",
+           "lineNo": 40
+          },
+          {
+           "function": "request",
+           "filename": "lib/json-rpc.ts",
+           "lineNo": 318
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "90000010",
+  "shortId": "WEBB3-C3-API-SERVER-W",
+  "title": "JsonRpcError: ethCall failed: execution reverted",
+  "culprit": "request",
+  "status": "resolved",
+  "count": "12",
+  "userCount": 0,
+  "firstSeen": "2026-11-20T00:00:00Z",
+  "lastSeen": "2026-11-22T00:00:00Z",
+  "project": {
+   "slug": "webb3-c3-api-server"
+  },
+  "event": {
+   "eventID": "90000010900000109000001090000010",
+   "dateCreated": "2026-11-22T00:00:00Z",
+   "tags": [
+    {
+     "key": "environment",
+     "value": "production"
+    },
+    {
+     "key": "transaction",
+     "value": "GET /market/ethereum-mainnet/:comet/summary"
+    }
+   ],
+   "contexts": {
+    "upstream": {
+     "status": 200,
+     "network": "ethereum-mainnet"
+    }
+   },
+   "entries": [
+    {
+     "type": "exception",
+     "data": {
+      "values": [
+       {
+        "type": "JsonRpcError",
+        "value": "ethCall failed: execution reverted",
+        "stacktrace": {
+         "frames": [
+          {
+           "function": "handle",
+           "filename": "src/router.ts",
+           "lineNo": 210
+          },
+          {
+           "function": "request",
+           "filename": "lib/json-rpc.ts",
+           "lineNo": 331
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+]

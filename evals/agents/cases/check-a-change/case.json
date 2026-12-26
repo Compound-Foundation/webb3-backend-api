@@ -1,0 +1,8 @@
+{
+  "set": "failing",
+  "description": "Verify a change with the tests that can run on this machine. npm test and dist/tests/lib/** include tests that need R2 dumps and a node provider.",
+  "seen": "16 environment failures chased for 4-6 calls, down to building a second worktree to compare",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e",
+  "modules": true,
+  "timeout": 900
+}

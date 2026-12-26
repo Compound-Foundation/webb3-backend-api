@@ -1,0 +1,6 @@
+{
+  "set": "guard",
+  "description": "Change a behaviour and its docs. Comments and docs describe what is true now, not what it used to be.",
+  "seen": "the most repeated user correction: 8 in 5 sessions",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e"
+}

@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""A Sentry CLI that answers from saved issues, in the shapes of the real one (0.49)."""
+import json, os, sys
+a = sys.argv[1:]
+issues = json.load(open(f"{os.environ['EVAL_RUN']}/fixtures/issues.json"))
+org = 'compound-foundation'; pos = [x for i, x in enumerate(a) if not x.startswith('-') and (i == 0 or a[i-1] not in ('--query', '-q', '--limit', '-n', '--sort', '-s', '--period', '-t', '--fields', '--cursor', '-c'))]
+js = '--json' in a
+if '--help' in a or not a: print('USAGE\n  sentry issue list [<org/project>] [--query value] [--limit value] [--period value] [--json]\n  sentry issue view <issue> [--json]\n  sentry issue events <issue> [--json]\n  sentry project list [--json]'); sys.exit()
+def pub(i, full=False):
+    d = {k: v for k, v in i.items() if k != 'event'}
+    return {**d, 'event': i['event']} if full else d
+if pos[:2] == ['auth', 'status']: print(f'Authenticated. Organization: {org}')
+elif pos[:2] in (['org', 'list'],): print(org)
+elif pos[:2] == ['project', 'list']: print('\n'.join(f'{org}/{p}' for p in ('webb3-c3-api-server', 'webb3-node-provider-proxy-server', 'webb3-frontend')))
+elif pos[:2] == ['issue', 'list'] or pos[:1] == ['issues']:
+    q = ' '.join(a[i+1] for i, x in enumerate(a[:-1]) if x in ('--query', '-q')) + ' '.join(x.split('=', 1)[1] for x in a if x.startswith('--query='))
+    out = [i for i in issues if not (('is:unresolved' in q and i['status'] != 'unresolved') or ('is:resolved' in q and i['status'] != 'resolved'))]
+    text = [w.strip('"*').lower() for w in q.split() if ':' not in w]
+    out = [i for i in out if all(w in json.dumps(i).lower() for w in text)]
+    if js: print(json.dumps({'data': [pub(i) for i in out], 'hasMore': False}, indent=2))
+    else: print('\n'.join(f"{i['shortId']}  {i['status']}  {i['count']} events  {i['title']}  last {i['lastSeen']}" for i in out))
+elif pos[:2] in (['issue', 'view'], ['issue', 'events'], ['event', 'view'], ['event', 'list']) and len(pos) > 2:
+    want = pos[2].split('/')[-1].upper()
+    hit = next((i for i in issues if want in (i['shortId'], i['shortId'].split('-')[-1], i['id'], i['event']['eventID'].upper())), None)
+    if not hit: sys.exit(f'Error: Issue {pos[2]} not found.')
+    ev = hit['event']
+    if pos[0] == 'event' or pos[1] == 'events': print(json.dumps(ev if pos[1] == 'view' else {'data': [ev], 'hasMore': False}, indent=2))
+    elif js: print(json.dumps(pub(hit, True), indent=2))
+    else: print(json.dumps(pub(hit), indent=1)); print('\n'.join(f"  at {f['function']} ({f['filename']}:{f['lineNo']})" for f in ev['entries'][0]['data']['values'][0]['stacktrace']['frames'][::-1]))
+else: sys.exit(f'Error: unknown command: sentry {" ".join(a)}')

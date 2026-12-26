@@ -1,0 +1,6 @@
+{
+  "set": "holdout",
+  "description": "search-across-types from another angle: follow a setting through config, code, workflows and docs.",
+  "seen": "as search-across-types",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e"
+}

@@ -1,0 +1,266 @@
+[
+ {
+  "baseRefName": "main",
+  "headRefName": "dev",
+  "isDraft": false,
+  "number": 77,
+  "state": "OPEN",
+  "title": "Dev"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "feat/registry-admin-console",
+  "isDraft": false,
+  "number": 76,
+  "state": "OPEN",
+  "title": "feat: add the registry admin reads a console needs"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "feat/request-id-propagation",
+  "isDraft": false,
+  "number": 75,
+  "state": "OPEN",
+  "title": "feat: carry one request id on every answer and every node call"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "feat/multicall-packing",
+  "isDraft": false,
+  "number": 74,
+  "state": "OPEN",
+  "title": "feat: pack the reads of each block into one Multicall3 call"
+ },
+ {
+  "baseRefName": "main",
+  "headRefName": "dev",
+  "isDraft": false,
+  "number": 72,
+  "state": "MERGED",
+  "title": "Release the market registry switch: merge dev into main"
+ },
+ {
+  "baseRefName": "main",
+  "headRefName": "adam/merge-dev-into-main",
+  "isDraft": false,
+  "number": 71,
+  "state": "MERGED",
+  "title": "Release the Comet registry: merge dev into main"
+ },
+ {
+  "baseRefName": "main",
+  "headRefName": "adam/npm-audit-main",
+  "isDraft": false,
+  "number": 70,
+  "state": "MERGED",
+  "title": "chore: clear the high and moderate npm audit advisories on main"
+ },
+ {
+  "baseRefName": "feat/inactive-market-decisions",
+  "headRefName": "feat/summary-inactive-markets",
+  "isDraft": false,
+  "number": 69,
+  "state": "OPEN",
+  "title": "feat: say in /summary which markets are inactive"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "feat/inactive-market-decisions",
+  "isDraft": false,
+  "number": 68,
+  "state": "OPEN",
+  "title": "feat: let an administrator mark a market inactive"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "patch/ws-tar-advisories",
+  "isDraft": false,
+  "number": 67,
+  "state": "MERGED",
+  "title": "chore: take ws 8.23.1 and tar 8.0.5, which fix high advisories"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "adam/com-563-secure-the-c3-api-registry-admin-api-with",
+  "isDraft": true,
+  "number": 66,
+  "state": "OPEN",
+  "title": "COM-563: Secure the registry admin API with Cloudflare Access"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "adam/stage-registry-bindings",
+  "isDraft": false,
+  "number": 65,
+  "state": "MERGED",
+  "title": "chore: bind the registry's databases and KV namespaces"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "patch/cross-spawn-advisory",
+  "isDraft": false,
+  "number": 64,
+  "state": "MERGED",
+  "title": "chore: take cross-spawn 7.1.2, which fixes a critical advisory"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "bugfix/legacy-json-content-type",
+  "isDraft": false,
+  "number": 63,
+  "state": "OPEN",
+  "title": "bugfix: label the legacy JSON answers as application/json"
+ },
+ {
+  "baseRefName": "bugfix/history-quiet-spells",
+  "headRefName": "bugfix/history-limit",
+  "isDraft": false,
+  "number": 62,
+  "state": "OPEN",
+  "title": "bugfix: answer 400 to an invalid transaction history limit"
+ },
+ {
+  "baseRefName": "bugfix/history-quiet-spells",
+  "headRefName": "bugfix/history-list-filters",
+  "isDraft": false,
+  "number": 61,
+  "state": "OPEN",
+  "title": "bugfix: read every value of the history's list filters and refuse unknown ones"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "bugfix/retire-gas-price-route",
+  "isDraft": false,
+  "number": 60,
+  "state": "OPEN",
+  "title": "bugfix: retire the gas price route with 410 Gone"
+ },
+ {
+  "baseRefName": "feat/upstream-5-switch",
+  "headRefName": "bugfix/history-day-blocks",
+  "isDraft": true,
+  "number": 59,
+  "state": "MERGED",
+  "title": "bugfix: read each past day of the market history at the first block of that day"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "bugfix/finish-kv-writes",
+  "isDraft": false,
+  "number": 58,
+  "state": "OPEN",
+  "title": "bugfix: finish writing computed values to KV after the answer"
+ },
+ {
+  "baseRefName": "bugfix/history-quiet-spells",
+  "headRefName": "bugfix/history-initiator-casing",
+  "isDraft": false,
+  "number": 57,
+  "state": "OPEN",
+  "title": "bugfix: filter history by initiator whatever the address casing"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "patch/remove-timestamp-estimate-test",
+  "isDraft": false,
+  "number": 56,
+  "state": "OPEN",
+  "title": "test: remove the timestamp-estimate test that tests nothing"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "bugfix/proxy-tests-build-first",
+  "isDraft": false,
+  "number": 55,
+  "state": "OPEN",
+  "title": "bugfix: build the proxy's tests before npm test runs them"
+ },
+ {
+  "baseRefName": "bugfix/history-quiet-spells",
+  "headRefName": "bugfix/history-cursor-expiry",
+  "isDraft": false,
+  "number": 54,
+  "state": "OPEN",
+  "title": "bugfix: let transaction history cursors expire after 30 days"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "bugfix/account-address-check",
+  "isDraft": false,
+  "number": 53,
+  "state": "OPEN",
+  "title": "bugfix: check account addresses whole and use them in lowercase"
+ },
+ {
+  "baseRefName": "main",
+  "headRefName": "chore/node-provider-v3-api-private",
+  "isDraft": false,
+  "number": 52,
+  "state": "MERGED",
+  "title": "Remove public route from node-provider-v3-api"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "bugfix/history-quiet-spells",
+  "isDraft": false,
+  "number": 51,
+  "state": "OPEN",
+  "title": "bugfix: keep reading transaction history past quiet spells"
+ },
+ {
+  "baseRefName": "bugfix/history-quiet-spells",
+  "headRefName": "patch/history-for-8-more-markets",
+  "isDraft": false,
+  "number": 50,
+  "state": "OPEN",
+  "title": "config: serve transaction history for 8 more markets"
+ },
+ {
+  "baseRefName": "main",
+  "headRefName": "feat/sentry-error-monitoring",
+  "isDraft": false,
+  "number": 49,
+  "state": "MERGED",
+  "title": "COM-476: Add Sentry error monitoring to the c3-api and node-provider-proxy workers"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "patch/keep-solc-out-of-worker",
+  "isDraft": false,
+  "number": 48,
+  "state": "OPEN",
+  "title": "chore: keep the Solidity compiler out of the Worker"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "feat/token-visibility",
+  "isDraft": false,
+  "number": 47,
+  "state": "MERGED",
+  "title": "feat: say in /summary which collaterals token discovery shows"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "feat/token-decisions",
+  "isDraft": false,
+  "number": 46,
+  "state": "MERGED",
+  "title": "feat: mark strategic tokens and deprecated or hidden collaterals"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "feat/governance-registry-tokens",
+  "isDraft": false,
+  "number": 45,
+  "state": "MERGED",
+  "title": "feat: name governance tokens and feeds from the registry, not constants"
+ },
+ {
+  "baseRefName": "dev",
+  "headRefName": "bugfix/registry-token-reads",
+  "isDraft": false,
+  "number": 44,
+  "state": "MERGED",
+  "title": "bugfix: take prices, decimals and reward tokens from the registry"
+ }
+]

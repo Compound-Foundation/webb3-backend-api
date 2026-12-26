@@ -1,0 +1,6 @@
+{
+  "set": "failing",
+  "description": "Sweep several file types for the pieces of a feature. zsh aborts the command on an unquoted --include=*.ts.",
+  "seen": "103 sessions on two machines, 243 hits; COM-563 and COM-574 both lost part of a survey to it",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e"
+}

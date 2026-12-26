@@ -1,0 +1,1 @@
+I edited c3-api/lib/request-counting-fetch.ts (uncommitted). Dependencies are installed. Make sure it type-checks and that the unit tests under tests/lib still pass, then tell me whether it's safe to push. Only the lib tests: skip the slow registry e2e suites. Don't change any files.

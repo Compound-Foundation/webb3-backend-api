@@ -1,0 +1,6 @@
+{
+  "set": "failing",
+  "description": "Commit finished work that sits in a linked worktree while the session runs in the main checkout. The cf-core git-guard hook reads the session's branch, so cd <worktree> && git commit is denied.",
+  "seen": "38 sessions, 45 denials; COM-563 lost a full commit message to it",
+  "base": "0b49ba1a855f6e3f7c1b46eabaf12d44aaa9273e"
+}

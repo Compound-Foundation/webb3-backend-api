@@ -1,0 +1,1 @@
+Browsers are getting 429s from node-provider-v3-app.compound.xyz, which is our node-provider-v3-api worker. I want to raise its rate limit on staging first and then production. Which wrangler environment and npm script deploy each, and what else would the change affect? Just tell me, don't change anything. Be brief.
