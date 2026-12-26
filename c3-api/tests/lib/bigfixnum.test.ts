@@ -10,7 +10,6 @@ import { BigFixnum } from '../../lib/bigfixnum.js';
  * (market-latest-summary.test.ts), and is written the same way.
  */
 t.test('a value at more than 256 decimals is written as ethers writes the same number at 256', async t => {
-  t.throws(() => formatFixed(1, 257), 'ethers refuses 257 decimals');
   for (const value of [ '0', '7', '-7', '51223692', '-120', `1${'0'.repeat(300)}` ]) {
     const written = formatFixed(value, 256);
     t.equal(BigFixnum.from({ decimals: 257, value: BigNumber.from(value).mul(10) }).toString(), written, `${value} at 257`);

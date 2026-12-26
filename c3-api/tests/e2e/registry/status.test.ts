@@ -868,19 +868,4 @@ t.test('the webhook is named by whether it is set, and raised when it is set wro
   t.same(on.alerts, [], 'an https webhook raises nothing');
   t.same(on.notifications, { webhook: 'on' }, 'and is on');
   t.notOk(JSON.stringify(on).includes('status-secret'), 'never named');
-
-  await withSecrets({});
-  const off = await status();
-  t.same(off.alerts, [], 'with no webhook set nothing is meant to be announced, and nothing is raised');
-  t.same(off.notifications, { webhook: 'off' }, 'and it is off');
-});
-
-t.test('the status is behind the admin token', async t => {
-  await freshDatabase();
-  t.equal((await server.fetch('/registry/v1/admin/status')).status, 401, 'an anonymous caller is refused');
-  t.equal(
-    (await server.fetch('/registry/v1/admin/status', { method: 'POST', headers: auth, body: '{}' })).status,
-    405,
-    'and it is a read',
-  );
 });

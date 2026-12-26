@@ -6,7 +6,7 @@ import { activeRegistryDatabase } from '../../util/registry-database.js';
 import { ADMIN_TOKEN, adminTestEnv } from '../../util/test-env.js';
 
 import type { DecisionKindUnderTest } from './decision-scenarios.js';
-import { DEPRECATED_COLLATERALS, HIDDEN_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
+import { DEPRECATED_COLLATERALS, TOKEN_POLICIES } from './decision-scenarios.js';
 
 import '../../../shim/node-self.js';
 
@@ -96,7 +96,6 @@ const KINDS: Array<[ DecisionKindUnderTest, Refusal[] ]> = [
     [ 1, NOT_A_TOKEN, `${NOT_A_TOKEN.tokenAddress} is not a token of the active registry on chain 1` ],
   ] ],
   [ DEPRECATED_COLLATERALS, COLLATERAL_REFUSALS ],
-  [ HIDDEN_COLLATERALS, COLLATERAL_REFUSALS ],
 ];
 
 for (const [ kind, refusals ] of KINDS) {

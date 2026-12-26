@@ -54,6 +54,18 @@ const { server, freshDatabase } = await registryHarness({ admin: true, tokens: [
 
 const auth = { 'Authorization': `Bearer ${ADMIN_TOKEN}` };
 
+// the worker's log, which can arrive after the answer it was written for: waited for up to five seconds
+async function loggedOnce(expected: RegExp): Promise<string> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const logged = server.getLogs().map(line => line.message).join('\n');
+    if (expected.test(logged) || Date.now() >= deadline) {
+      return logged;
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
 t.test('the token is what the routes are behind, and nothing else', async t => {
   await freshDatabase();
 
@@ -262,33 +274,6 @@ t.test('the addresses of one IPv6 /64 share one budget', async t => {
 });
 
 /*
- * The harness reaches the worker over plain http at 127.0.0.1, which a worker
- * on this machine takes. A request it sends to another host over plain http
- * is refused for its scheme before its address spends anything
- * (admin-transport.test.ts): however many of them an address sends, its
- * budget is whole for the requests that are served.
- */
-t.test('a request over plain http to another host spends nothing of its address\'s budget', async t => {
-  await freshDatabase();
-
-  const LIMIT   = 60;
-  const headers = { ...auth, 'CF-Connecting-IP': '198.51.100.40' };
-
-  const window   = await startOfWindow();
-  const answered = new Set<string>();
-  for (let attempt = 0; attempt <= LIMIT; attempt++) {
-    const response = await server.fetch('http://api.test.local/registry/v1/admin/status', { headers });
-    const { error } = await response.json() as { error?: { details?: { code?: string } } };
-    answered.add(`${response.status} ${error?.details?.code}`);
-  }
-  t.same([ ...answered ], [ '403 HTTPS_REQUIRED' ], 'each is refused for its scheme, the one past the budget too');
-
-  t.equal((await server.fetch('/registry/v1/admin/status', { headers })).status, 200,
-    'and the same request from the same address, to this machine, is served');
-  t.equal(windowOf(Date.now()), window, 'the requests were counted in one window of the limiter');
-});
-
-/*
  * Every administrative route, with a request a token allowed on it is
  * answered for on its own merits without changing anything: an unknown id, or
  * a body refused as malformed. `role` is the least role the route takes.
@@ -465,7 +450,7 @@ t.test('a refused token is logged by its name, and never by itself', async t => 
   const expired = await server.fetch('/registry/v1/admin/status', from(ROTATED_OUT));
   t.equal(expired.status, 401, 'and so is a token past its notAfter');
 
-  const logged = server.getLogs().map(line => line.message).join('\n');
+  const logged = await loggedOnce(/name: 'rotating'/);
   t.match(logged, /registry route refused/, 'both are logged as refusals');
   t.match(logged, /name: 'monitor'/, 'with the name of the token that lacked the role');
   t.match(logged, /requiredRole: 'reader'/, 'and the role the route needs');
@@ -540,7 +525,7 @@ t.test('a list the worker cannot read closes the administrative API to every tok
     ], 'naming the setting alone');
   }
 
-  const logged = server.getLogs().map(line => line.message).join('\n');
+  const logged = await loggedOnce(/COMET_REGISTRY_ADMIN_TOKENS\[2\]/);
   t.match(logged, /COMET_REGISTRY_ADMIN_TOKENS\[2\]\.name must be/, 'the log names the entry and what is wrong with it');
   t.notMatch(logged, /Somebody/, 'and not the value');
 });

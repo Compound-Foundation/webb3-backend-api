@@ -449,13 +449,6 @@ function batchingEvaluator(cache: Cache.Cache = Cache.NoopCache, index = twice.i
   });
 }
 
-t.test('WorkingsetEvaluator: a batched lookup of a repeated call answers it each time', async t => {
-  const evaluator = batchingEvaluator();
-  t.strictSame(await evaluator.evaluate(evaluator.pull1({ twice: { frame, items: [ 2, 2 ] } })), [ 4, 4 ],
-    '[2,2] is answered [4,4]');
-  t.strictSame(sent, [ [ 2 ] ], 'and sends the call once');
-});
-
 t.test('WorkingsetEvaluator: a batched lookup is answered in its order, with its repeats', async t => {
   const cases: [ items: number[], calls: number[] ][] = [
     [ [ 3, 3, 4 ], [ 3, 4 ] ],

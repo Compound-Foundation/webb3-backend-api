@@ -108,21 +108,6 @@ async function writeCandidateSnapshot(db: D1Database, versionId: string, network
   };
 }
 
-/*
- * Removes the snapshot rows of a candidate, which the triggers allow only
- * while it is importing.
- */
-async function clearCandidateSnapshot(db: D1Database, versionId: string): Promise<void> {
-  await db.batch([
-    // assets and contracts follow their markets and networks by cascade
-    db.prepare(`DELETE FROM market_assets WHERE registry_version_id = ?1`).bind(versionId),
-    db.prepare(`DELETE FROM markets WHERE registry_version_id = ?1`).bind(versionId),
-    db.prepare(`DELETE FROM tokens WHERE registry_version_id = ?1`).bind(versionId),
-    db.prepare(`DELETE FROM network_price_exceptions WHERE registry_version_id = ?1`).bind(versionId),
-    db.prepare(`DELETE FROM registry_networks WHERE registry_version_id = ?1`).bind(versionId),
-  ]);
-}
-
 type SeedOptions = {
   // defaults to the fixture's own version id
   versionId?: string,
@@ -239,7 +224,6 @@ export type { SeedOptions, SeededCandidate };
 export {
   activateSeeded,
   approveSeeded,
-  clearCandidateSnapshot,
   fixtureCatalog,
   fixtureComet,
   loadRegistrySnapshotFixture,
@@ -248,5 +232,4 @@ export {
   sha256Hex,
   snapshotChecksumOf,
   validateSeeded,
-  writeCandidateSnapshot,
 };

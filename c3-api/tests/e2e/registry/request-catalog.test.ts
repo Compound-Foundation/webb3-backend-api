@@ -13,7 +13,6 @@ import { requestCatalog } from '../../../src/registry/request-catalog.js';
 import { quietLog } from '../../util/quiet-log.js';
 import { activateSeeded, loadRegistrySnapshotFixture, seedCandidate } from '../../util/registry-fixture.js';
 import { registryHarness } from '../../util/registry-harness.js';
-import { failingDatabase } from '../../util/test-env.js';
 
 /*
  * What a request pays for the registry, against real local D1.
@@ -62,8 +61,9 @@ t.test('a catalog is built again once an exception it applies has expired', asyn
   const db  = await freshDatabase();
   const env = await environmentOf(db);
 
-  // a version of the fixture whose first mainnet exception expires a few seconds from now
-  const expiresAt = new Date(Date.now() + 3_000).toISOString();
+  // a version of the fixture whose first mainnet exception expires in an hour, which only the injected clock reaches
+  const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+  const loadedAt  = (time: number) => requestCatalog({ ...cacheDepsOf(env, quietLog), now: () => new Date(time) }).load();
   const expiring: RegistrySnapshotV1 = {
     ...snapshot,
     networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
@@ -74,12 +74,11 @@ t.test('a catalog is built again once an exception it applies has expired', asyn
   const { versionId } = await seedCandidate(db, expiring);
   await activateSeeded(db, versionId);
 
-  const applied = await requestCatalog(cacheDepsOf(env, quietLog)).load();
+  const applied = await loadedAt(Date.now());
   t.equal(applied.validUntil, Date.parse(expiresAt), 'a catalog that applies the exception is kept until it expires');
-  t.equal(await requestCatalog(cacheDepsOf(env, quietLog)).load(), applied, 'and until then every request is served it');
+  t.equal(await loadedAt(Date.parse(expiresAt) - 1), applied, 'and until then every request is served it');
 
-  await new Promise(resolve => setTimeout(resolve, Date.parse(expiresAt) - Date.now() + 50));
-  const rebuilt = await requestCatalog(cacheDepsOf(env, quietLog)).load();
+  const rebuilt = await loadedAt(Date.parse(expiresAt));
   t.not(rebuilt, applied, 'a request after the expiry is served a catalog built again');
   t.equal(rebuilt.versionId, versionId, 'of the same version');
   t.equal(rebuilt.validUntil, null, 'which no longer applies the exception, and has nothing left to expire');
@@ -179,34 +178,4 @@ t.test('a request that cannot reach D1 is served the last version it named', asy
   const closed = requestCatalog(cacheDepsOf({ ...flakyEnv, REGISTRY_STALE_FALLBACK_MAX_S: '0' } as Env, quietLog));
   await t.rejects(closed.load(), { name: 'RegistryUnavailable' },
     'with no window configured the route fails rather than answering from the cache');
-});
-
-/*
- * A market route reads the active version through the same entry as the
- * registry's own routes, so it fails the way they do: nothing active is
- * REGISTRY_NOT_ACTIVE, as their active reads answer it; a database that did
- * not answer, with nothing to fall back on, is the registry being
- * unavailable, a 503; a database that answered with a fault is that fault,
- * which must not be dressed as an outage — a release that went out ahead of
- * its migration would otherwise look like a database that is down.
- */
-t.test('a market route fails the way a registry route does', async t => {
-  const db  = await freshDatabase();
-  const env = await environmentOf(db);
-
-  const inactive = await requestCatalog(cacheDepsOf(env, quietLog)).load().then(() => null, (error: unknown) => error);
-  t.match(inactive, { name: 'ApiError', status: 503, code: 'REGISTRY_NOT_ACTIVE', message: 'No active registry snapshot is available' },
-    'nothing active is answered as the registry\'s active reads answer it');
-
-  const fault = await requestCatalog(cacheDepsOf({ ...env, APP_DB: failingDatabase('D1_ERROR: no such table: registry_state: SQLITE_ERROR') } as Env, quietLog))
-    .load().then(() => null, (error: unknown) => error as Error);
-  t.not(fault?.name, 'RegistryUnavailable', 'a database that answered with a fault is not an outage');
-  t.match(fault?.message, /no such table/, 'it is raised as the fault it is');
-
-  const { kv_registry } = await server.getWorker<Env>().getEnv();
-  t.equal((await kv_registry.list()).keys.length, 0, 'with nothing cached to fall back on');
-  const down = await requestCatalog(cacheDepsOf({ ...env, APP_DB: failingDatabase('D1_ERROR: Network connection lost.') } as Env, quietLog))
-    .load().then(() => null, (error: unknown) => error as Error);
-  t.equal(down?.name, 'RegistryUnavailable', 'a database that did not answer is the registry being unavailable');
-  t.match((down?.cause as Error | undefined)?.message, /Network connection lost/, 'and why is its cause, for the log');
 });

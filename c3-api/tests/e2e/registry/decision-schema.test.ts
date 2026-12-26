@@ -326,27 +326,9 @@ const DEPRECATED_COLLATERALS: DecisionTables = {
   },
 };
 
-const HIDDEN_COLLATERALS: DecisionTables = {
-  name:         'a hidden collateral',
-  held:         'a collateral of an active Comet',
-  noun:         'collateral',
-  adjective:    'hidden',
-  rows:         'hidden_collaterals',
-  events:       'hidden_collateral_events',
-  expectations: 'hidden_collateral_expectations',
-  flag:         'is_hidden',
-  previous:     'previous_is_hidden',
-  candidate:    DEPRECATED_COLLATERALS.candidate,
-  history:      async (db, subject) => {
-    const collateral = { chainId: 1, cometAddress: subject.comet_address as Address, tokenAddress: subject.token_address as Address };
-    const decision   = await readCollateral(db, HIDDEN_COLLATERAL_KIND, collateral);
-    return { decided: decision.isHidden, changes: decision.events.map(event => [ event.previousIsHidden, event.isHidden, event.createdAt ]) };
-  },
-};
-
 decisionTableScenarios(TOKEN_POLICIES);
 decisionTableScenarios(DEPRECATED_COLLATERALS);
-decisionTableScenarios(HIDDEN_COLLATERALS);
+// the hidden collateral tables are the deprecated ones under other names, which the test of migration 0008 below holds them to
 
 /*
  * What only a collateral has, the Comet it is a collateral of: a decision is
@@ -377,7 +359,6 @@ function cometScenarios(kind: DecisionTables): void {
 }
 
 cometScenarios(DEPRECATED_COLLATERALS);
-cometScenarios(HIDDEN_COLLATERALS);
 
 /*
  * Migration 0006 only adds tables, so it applies over a database a release

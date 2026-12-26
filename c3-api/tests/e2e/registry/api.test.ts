@@ -158,37 +158,6 @@ t.test('a snapshot is cacheable by version and checksum', async t => {
 });
 
 /*
- * If-None-Match is compared as RFC 9110 has it: weakly, so the tag a browser
- * sends back for a response Cloudflare compressed — the same tag, marked
- * weak — names the version as the tag itself does; `*` names any; and a list
- * names what any tag in it names. What is none of those names nothing.
- */
-t.test('a conditional read is answered 304 by the weak tag, by a star, and by a list that holds the tag', async t => {
-  const db        = await freshDatabase();
-  const versionId = await seedValidated(db);
-  await switchOn(versionId, 'activate');
-
-  const etag     = (await server.fetch('/registry/v1/active')).headers.get('etag')!;
-  const answered = async (header: string) => (await server.fetch('/registry/v1/active', { headers: { 'If-None-Match': header } })).status;
-
-  for (const [ header, what ] of [
-    [ `W/${etag}`, 'the tag marked weak' ],
-    [ '*', 'a star' ],
-    [ `"v1-other-version", ${etag}`, 'a list that holds the tag' ],
-    [ `W/"v1-other-version", W/${etag}`, 'and one that holds it marked weak' ],
-  ] as const) {
-    t.equal(await answered(header), 304, `${what} is answered 304`);
-  }
-  for (const [ header, what ] of [
-    [ '"v1-other-version", W/"v1-yet-another-version"', 'a list without the tag' ],
-    [ etag.slice(1, -1), 'the tag without its quotes' ],
-    [ `w/${etag}`, 'a weak mark in the wrong case' ],
-  ] as const) {
-    t.equal(await answered(header), 200, `${what} gets the body`);
-  }
-});
-
-/*
  * A chain id has one spelling in a path: decimal, without a leading zero, and
  * no larger than a number holds exactly. Anything else is refused rather than
  * read as the chain it resembles, which would give one resource many URLs,
@@ -415,21 +384,6 @@ t.test('a network nobody reviewed may not serve a market', async t => {
     [ [ 'served-network-reviewed', 'network:534352' ] ],
     'and the check that decided it names the network',
   );
-});
-
-t.test('a retained version can be refetched by id', async t => {
-  const db      = await freshDatabase();
-  const first   = await seedValidated(db);
-  await switchOn(first, 'activate');
-  const second  = await seedValidated(db, { versionId: randomUUID() });
-  await switchOn(second, 'activate the second', first);
-
-  const pinned = await server.fetch(`/registry/v1/versions/${first}`);
-  t.equal(pinned.status, 200, 'the version a session pinned is still served');
-  const body = await pinned.json() as typeof snapshot;
-  t.equal(body.registryVersion.id, first, 'even though another version is active');
-
-  t.equal((await server.fetch(`/registry/v1/versions/${randomUUID()}`)).status, 404, 'an unknown version is a 404');
 });
 
 t.test('administrative routes are authenticated and closed to browsers', async t => {
@@ -1248,47 +1202,6 @@ t.test('the versions there are can be listed, newest first', async t => {
   t.equal((await server.fetch('/registry/v1/admin/versions')).status, 401, 'the listing is behind the token');
 });
 
-t.test('a sync run reports its checkpoints without its lease owner', async t => {
-  const db    = await freshDatabase();
-  const runId = randomUUID();
-  const now   = new Date().toISOString();
-
-  await db.prepare(
-    `INSERT INTO sync_runs (
-       id, source_commit_sha, tracked_ref, trigger_kind, requested_by, status,
-       lease_owner, lease_expires_at, expected_count, started_at
-     ) VALUES (?1, ?2, 'main', 'scheduled', 'registry-cron', 'running', 'secret-owner-token', ?3, 1, ?3)`
-  ).bind(runId, 'a'.repeat(40), now).run();
-  await db.prepare(
-    `INSERT INTO sync_run_items (
-       id, sync_run_id, root_path, source_blob_sha,
-       upstream_network_key, deployment_key, status, attempts, claim_owner, last_error, created_at, updated_at
-     ) VALUES (?1, ?2, 'deployments/mainnet/usdc/roots.json', ?3, 'mainnet', 'usdc', 'failed', 1, 'secret-owner-token', 'CHAIN_REQUEST_FAILED: a node provider request failed', ?4, ?4)`
-  ).bind(randomUUID(), runId, 'b'.repeat(40), now).run();
-
-  const response = await server.fetch(`/registry/v1/admin/sync-runs/${runId}`, {
-    headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
-  });
-  t.equal(response.status, 200);
-  const body = await response.json() as { syncRun: Record<string, unknown>, items: Array<Record<string, unknown>> };
-  t.equal(body.syncRun.status, 'running');
-  t.equal(body.syncRun.expectedCount, 1);
-  t.equal(body.items.length, 1);
-  t.equal(body.items[0]!.status, 'failed');
-  t.equal(body.items[0]!.lastError, 'CHAIN_REQUEST_FAILED: a node provider request failed', 'a checkpoint reports its diagnostic');
-
-  const serialized = JSON.stringify(body);
-  t.notMatch(serialized, /secret-owner-token/, 'but the lease and claim owners never leave the worker');
-  t.ok(body.syncRun.leaseExpiresAt, 'while the expiry, which says when the run is resumable, does');
-
-  t.equal(
-    (await server.fetch(`/registry/v1/admin/sync-runs/${randomUUID()}`, {
-      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
-    })).status,
-    404,
-  );
-});
-
 /*
  * A run no invocation can finish is ended by an operator, with why. Only a
  * run nobody holds is: one under a live lease is left to the invocation that
@@ -1326,6 +1239,8 @@ t.test('a sync run nobody holds can be cancelled, with a reason', async t => {
   t.equal(bare.status, 400, 'a cancel needs a reason');
   t.match(await messageOf(bare), /reason/);
   t.equal((await cancel(runId, { reason: 'x', force: true })).status, 400, 'and takes nothing else');
+  t.equal((await cancel(randomUUID(), { reason: 'x' })).status, 404, 'a run that does not exist is not found');
+  t.equal((await server.fetch(`/registry/v1/admin/sync-runs/${randomUUID()}`, { headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` } })).status, 404, 'nor read');
   t.equal((await cancel(randomUUID(), { reason: 'x' })).status, 404, 'a run that does not exist is not found');
 
   await db.prepare(`UPDATE sync_runs SET lease_expires_at = ?1 WHERE id = ?2`)

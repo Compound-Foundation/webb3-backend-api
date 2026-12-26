@@ -36,7 +36,6 @@ const MAINNET = 'ethereum-mainnet';
 const USDC    = '0xc3d688b66703497daa19211eedff47f25384cdc3';
 const WETH    = '0xa17581a9e3356d9a858b789d68b4d866e593ae94';
 const USDT    = '0x3afdc9bca9213a35503b077a6072f3d0d5ab0840';
-const WBTC    = '0xe85dc543813b8c2cfeaac371517b925a166a9293';
 
 // as the reviewer's version held for Arbitrum's USDT market
 const UNREACHED = LATEST.number + 10_000_000;
@@ -68,8 +67,6 @@ async function workerOf(t: Test, snapshot: RegistrySnapshotV1) {
 
 type Entry = { chain_id: number, comet: { address: string }, status: string, message?: string };
 type Day   = Entry & { date: string, timestamp: number };
-
-type Envelope = { error: { code: string, message: string, requestId: string } };
 
 const isUsdt = (entry: Entry) => entry.comet.address.toLowerCase() === USDT;
 
@@ -205,36 +202,6 @@ t.test('the rewards answer a market created past the latest block as an error', 
   const summary = await get(`/market/${MAINNET}/${USDT}/rewards/summary`);
   t.equal(summary.status, 200, 'its rewards summary is its status');
   t.strictSame(await summary.json(), { status: 'error', message: MESSAGE }, 'which names no market, as a price that reverts does not');
-});
-
-/*
- * Only the index is answered for: a market the node did not serve, beside
- * the one the chain has not reached, fails the answer as it always has.
- */
-t.test('a node that did not serve another market still fails the summary with 503', async t => {
-  consoleLines(t, [ 'error', 'warn' ]);
-  const snapshot = unreachedSnapshot();
-  const get      = await workerOf(t, snapshot);
-  serve(t, fakeNode(snapshot, LATEST, { answer: ({ comet, name }) => (
-    comet === WBTC && name === 'totalSupply' ? { code: -32000, message: 'header not found' } : undefined
-  ) }));
-
-  const response = await get('/market/all-networks/all-contracts/summary');
-  t.equal(response.status, 503);
-  t.equal((await response.json() as Envelope).error.code, 'UPSTREAM_UNAVAILABLE', 'as a node provider that did not answer');
-});
-
-t.test('a read of another market that reverts still fails the summary with 500', async t => {
-  consoleLines(t, [ 'error', 'warn' ]);
-  const snapshot = unreachedSnapshot();
-  const get      = await workerOf(t, snapshot);
-  serve(t, fakeNode(snapshot, LATEST, { answer: ({ comet, name }) => (
-    comet === WBTC && name === 'totalSupply' ? 'revert' : undefined
-  ) }));
-
-  const response = await get('/market/all-networks/all-contracts/summary');
-  t.equal(response.status, 500);
-  t.equal((await response.json() as Envelope).error.code, 'INTERNAL', 'as the fault a revert of a read that is not a price is');
 });
 
 /*

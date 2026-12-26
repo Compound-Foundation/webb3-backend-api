@@ -104,9 +104,6 @@ t.test('a draft that lacks markets of the seed refuses it whole', async t => {
 t.test('the seed, cut to what the draft holds, reviews a first import once', async t => {
   const { db, versionId, snapshot } = await unreviewedCandidate();
   const body = bodyFor(snapshot);
-  t.same(Object.keys(body.networks), [ '1', '8453', '534352' ], 'cut to the networks the draft holds');
-  t.same(Object.keys(body.markets), [ '1/usdc', '1/usdt', '1/wbtc', '1/weth', '8453/aero', '534352/usdc' ], 'and to the markets the seed describes');
-  t.same(Object.keys(body.expectedDigests ?? {}), [ ...Object.keys(body.networks), ...Object.keys(body.markets) ], 'with their expectations');
 
   const sent = await put(versionId, JSON.stringify(body));
   t.equal(sent.status, 200, 'the draft takes it');

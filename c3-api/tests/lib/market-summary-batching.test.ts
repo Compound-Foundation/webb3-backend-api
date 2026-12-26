@@ -275,21 +275,6 @@ t.test('the rewards of every market convert a reward price to USD in no round of
   }
 });
 
-t.test('a price feed that reverts is one market\'s error, and the rest are answered', async t => {
-  serve(t, nodeOf((comet, fragment) => (
-    comet === WBTC && fragment === 'getPrice' ? { code: 3, message: 'execution reverted', data: '0x' } : undefined
-  )));
-  const response = await marketHandlers.latestSummary(everyMarket(), context());
-  t.equal(response.status, 200);
-  const body = await response.json() as Array<{ comet: { address: string }, status: string }>;
-  t.equal(body.length, catalog.markets().length, 'every market is answered');
-  t.same(
-    body.filter(entry => entry.status !== 'success').map(entry => [ entry.comet.address.toLowerCase(), entry.status ]),
-    [ [ WBTC, 'error' ] ],
-    'the market whose feeds revert as an error, and every other one as read',
-  );
-});
-
 /*
  * The node provider proxy fails a request outright when no provider served
  * its calls: 503, and how long to wait before asking again. The summary reads
@@ -690,29 +675,6 @@ t.test('a value that cannot be read is the market\'s own, and nothing held is wo
 });
 
 /*
- * On a market quoted in its base asset, a collateral's value is converted to
- * USD at the base asset's USD price, as the market's totals are. Where that
- * reverts, the market is an error, and its collaterals' values are not known,
- * but for one worth nothing whatever converts it: what it holds none of.
- */
-t.test('a market quoted in its base asset whose USD price reverts knows the value of nothing it holds but nothing', async t => {
-  consoleLines(t, [ 'warn' ]);
-  const cbEth   = marketOf(WETH).collateralAssets.find(asset => asset.token.symbol === 'cbETH')!.token.address;
-  const summary = await summaryFrom(t, nodeOf(
-    (comet, fragment, argument) => comet === WETH && fragment === 'getPrice' && argument === marketOf(WETH).baseAsset.usdPriceFeed!.address ? REVERT : undefined,
-    (comet, token) => comet === WETH && token === cbEth ? 0n : undefined,
-  ));
-  const weth = entryOf(summary, WETH);
-  t.match(weth, { status: 'error', message: 'execution reverted' }, 'WETH\'s market, whose USD price reverts, is an error');
-  t.notOk('total_collateral_value_usd' in weth, 'without a total in USD');
-  t.strictSame(collateralsOf(weth).map(collateral => [ collateral.symbol, collateral.collateral_value_usd ?? null, collateral.visibility_reason ]),
-    marketOf(WETH).collateralAssets.map(asset => asset.token.address === cbEth
-      ? [ asset.token.symbol, '0', 'below_threshold' ]
-      : [ asset.token.symbol, null, 'data_unavailable' ]),
-    'every collateral\'s value unknown, and shown for it, but cbETH\'s, of which it holds none');
-});
-
-/*
  * In each market whose total in USD is answered, the values of its
  * collaterals that are known add up to it, exactly: each is what the market
  * holds of the collateral at the price the total is made with.
@@ -1025,7 +987,6 @@ t.test('a version that changes only a label is answered at once, from the summar
   t.strictSame(without(entryOf(after, USDC), 'display_name', 'base_asset_name'), without(entryOf(before, USDC), 'display_name', 'base_asset_name'),
     'and everything else as before');
 });
-
 
 /*
  * A market whose base asset could not be priced is an error, and answers

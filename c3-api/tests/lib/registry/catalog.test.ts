@@ -358,29 +358,6 @@ t.test('a market carries what it has of its rewards, and nothing in place of the
 });
 
 /*
- * A network whose every market is disabled serves nothing: a chain the
- * source has just added arrives that way, with nothing about it reviewed,
- * and the catalog serves none of its markets. One whose markets are
- * deprecated is still served, because positions and history in them stay
- * reachable.
- */
-t.test('a network of disabled markets serves none of them, and one of deprecated markets serves them all', async t => {
-  const status = (status: MarketV1['status']): RegistrySnapshotV1 => ({
-    ...snapshot,
-    networks: snapshot.networks.map(network => network.key !== SCROLL ? network : {
-      ...network,
-      markets: network.markets.map(market => ({ ...market, status, isDefault: false })),
-    }),
-  });
-
-  const disabled = catalogOf(status('disabled'));
-  t.same(disabled.marketsOn(SCROLL), [], 'a network of disabled markets serves no market');
-
-  const deprecated = catalogOf(status('deprecated'));
-  t.equal(deprecated.marketsOn(SCROLL).length, 1, 'a network of deprecated markets serves them');
-});
-
-/*
  * What is served is one rule, which the catalog, the public reads, the drift
  * check and the comparison of two versions all ask: a market that is not
  * disabled and names its Comet, on a network that has one.

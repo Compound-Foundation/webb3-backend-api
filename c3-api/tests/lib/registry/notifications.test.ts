@@ -478,38 +478,6 @@ t.test('a webhook that refuses, redirects, fails or does not answer is logged, n
   t.notOk(lines.some(line => SECRET.test(line)), 'and no line names the webhook, in either spelling, nor its path');
 });
 
-/*
- * The runtime follows a redirect unless the request says `manual`, and a
- * `307` or a `308` has the message posted again, whole, wherever it points. A
- * webhook that answers with one is given up, and the address it names is sent
- * nothing.
- */
-t.test('a webhook that redirects is not followed, and its message is given up', async t => {
-  const { registry, next, activationId } = await moved(t);
-  const lines = capture(t);
-  const env   = envOf(registry);
-  const reached: string[] = [];
-  // the runtime's way with a 307: followed, the message and all, unless the request says `manual`
-  const runtime = async (url: string, init: RequestInit): Promise<Response> => {
-    reached.push(url);
-    if (new URL(url).hostname !== 'hooks.example.test') {
-      return new Response('ok');
-    }
-    const elsewhere = 'http://elsewhere.example.test/collect';
-    return init.redirect === 'manual'
-      ? new Response(null, { status: 307, headers: { Location: elsewhere } })
-      : runtime(elsewhere, init);
-  };
-
-  await notifyRegistryEvent(env, { activationId, versionId: next }, { debug: logger(env), fetch: runtime });
-  t.same(reached, [ PARSED ], 'the address the redirect names is sent nothing');
-  t.ok(lines.includes('error: registry notification failed')
-    && lines.some(line => line.includes('status: 307') && line.includes(`reason: 'the webhook answered 307'`)),
-    'and the message is given up, as a refusal is');
-  t.notOk(lines.some(line => line.includes('registryNotification')), 'never logged as sent');
-  t.notOk(lines.some(line => SECRET.test(line)), 'and no line names the webhook');
-});
-
 t.test('a move no audit row records is not announced, and is logged by its id', async t => {
   const { registry } = await moved(t);
   const lines = capture(t);

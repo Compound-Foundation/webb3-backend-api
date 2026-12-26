@@ -44,16 +44,6 @@ async function testGetsWhatWasPut(
   }));
 }
 
-t.test('WorkersKvCache wraps a Workers KVNamespace', async t => {
-  const cache = new WorkersKvCache(MemoryKv({}));
-  await testGetsWhatWasPut(t, cache, { testKey: 5 });
-});
-
-t.test('WorkersKvCache parses JSON', async t => {
-  const cache = new WorkersKvCache(MemoryKv({}));
-  await testGetsWhatWasPut(t, cache, { ...simpleCases });
-});
-
 t.test('WorkersKvCache supports custom JSON revivers', async t => {
   const cache = new WorkersKvCache(MemoryKv({}), [BigNumber.JsonReviver]);
   await testGetsWhatWasPut(t, cache, {

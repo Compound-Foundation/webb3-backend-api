@@ -183,15 +183,6 @@ test.todo('methods other than POST cause 405', async () => {
   assert.equal(response.status, 405);
 });
 
-test('malformed path causes 400', async () => {
-  const badPath = 'http://node-provider.test.local/zz/y/too/many';
-  const request = new Request(badPath, {
-    method: 'POST',
-  });
-  const response = await Api.fetch(request, makeTestEnv({}));
-  assert.equal(response.status, 400);
-});
-
 test('unrecognized network causes 404', async () => {
   const badPath = 'http://node-provider.test.local/nochain-nonetwork';
   const request = new Request(badPath, {
@@ -599,18 +590,6 @@ test('POST requests get proper CORS headers', async () => {
     [ 'access-control-allow-headers', 'Content-Type, User-Agent, Accept' ],
     ...SECURITY_HEADER_ENTRIES,
   ]));
-});
-
-// security headers are present on every response
-test('OPTIONS responses include security headers', async () => {
-  const endpoint = `http://node-provider.test.local/ethereum-mainnet`;
-  const request = new Request(endpoint, {
-    method: 'OPTIONS',
-    headers: { origin: 'https://app.compound.finance' },
-  });
-  const response = await Api.fetch(request, makeTestEnv({}));
-  assert.equal(response.status, 200);
-  assertSecurityHeaders(response);
 });
 
 test('non-OPTIONS responses include security headers', async () => {

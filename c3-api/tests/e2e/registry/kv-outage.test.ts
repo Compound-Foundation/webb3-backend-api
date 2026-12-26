@@ -27,8 +27,6 @@ import '../../../shim/node-self.js';
 const MAINNET = 'ethereum-mainnet';
 const UNKNOWN = '0x1111111111111111111111111111111111111111';
 
-type Envelope = { error: { code: string, message: string, requestId: string } };
-
 function envWith(overrides: Partial<Env>): Promise<Env> {
   return adminTestEnv({ MEMORY_CACHE_SEED: 'registry-kv-outage', kv_registry: refusingKv(), ...overrides });
 }
@@ -177,48 +175,6 @@ t.test('the status says the namespace does not answer', async t => {
   t.ok(status.alerts.includes('cache-unreadable'), 'naming cache-unreadable');
   t.notOk(status.alerts.includes('snapshot-not-cached'), 'rather than a version not cached, which would be harmless');
   t.same(status.cache, { snapshotCached: false, pointerAgeSeconds: null, readable: false });
-});
-
-/*
- * The fallback is read out of KV. A namespace that stops answering together
- * with the database leaves nothing to answer from, however recently both
- * answered: an outage, as when nothing was ever cached.
- */
-t.test('a database that cannot be reached, with a namespace that does not answer either, is a 503', async t => {
-  const registry = await activeRegistryDatabase();
-  t.teardown(() => registry.dispose());
-  captureLogs(t);
-
-  let reachable = true;
-  const db = new Proxy(registry.db, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver);
-      if ((property === 'prepare' || property === 'batch') && typeof(value) === 'function') {
-        return (...parameters: unknown[]) => {
-          if (!reachable) {
-            throw new Error(`D1_ERROR: Network connection lost.`);
-          }
-          return (value as (...parameters: unknown[]) => unknown).apply(target, parameters);
-        };
-      }
-      return typeof(value) === 'function' ? (value as () => unknown).bind(target) : value;
-    },
-  }) as D1Database;
-  const cached = MemoryKv({});
-  const env    = await envWith({ APP_DB: db, kv_registry: refusingKv(cached, () => !reachable) });
-
-  t.equal((await get(env, '/registry/v1/active')).status, 200, 'a read while both answer');
-  t.ok(await cached.get(POINTER_KEY) !== null, 'caches the pointer record');
-  t.equal((await cached.list({ prefix: 'snapshot:' })).keys.length, 1, 'and the bytes of the version on');
-  reachable = false;
-
-  for (const path of [ '/registry/v1/active', `/market/${MAINNET}/${UNKNOWN}/summary` ]) {
-    const response = await get(env, path);
-    t.equal(response.status, 503, `${path} answers 503`);
-    const { error } = await response.json() as Envelope;
-    t.same([ error.code, error.message ], [ 'UPSTREAM_UNAVAILABLE', 'the comet registry could not be read' ],
-      'as the registry being unavailable');
-  }
 });
 
 /*

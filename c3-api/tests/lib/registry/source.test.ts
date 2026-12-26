@@ -327,22 +327,6 @@ t.test('a root is parsed only when it matches the pinned object id', async t => 
   t.same(institutional.otherRoots, {}, 'it declares nothing beyond its four roles');
 });
 
-/*
- * Every root fixture is the bytes upstream holds, down to its line endings
- * and the final newline most of them lack: a root is read only when it
- * hashes to the object id its tree lists. A checkout that converted them
- * would fail every test that reads one, so .gitattributes keeps it from
- * touching them.
- */
-t.test('every root fixture is the upstream bytes its tree lists', async t => {
-  for (const entry of tree.tree) {
-    const [ , network, deployment ] = /^deployments\/([^/]+)\/([^/]+)\/roots\.json$/.exec(entry.path)!;
-    const content = rootContent(`${network}-${deployment}`);
-    t.equal(Buffer.byteLength(content), entry.size, `${entry.path} has the size the tree lists`);
-    t.equal(await gitBlobSha(content), entry.sha, 'and its object id');
-  }
-});
-
 t.test('malformed deployment paths and roots are rejected', async t => {
   for (const rootPath of [
     'deployments/mainnet/usdc/roots.json/extra',

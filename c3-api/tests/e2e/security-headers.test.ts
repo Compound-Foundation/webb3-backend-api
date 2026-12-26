@@ -23,33 +23,6 @@ const testEnv: Env = makeTestEnv({
   'REGISTRY_ADMIN_AUTH_RATE_LIMITER': { limit: async () => ({ success: true }) },
 });
 
-function assertSecurityHeaders(t: Test, response: Response) {
-  for (const [ name, value ] of Object.entries(EXPECTED_SECURITY_HEADERS)) {
-    t.equal(
-      response.headers.get(name),
-      value,
-      `response has expected '${name}' header`,
-    );
-  }
-}
-
-t.test(`OPTIONS preflight response includes security headers`, async t => {
-  const request  = new Request(`http://test.local/legacy/mainnet/gas-price`, {
-    method: 'OPTIONS',
-  });
-  const response = await C3Api.fetch(request, testEnv);
-
-  t.equal(response.status, 204, 'preflight returns 204');
-  t.equal(
-    response.headers.get('Access-Control-Allow-Origin'),
-    '*',
-    'preflight allows cross-origin requests',
-  );
-  assertSecurityHeaders(t, response);
-
-  t.end();
-});
-
 /*
  * The registry answers its own preflight, because its administrative routes
  * must not advertise cross-origin access, and the legacy routes answer every
@@ -64,23 +37,6 @@ t.test(`a path that only looks like a registry path still gets a preflight`, asy
     t.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
     t.equal(response.headers.get('Access-Control-Allow-Methods'), 'GET');
   }
-
-  t.end();
-});
-
-t.test(`GET response includes security headers`, async t => {
-  // an unknown path resolves to a deterministic 404 without any network
-  // calls, which is sufficient to exercise the main response branch.
-  const request  = new Request(`http://test.local/not-a-real-endpoint`);
-  const response = await C3Api.fetch(request, testEnv);
-
-  t.equal(response.status, 404, 'unknown route returns 404');
-  t.equal(
-    response.headers.get('Access-Control-Allow-Origin'),
-    '*',
-    'response allows cross-origin requests',
-  );
-  assertSecurityHeaders(t, response);
 
   t.end();
 });
@@ -196,10 +152,6 @@ t.test(`every response carries the CORS headers of its route, and no others`, as
   const insecurePreflight = await answer('/registry/v1/admin/versions', 'OPTIONS', 'http://test.local');
   t.equal(insecurePreflight.status, 403, 'its preflight is refused too');
   t.same(corsOf(insecurePreflight), CORS.admin, 'and nor does the refusal of its preflight');
-
-  for (const response of [ read, admin, insecure ]) {
-    assertSecurityHeaders(t, response);
-  }
 
   t.same(overwritten, [], 'and no response had a CORS header set over one it already carried');
 

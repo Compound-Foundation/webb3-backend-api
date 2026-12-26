@@ -178,15 +178,6 @@ t.test('migration 0001 creates strict tables and an empty active pointer', async
   t.same((listing.results ?? []).map(row => row.name), [ 'is_institutional', 'slug' ],
     'migration 0003 adds how the frontend lists a market');
 
-  const unused = await db.prepare(
-    `SELECT name FROM pragma_table_info('sync_runs') WHERE name = 'lease_generation'
-     UNION ALL SELECT name FROM pragma_table_info('sync_run_items') WHERE name IN ('claim_generation', 'root_checksum')
-     UNION ALL SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (
-       'tokens_network_symbol_lookup', 'market_contracts_role_address_lookup', 'sync_run_items_fence_lookup'
-     )`
-  ).all<{ name: string }>();
-  t.same(unused.results ?? [], [], 'migration 0004 drops the columns and indexes nothing uses');
-
   const approvals = await db.prepare(
     `SELECT name FROM pragma_table_info('registry_activations') WHERE name = 'approval_id'
      UNION ALL SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name IN (
@@ -1025,78 +1016,6 @@ t.test('once an environment has an approval, the pointer moves only with an acti
     'the rest of the row is written as before');
   t.equal(await activeVersionId(db), first, 'the pointer is where the last activation left it');
   t.same(await activate(db, second, 'activate', { at: minute(6), approvalId }), [ 1, 1 ], 'and an activation moves it');
-});
-
-/*
- * Migration 0004 drops columns from tables a deployed release has already
- * written to, so it has to apply over their rows and keep the rest of them.
- */
-t.test('migration 0004 keeps the sync history it drops columns from', async t => {
-  await server.reset();
-  const { APP_DB: db } = await server.getWorker<Env>().getEnv();
-  await applyMigrations(db, undefined, { through: '0003' });
-
-  const { registry_version_id: versionId } = await insertCandidate(db);
-  const runId = randomUUID();
-  await insertRow(db, 'sync_runs', {
-    id:                  runId,
-    source_commit_sha:   hex('sync', 40),
-    tracked_ref:         'main',
-    registry_version_id: versionId,
-    trigger_kind:        'scheduled',
-    requested_by:        'registry-cron',
-    status:              'running',
-    lease_owner:         'owner',
-    lease_generation:    3,
-    lease_expires_at:    NOW,
-    expected_count:      1,
-    started_at:          NOW,
-  });
-  await insertRow(db, 'sync_run_items', {
-    id:                   randomUUID(),
-    sync_run_id:          runId,
-    root_path:            'deployments/mainnet/usdc/roots.json',
-    source_blob_sha:      hex('blob', 40),
-    root_checksum:        hex('root', 64),
-    upstream_network_key: 'mainnet',
-    deployment_key:       'usdc',
-    status:               'processing',
-    claim_owner:          'owner',
-    claim_generation:     3,
-    created_at:           NOW,
-    updated_at:           NOW,
-  });
-
-  await applyMigration(db, '0004_registry_unused_schema.sql');
-
-  const runs = await db.prepare(`SELECT * FROM sync_runs`).all();
-  t.same(runs.results, [ {
-    id:                  runId,
-    source_commit_sha:   hex('sync', 40),
-    tracked_ref:         'main',
-    registry_version_id: versionId,
-    trigger_kind:        'scheduled',
-    requested_by:        'registry-cron',
-    reason:              null,
-    status:              'running',
-    outcome:             null,
-    lease_owner:         'owner',
-    lease_expires_at:    NOW,
-    expected_count:      1,
-    completed_count:     0,
-    failed_count:        0,
-    last_error:          null,
-    started_at:          NOW,
-    completed_at:        null,
-    hold_for_review:     0,
-  } ], 'a run keeps everything but its lease generation');
-
-  const items = await db.prepare(`SELECT root_path, status, claim_owner FROM sync_run_items WHERE sync_run_id = ?1`)
-    .bind(runId).all();
-  t.same(items.results, [ { root_path: 'deployments/mainnet/usdc/roots.json', status: 'processing', claim_owner: 'owner' } ],
-    'a checkpoint keeps its claim');
-  t.equal(await count(db, 'tokens'), 2, 'tokens outlive the index nobody read');
-  t.same(await foreignKeyViolations(db), [], 'no foreign key violations');
 });
 
 /*

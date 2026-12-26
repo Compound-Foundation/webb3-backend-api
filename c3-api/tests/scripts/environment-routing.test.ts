@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { runScript } from '../util/run-script.js';
+
 /*
  * REGISTRY_RUNBOOK.md runs this before a token is sent to the environment's
  * address: it reads, with the login Wrangler uses, how Cloudflare routes the
@@ -131,8 +133,31 @@ const BASE = `http://127.0.0.1:${(server.address() as AddressInfo).port}/client/
 
 const OAUTH = JSON.stringify({ type: 'oauth', token: 'the-login-token' });
 
+type Run = (env: Record<string, string | undefined>) => Promise<{ status: number | null, stdout: string, stderr: string }>;
+
+// the script in a process of its own, as the runbook runs it
+const spawned: Run = async env => {
+  const child = spawn(process.execPath, [ '--import', pathToFileURL(hook).href, SCRIPT ], { cwd, env });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += String(chunk); });
+  child.stderr.on('data', chunk => { stderr += String(chunk); });
+  const status = await new Promise<number | null>(resolve => child.on('close', code => resolve(code)));
+  return { status, stdout, stderr };
+};
+
+// the script in this process, its requests sent on by the same module
+const here: Run = async env => {
+  const real = globalThis.fetch;
+  await import(`${pathToFileURL(hook).href}?run=${env['FAKE_CALLS']}`);
+  try {
+    return await runScript(SCRIPT, cwd, env);
+  } finally {
+    globalThis.fetch = real;
+  }
+};
+
 // null for no login, or no ENVIRONMENT; shell, the variables a shell would add
-async function check(given: Cloudflare, auth: string | null = OAUTH, environment: string | null = 'production', api: string | null = null, shell: Record<string, string> = {})
+async function check(given: Cloudflare, auth: string | null = OAUTH, environment: string | null = 'production', api: string | null = null, shell: Record<string, string> = {}, run = here)
   : Promise<{ status: number | null, stdout: string, stderr: string, requests: Request[], npx: string, origins: string[] }> {
   state = given;
   requests = [];
@@ -158,11 +183,7 @@ async function check(given: Cloudflare, auth: string | null = OAUTH, environment
   if (auth !== null) {
     env['FAKE_AUTH'] = auth;
   }
-  const child = spawn(process.execPath, [ '--import', pathToFileURL(hook).href, SCRIPT ], { cwd, env });
-  let stdout = '', stderr = '';
-  child.stdout.on('data', chunk => { stdout += String(chunk); });
-  child.stderr.on('data', chunk => { stderr += String(chunk); });
-  const status = await new Promise<number | null>(resolve => child.on('close', code => resolve(code)));
+  const { status, stdout, stderr } = await run(env);
   return { status, stdout, stderr, requests: [ ...requests ], npx: readFileSync(calls, 'utf8'), origins: readFileSync(origins, 'utf8').split('\n').filter(line => line !== '') };
 }
 
@@ -190,6 +211,13 @@ t.test('a custom domain that runs the environment\'s Worker alone is taken', asy
   t.equal(taken.npx, 'wrangler auth token --json --env production | logs false log\n',
     'as `npx wrangler auth token --json --env production` gives it, with Wrangler writing no log file');
   t.notMatch(taken.stdout + taken.stderr, /the-login-token/, 'and never prints it');
+
+  const own = await check(cloudflare(), OAUTH, 'production', null, {}, spawned);
+  t.equal(own.status, 0, 'and so does a process of its own, as the runbook runs it');
+  t.match(own.stdout, /^https:\/\/api\.example\.com: its custom domain is fixture-api's, /, 'saying the same');
+  const ownRefused = await check(cloudflare({ domains: { [ACCOUNT]: [] } }), OAUTH, 'production', null, {}, spawned);
+  t.equal(ownRefused.status, 1, 'which refuses the same way');
+  t.equal(ownRefused.stdout, '', 'and prints nothing');
 
   const same = await check(cloudflare(), OAUTH, 'production', 'https://api.example.com');
   t.equal(same.status, 0, 'an API already set to the address passes');

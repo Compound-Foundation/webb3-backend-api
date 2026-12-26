@@ -490,30 +490,6 @@ t.test(`transaction history`, async t => {
     t.equal(tx.initiated_by.display_name, 'Compound V3 Position Migrator');
   });
 
-  t.skip('Test on Account#7 0x0cC5A715b06C8eCe9F2fa49Cdc75750539255779 that got liquidated', async t => {
-    const accountAddress = '0x0cC5A715b06C8eCe9F2fa49Cdc75750539255779';
-    const limit = 15;
-    const testUrl = `http://test.local/account/${accountAddress}/transaction_history?limit=${limit}`;
-    const request = new Request(testUrl);
-    const response = await C3Api.fetch(request, testEnv);
-    t.equal(response.status, 200, `the history is answered, not refused`);
-    t.ok(response.body, `response has no body`);
-
-    // non-null assert (!) is safe because of the t.ok(response.body) above.
-    const responseJson = await streamInto.json(response.body! as any);
-    // This account first batch should contains 15 transactions and all from polygon network from the block number specified above
-    const { items } = responseJson as any;
-
-    // Check on first item that contain liquidation actions
-    const liquidatedItem = items[0];
-    t.equal(liquidatedItem.actions.length, 3, `liquidatedItem should have 3 actions: AbsorbCollateral, AbsorbDebt, Refund`);
-    t.equal(liquidatedItem.actions[0].action_type, 'Seized', `liquidatedItem first action should be AbsorbCollateral`);
-    t.equal(liquidatedItem.actions[1].action_type, 'Repay', `liquidatedItem second action should be AbsorbDebt`);
-    t.equal(liquidatedItem.actions[1].amount, '15162200.699302', `repay amount should be 15162200.699302`);
-    t.equal(liquidatedItem.actions[2].action_type, 'Refund', `liquidatedItem third action should be Refund`);
-    t.equal(liquidatedItem.actions[2].amount, '3527137.214037', `refund amount should be 3527137.214037`);
-  });
-
   /*
    * If we're supposed to regenerate the cache seed, write all the cache
    * entries beginning with 'eth' to the cache seed.
