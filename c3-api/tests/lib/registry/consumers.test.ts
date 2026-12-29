@@ -12,13 +12,14 @@ import { enrichTransactionHistoryItem, isBulker } from '../../../lib/computation
 import { rawTransactionHistoryItems, tokenSymbol } from '../../../lib/computations/account/raw-transaction-history-items.js';
 import { accountRewards } from '../../../lib/computations/account/account-rewards.js';
 import { baseAssetLabel, marketRewards } from '../../../lib/computations/market/market-rewards.js';
-import { usdBasePriceFeedFor } from '../../../lib/computations/rewards/base-price-feed.js';
+import { convertsRewardPriceToUsd, usdBasePriceFeedFor } from '../../../lib/computations/rewards/base-price-feed.js';
 import type * as account from '../../../lib/computations/account.js';
 import type * as comet from '../../../lib/computations/comet.js';
 import type * as market from '../../../lib/computations/market.js';
 import type * as rewards from '../../../lib/computations/rewards.js';
 import { lookupInWellKnown, withRegistryContracts } from '../../../lib/well-known/contracts/utils.js';
-import { Comet } from '../../../lib/well-known/contracts/types.js';
+import { Comet, ContractTypeTag, ERC20, PriceFeed, TokenLike } from '../../../lib/well-known/contracts/types.js';
+import * as KnownNetwork from '../../../lib/well-known/networks/network.js';
 import * as Constant from '../../../lib/constants.js';
 import * as Compute from '../../../lib/symbolic/computation.js';
 import * as Evaluator from '../../../lib/symbolic/evaluator.js';
@@ -31,14 +32,14 @@ import type { Catalog } from '../../../src/registry/catalog.js';
 import { describeRegistryTargets, knownGovernanceContracts } from '../../../src/governance-handlers/proposals.js';
 import { getProposalVoteReceipts, type VoteReceiptsResponseData } from '../../../src/governance-handlers/proposal-vote-receipts.js';
 import { describeContractCallForHumans, contractForLocation } from '../../../lib/well-known/contracts/utils.js';
+import { setConfigurationFunctionArgTypes } from '../../../lib/well-known/signatures.js';
 import { defaultAbiCoder } from '@ethersproject/abi';
-import { rewardGroups } from '../../../src/account-handlers/rewards.js';
+import { rewardGroups, rewardsInclusion, rewardsSummary } from '../../../src/account-handlers/rewards.js';
 import type { MarketRouteData } from '../../../src/router.js';
-import {
-  streamEventsOf,
-  streamKeyOf,
-} from '../../../src/transaction-history-handler/transaction-history-items-handler.js';
+import { streamEventsOf, streamKeyOf } from '../../../src/transaction-history-handler/cursor.js';
 
+import { consoleLines } from '../../util/console.js';
+import { evaluatorOver, stub } from '../../util/evaluator.js';
 import { fixtureCatalog, loadRegistrySnapshotFixture } from '../../util/registry-fixture.js';
 import { fakeNode } from '../../util/fake-node.js';
 
@@ -103,6 +104,70 @@ t.test('account rewards are grouped by the rewards contract that holds them', as
   t.equal(none[0]!.contracts.length, 3, 'a market whose account rewards are off is left out');
 });
 
+/*
+ * The rewards contract says, at the latest block, which token it pays for a
+ * market; what an account is owed is read, scaled, priced and labelled as the
+ * token the version describes. They are read only where the two are one.
+ */
+t.test('an account\'s rewards are read only in the token the version describes', async t => {
+  const usdc  = catalog.marketAt(MAINNET, USDC)!.comet;
+  const COMP  = '0xc00e94Cb662C3520282E6f5717214004A7f26888';
+  const OTHER = '0x2222222222222222222222222222222222222222';
+
+  t.equal(rewardsInclusion(usdc, Eth.NullAddress), 'none', 'a market the contract pays nothing for is left out');
+  t.equal(rewardsInclusion(usdc, COMP as never), 'read', 'one that pays the token the version describes is read');
+
+  const warnings = consoleLines(t, [ 'warn' ]);
+  const mismatch = rewardsInclusion(usdc, OTHER as never);
+  rewardsInclusion(usdc, OTHER as never);
+  t.same(mismatch, {
+    chainId: 1,
+    comet:   { address: usdc.address },
+    status:  'error',
+    message: `the rewards contract pays ${OTHER}, not the COMP the registry version describes`,
+  }, 'one that pays another token is answered as a market whose rewards cannot be valued');
+  t.equal(warnings.length, 1, 'and named in the log once a minute, however often it is asked for');
+  t.match(warnings[0], /^reward token differs from the registry: 0xc3d688B66703497DAA19211EEdff47f25384cdc3 on ethereum-mainnet pays 0x2{40}/);
+});
+
+/*
+ * The route over every market of the fixture's one rewards contract: a market
+ * the contract pays nothing for is left out, one it pays the described token
+ * for is read, and one it pays another token for is answered as an error.
+ */
+t.test('the account rewards route reconciles each market\'s reward token with the version', async t => {
+  const OTHER = '0x2222222222222222222222222222222222222222';
+  const COMP  = '0xc00e94Cb662C3520282E6f5717214004A7f26888';
+  const paid: Record<string, string> = { [USDC]: COMP, [WETH]: OTHER, [USDT]: Eth.NullAddress, [WBTC]: COMP };
+  const read: string[] = [];
+  const evaluator = evaluatorOver({
+    ethGetBlock:            stub(() => ({ number: 23_500_000, timestamp: 1_790_000_000 })),
+    // every other market of the fixture, Base's, is paid nothing here
+    getRewardConfigsSleuth: stub(({ cometMarkets }) => cometMarkets.map((comet: any) => ({
+      cometAddress: comet.address,
+      rewardConfig: { rewardToken: paid[comet.address.toLowerCase()] ?? Eth.NullAddress, rescaleFactor: 1, shouldUpscale: true },
+    }))),
+    accountRewards:         stub(({ contract }) => {
+      read.push(contract.address.toLowerCase());
+      const amount = BigFixnum.from({ value: 1 });
+      return { status: 'success', chainId: 1, comet: { address: contract.address }, amountOwed: amount, walletBalance: amount, supplyBalance: amount, borrowBalance: amount };
+    }),
+  });
+
+  t.capture(console, 'warn');
+  const answer = await (await rewardsSummary(
+    { apiHost: '', nodeHost: '', nodeKey: '', account: '0x1111111111111111111111111111111111111111', catalog },
+    { evaluator } as never,
+  )).json() as Array<{ comet: { address: string }, status: string, message?: string }>;
+
+  t.same(read.sort(), [ USDC, WBTC ].sort(), 'the amounts of the markets paying the token the version describes are read');
+  t.same(answer.map(entry => [ entry.comet.address.toLowerCase(), entry.status ]).sort(), [
+    [ USDC, 'success' ], [ WBTC, 'success' ], [ WETH, 'error' ],
+  ].sort(), 'the market paying another token is an error, and the one paying nothing is left out');
+  t.match(answer.find(entry => entry.status === 'error'), { chain_id: 1, message: /pays 0x2{40}, not the COMP/ },
+    'in the envelope of a market whose rewards cannot be valued, naming the token it pays');
+});
+
 t.test('transaction history streams are the markets the version serves history for', async t => {
   const streams = streamEventsOf(catalog);
 
@@ -140,8 +205,8 @@ t.test('the base price feed of a rewards APR follows the unit of the reward feed
 
   t.equal(usdBasePriceFeedFor(usdc), null, 'a USD-quoted market needs no conversion');
   t.equal(usdBasePriceFeedFor(weth), null, 'nor does one whose reward feed is quoted in its base asset');
-  t.equal(usdBasePriceFeedFor(wbtc)?.address, '0xf4030086522a5beea4988f8ca5b36dbc97bee88c',
-    'a USD reward feed against a base-quoted market converts through the USD feed');
+  // which feed that is, the APR's own test reads (rewards-apr.test.ts)
+  t.not(usdBasePriceFeedFor(wbtc), null, 'a USD reward feed against a base-quoted market converts through the USD feed');
 });
 
 /*
@@ -233,12 +298,13 @@ t.test('a computation takes only a Comet the registry materialized', async t => 
 
   const taken = [
     marketOf<comet.AssetPrice>(usdc),
+    marketOf<comet.BasePrice>(usdc),
     marketOf<comet.BaseUsdPrice>(usdc),
+    marketOf<comet.CometBasePrice>(usdc),
     marketOf<market.Collaterals>(usdc),
     marketOf<market.MarketSummary>(usdc),
     marketOf<market.MarketDaySummary>(usdc),
     marketOf<market.MarketMinutelySummary>(usdc),
-    marketOf<market.VersionedCollaterals>(usdc),
     marketOf<market.MarketLatestSummary>(usdc),
     marketOf<market.HistoricalMarketDaySummaries>(usdc),
     marketOf<market.MarketRewards>(usdc),
@@ -247,6 +313,7 @@ t.test('a computation takes only a Comet the registry materialized', async t => 
     marketOf<rewards.RewardsSummary>(usdc),
     marketOf<account.AccountRewards>(usdc),
     argumentOf<typeof usdBasePriceFeedFor>(usdc),
+    argumentOf<typeof convertsRewardPriceToUsd>(usdc),
     argumentOf<typeof baseAssetLabel>(usdc),
     routedTo(usdc),
   ];
@@ -269,9 +336,13 @@ t.test('a computation takes only a Comet the registry materialized', async t => 
   });
   // @ts-expect-error the price of a collateral is read at the scale the version states
   marketOf<comet.AssetPrice>(constant);
-  // @ts-expect-error the base asset's USD price is read through the feed the version's quote calls for
+  // @ts-expect-error the base price through the feed the version names
+  marketOf<comet.BasePrice>(constant);
+  // @ts-expect-error and its USD price through the feed the version's quote calls for
   marketOf<comet.BaseUsdPrice>(constant);
-  // @ts-expect-error and every price of a market's collateral is
+  // @ts-expect-error and through the feed the Comet names for it, at the scale its version states
+  marketOf<comet.CometBasePrice>(constant);
+  // @ts-expect-error and every collateral of a market is the version's, priced as it says
   marketOf<market.Collaterals>(constant);
   // @ts-expect-error so a market summary prices with its version
   marketOf<market.MarketSummary>(constant);
@@ -279,8 +350,6 @@ t.test('a computation takes only a Comet the registry materialized', async t => 
   marketOf<market.MarketDaySummary>(constant);
   // @ts-expect-error
   marketOf<market.MarketMinutelySummary>(constant);
-  // @ts-expect-error a market's collateral is listed as the version describes it
-  marketOf<market.VersionedCollaterals>(constant);
   // @ts-expect-error and the summary of the latest block reports it so
   marketOf<market.MarketLatestSummary>(constant);
   // @ts-expect-error
@@ -297,6 +366,8 @@ t.test('a computation takes only a Comet the registry materialized', async t => 
   marketOf<rewards.RewardsSummary>(constant);
   // @ts-expect-error
   argumentOf<typeof usdBasePriceFeedFor>(constant);
+  // @ts-expect-error
+  argumentOf<typeof convertsRewardPriceToUsd>(constant);
   // @ts-expect-error
   argumentOf<typeof baseAssetLabel>(constant);
   // @ts-expect-error and a market route is handed nothing else
@@ -590,7 +661,11 @@ t.test('history is keyed by what it reads of a market, not by everything the mar
   t.not(await enrichedKey(resymboled), await enrichedKey(catalog), 'but not a new symbol, which it shows');
 });
 
-// what the constants name: the protocol's contracts and the tokens, no market
+/*
+ * What the constants name: the protocol's contracts and no market, and of the
+ * tokens and feeds COMP, WETH on Ethereum, Optimism and Base, V2's tokens,
+ * Arbitrum's USDC.e, and those of Ethereum they write in lowercase.
+ */
 const COMP       = (Eth.wellKnownContractsByNetwork[MAINNET] as any)['COMP']['default'].address as string;
 const TIMELOCK   = (Eth.wellKnownContractsByNetwork[MAINNET] as any)['Timelock']['default'].address as string;
 const USDC_TOKEN = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
@@ -678,7 +753,8 @@ t.test('a page with no action never reads the registry', async t => {
 /*
  * A proposal names a market whatever the version says of it: it sets one up
  * before the version serves it, and retires one the version no longer
- * serves. A market the version holds disabled is named as a served one is; a
+ * serves. A market the version holds disabled is named as a served one is,
+ * unless another market lists its Comet, which is then named as that token; a
  * Comet the version does not hold stays an address, and so does every market
  * while the registry cannot be read.
  */
@@ -711,6 +787,36 @@ t.test('a market the version holds without serving it is named all the same', as
   t.equal(await titleFrom(async () => unheld), unnamed, 'which a Comet the version does not hold keeps');
   t.equal(await titleFrom(async () => { throw new Error('D1 is down'); }), unnamed,
     'as does every market while the registry cannot be read');
+});
+
+/*
+ * The proposals that configured a market the version no longer serves keep
+ * naming what it holds: its tokens and feeds are named as a served market's
+ * are, a token at the scale the version read. XAUt, at 6 decimals, and its
+ * feed are the USDT market's alone.
+ */
+t.test('a market the version holds without serving it names its tokens and feeds too', async t => {
+  const usdt    = snapshot.networks.find(network => network.chainId === 1)!.markets.find(market => market.deploymentKey === 'usdt')!;
+  const xaut    = usdt.collateralAssets.find(asset => asset.token.symbol === 'XAUt')!;
+  // checksummed, as the version links them
+  const XAUT      = '0x68749665FF8D2d112Fa859AA293F07A622782F38';
+  const XAUT_FEED = '0x214eD9Da11D2fbe465a6fc601a91E62EbEc1a0D6';
+  const cUSDTv3   = catalog.marketAt(MAINNET, USDT)!.comet.address;
+
+  const configurator = (Object.values((Eth.wellKnownContractsByNetwork[MAINNET] as any)['Configurator'])[0] as { address: string }).address;
+  const cap  = describedByConstants(configurator, 'updateAssetSupplyCap(address,address,uint128)',
+    defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ USDT, xaut.token.address, 2_500_000_000_000n ]));
+  const feed = describedByConstants(configurator, 'updateAssetPriceFeed(address,address,address)',
+    defaultAbiCoder.encode([ 'address', 'address', 'address' ], [ USDT, xaut.token.address, xaut.priceFeed.address ]));
+  t.match(cap.title, new RegExp(`^Set supply cap for ${XAUT} on ${cUSDTv3} .* to 0\\.0000025$`),
+    'the constants alone leave XAUt its address, and write its cap at 18 decimals');
+
+  const disabled = catalogOf(withMarket('usdt', market => ({ ...market, status: 'disabled' })));
+  t.equal(await readsDescribing([ cap, feed ], async () => disabled), 1, 'the registry is read once');
+  t.match(cap.title,
+    new RegExp(`^Set supply cap for \\[XAUt\\]\\(https://etherscan\\.io/address/${XAUT}\\) on \\[cUSDTv3\\]\\(.* to 2500000\\.00$`),
+    'a disabled market names its collateral, at the 6 decimals the version read');
+  t.ok(feed.title.endsWith(`, "[PriceFeed](https://etherscan.io/address/${XAUT_FEED})")`), 'and the feed it reads');
 });
 
 /*
@@ -872,6 +978,522 @@ t.test('registry markets are merged into the contracts governance decodes agains
 });
 
 /*
+ * A proposal that lists a collateral, or changes one, names a token and a
+ * feed only the version may describe, and states a cap in the token's own
+ * units. The merge carries every token and feed of a market, at the scale the
+ * version read from the chain.
+ */
+t.test('a proposal names the collateral and the feeds the version describes, at their scale', async t => {
+  // digits only, so that checksumming leaves them as they are
+  const LISTED      = '0x5555555555555555555555555555555555555555';
+  const LISTED_FEED = '0x6666666666666666666666666666666666666666';
+  const UNKNOWN     = '0x7777777777777777777777777777777777777777';
+  const listed = catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market => market.deploymentKey !== 'usdc' ? market : {
+        ...market,
+        collateralAssets: [ ...market.collateralAssets, {
+          assetIndex: market.collateralAssets.length,
+          token:      { address: LISTED, symbol: 'LST', name: 'A collateral listed after this build', decimals: 6 },
+          priceFeed:  { address: LISTED_FEED, decimals: 8 },
+        } ],
+      }),
+    }),
+  });
+  const merged = withRegistryContracts(Eth.wellKnownContractsByNetwork, listed.markets());
+  const titleOf = (
+    network: typeof MAINNET | 'base-mainnet',
+    contracts: typeof merged,
+    target: string,
+    signature: string,
+    data: string,
+  ) => describeContractCallForHumans(
+    contractForLocation({ network, address: target as never }, contracts) as never,
+    signature, data, BigFixnum.from({ value: 0 }), contracts,
+  ).title;
+  const configuratorOf = (network: typeof MAINNET | 'base-mainnet') =>
+    (Object.values((Eth.wellKnownContractsByNetwork[network] as any)['Configurator'])[0] as { address: string }).address;
+
+  const cap    = 'updateAssetSupplyCap(address,address,uint128)';
+  const capped = defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ USDC, LISTED, 2_500_000_000_000n ]);
+  t.match(titleOf(MAINNET, Eth.wellKnownContractsByNetwork as never, configuratorOf(MAINNET), cap, capped),
+    new RegExp(`Set supply cap for ${LISTED} .* to 0\\.0000025$`), 'the constants alone name it by its address, at 18 decimals');
+  t.match(titleOf(MAINNET, merged, configuratorOf(MAINNET), cap, capped),
+    new RegExp(`Set supply cap for \\[LST\\]\\(https://etherscan\\.io/address/${LISTED}\\) .* to 2500000\\.00$`),
+    'the version names it, at its own 6 decimals');
+
+  const refed = defaultAbiCoder.encode([ 'address', 'address', 'address' ], [ USDC, LISTED, LISTED_FEED ]);
+  t.match(titleOf(MAINNET, merged, configuratorOf(MAINNET), 'updateAssetPriceFeed(address,address,address)', refed),
+    new RegExp(`"\\[PriceFeed\\]\\(https://etherscan\\.io/address/${LISTED_FEED}\\)"\\)$`),
+    'and a feed only the version describes is named as the constants name theirs');
+
+  /*
+   * Listing a collateral adds a token neither source knows yet: its
+   * configuration states the scale the cap is in, and a Comet refuses one
+   * the token does not report.
+   */
+  const added = defaultAbiCoder.encode(
+    [ 'address', 'tuple(address,address,uint8,uint64,uint64,uint64,uint128)' ],
+    [ USDC, [ UNKNOWN, LISTED_FEED, 8, 0, 0, 0, 50_000_000_000n ] ],
+  );
+  t.match(titleOf(MAINNET, merged, configuratorOf(MAINNET), 'addAsset(address,(address,address,uint8,uint64,uint64,uint64,uint128))', added),
+    /\*\*supplyCap\*\*: 500\.00/, 'a new asset\'s cap is read at the decimals its configuration states');
+
+  const BASE_AERO = '0x784efeb622244d2348d4f2522f8860b96fbece89';
+  const CBBTC     = '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf';
+  const onBase    = defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ BASE_AERO, CBBTC, 1_000_000_000n ]);
+  t.match(titleOf('base-mainnet', Eth.wellKnownContractsByNetwork as never, configuratorOf('base-mainnet'), cap, onBase),
+    new RegExp(`Set supply cap for ${CBBTC} .* to 0\\.000000001$`), 'the constants alone leave cbBTC on Base its address, and a cap of ten of it a billionth');
+  t.match(titleOf('base-mainnet', merged, configuratorOf('base-mainnet'), cap, onBase),
+    new RegExp(`Set supply cap for \\[cbBTC\\]\\(https://basescan\\.org/address/${CBBTC}\\) .* to 10\\.00$`),
+    'the version names it, and its 8 decimals write the cap as ten');
+});
+
+/*
+ * The version holds a token as its contract reports it. At 0 decimals, a cap
+ * or an amount of it is in whole tokens, and its symbol may hold a character
+ * Markdown reads in the text of a link, an entity or a line break.
+ */
+t.test('a token at 0 decimals keeps its scale, and Markdown in its symbol is escaped', async t => {
+  // digits only, so that checksumming leaves them as they are
+  const LISTED      = '0x8888888888888888888888888888888888888888';
+  const LISTED_FEED = '0x9999999999999999999999999999999999999999';
+  const ENTITY      = '0x6666666666666666666666666666666666666666';
+  const ENTITY_FEED = '0x7777777777777777777777777777777777777777';
+  const listed = catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market => market.deploymentKey !== 'usdc' ? market : {
+        ...market,
+        collateralAssets: [ ...market.collateralAssets, {
+          assetIndex: market.collateralAssets.length,
+          token:      { address: LISTED, symbol: 'USD*Plus*', name: 'A collateral of whole tokens', decimals: 0 },
+          priceFeed:  { address: LISTED_FEED, decimals: 8 },
+        }, {
+          assetIndex: market.collateralAssets.length + 1,
+          token:      { address: ENTITY, symbol: 'USD&amp;Plus\r\nTwo', name: 'A collateral named with an entity', decimals: 18 },
+          priceFeed:  { address: ENTITY_FEED, decimals: 8 },
+        } ],
+      }),
+    }),
+  });
+  const merged  = withRegistryContracts(Eth.wellKnownContractsByNetwork, listed.markets());
+  const titleOf = (target: string, signature: string, data: string, wei = 0n) => describeContractCallForHumans(
+    contractForLocation({ network: MAINNET, address: target as never }, merged) as never,
+    signature, data, BigFixnum.from({ value: wei, decimals: 18 }), merged,
+  ).title;
+  const constants    = Eth.wellKnownContractsByNetwork[MAINNET] as any;
+  const configurator = (Object.values(constants['Configurator'])[0] as { address: string }).address;
+  const router       = constants['ArbitrumGatewayRouter']['default'].address as string;
+  const cUSDCv3      = listed.marketAt(MAINNET, USDC)!.comet.address;
+  const LINK         = `[USD\\*Plus\\*](https://etherscan.io/address/${LISTED})`;
+
+  t.equal(titleOf(configurator, 'updateAssetSupplyCap(address,address,uint128)',
+    defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ USDC, LISTED, 500n ])),
+    `Set supply cap for ${LINK} on [cUSDCv3](https://etherscan.io/address/${cUSDCv3}) via [Configurator](https://etherscan.io/address/${configurator}) to 500.00`,
+    'a cap of 500 whole tokens is 500, under its symbol with Markdown escaped');
+  t.equal(titleOf(router, 'outboundTransferCustomRefund(address,address,address,uint256,uint256,uint256,bytes)',
+    defaultAbiCoder.encode([ 'address', 'address', 'address', 'uint256', 'uint256', 'uint256', 'bytes' ],
+      [ LISTED, RECIPIENT, RECIPIENT, 500n, 0n, 0n, '0x' ])),
+    `Bridge 500 ${LINK} tokens over Arbitrum to ${RECIPIENT}`,
+    'and so is an amount of it bridged');
+  t.equal(titleOf(LISTED, '', '0x', 10n ** 18n), `1.0 ETH to ${LINK}`, 'and its name where a proposal sends it ETH');
+  t.equal(titleOf(LISTED, '_reduceReserves(uint256)', defaultAbiCoder.encode([ 'uint256' ], [ 500n ])), `Reduce reserves of ${LINK}`,
+    'and where a proposal reduces its reserves, as a V2 market\'s are reduced');
+  t.equal(titleOf(ENTITY, '', '0x', 10n ** 18n), `1.0 ETH to [USD\\&amp;Plus Two](https://etherscan.io/address/${ENTITY})`,
+    'an entity is escaped too, so it shows as the contract reports it, and a line break is written as a space');
+});
+
+/*
+ * A contract one market lists as a token and another prices by is one entry
+ * of the contracts governance names: it is named as the token, at its scale,
+ * whichever market the version holds first, and where the market that lists
+ * it is disabled.
+ */
+t.test('a contract listed as a token and as a price feed is named as the token', async t => {
+  // digits only, so that checksumming leaves them as they are
+  const PRICED    = '0x2222222222222222222222222222222222222222';
+  const DUAL      = '0x4444444444444444444444444444444444444444';
+  const DUAL_FEED = '0x3333333333333333333333333333333333333333';
+  const asset = (market: MarketV1, address: `0x${string}`, symbol: string, decimals: number, priceFeed: `0x${string}`) => ({
+    ...market,
+    collateralAssets: [ ...market.collateralAssets, {
+      assetIndex: market.collateralAssets.length,
+      token:      { address, symbol, name: symbol, decimals },
+      priceFeed:  { address: priceFeed, decimals: 8 },
+    } ],
+  });
+  // the USDC market prices a collateral by DUAL, and the WETH market lists DUAL itself, at 6 decimals
+  const dual = (wethStatus: MarketV1['status']) => catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market =>
+        market.deploymentKey === 'usdc' ? asset(market, PRICED, 'PRICED', 18, DUAL)
+        : market.deploymentKey === 'weth' ? { ...asset(market, DUAL, 'DUAL', 6, DUAL_FEED), status: wethStatus }
+        : market),
+    }),
+  });
+  const configurator = (Object.values((Eth.wellKnownContractsByNetwork[MAINNET] as any)['Configurator'])[0] as { address: string }).address;
+  const capOfDual    = () => describedByConstants(configurator, 'updateAssetSupplyCap(address,address,uint128)',
+    defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ WETH, DUAL, 500_000_000n ]));
+  const titleOf = (merged: typeof Eth.wellKnownContractsByNetwork, signature: string, data: string) => describeContractCallForHumans(
+    contractForLocation({ network: MAINNET, address: configurator as never }, merged) as never,
+    signature, data, BigFixnum.from({ value: 0 }), merged,
+  ).title;
+  const LINK = `[DUAL](https://etherscan.io/address/${DUAL})`;
+  const CAP  = new RegExp(`^Set supply cap for \\[DUAL\\]\\(https://etherscan\\.io/address/${DUAL}\\) on .* to 500\\.00$`);
+
+  const markets = dual('enabled').markets();
+  t.ok(markets.findIndex(({ comet }) => comet.address.toLowerCase() === USDC)
+     < markets.findIndex(({ comet }) => comet.address.toLowerCase() === WETH), 'the version holds the USDC market first');
+  for (const [ order, merged ] of [
+    [ 'after the market that prices by it', withRegistryContracts(Eth.wellKnownContractsByNetwork, markets) ],
+    [ 'before it', withRegistryContracts(Eth.wellKnownContractsByNetwork, [ ...markets ].reverse()) ],
+  ] as const) {
+    t.match(titleOf(merged, 'updateAssetSupplyCap(address,address,uint128)', capOfDual().data), CAP,
+      `listed ${order}, a cap of it names the token, at its 6 decimals`);
+    t.ok(titleOf(merged, 'updateAssetPriceFeed(address,address,address)',
+      defaultAbiCoder.encode([ 'address', 'address', 'address' ], [ USDC, PRICED, DUAL ])).endsWith(`, "${LINK}")`),
+      `listed ${order}, so does the feed a market prices by`);
+  }
+
+  const cap = capOfDual();
+  t.equal(await readsDescribing([ cap ], async () => dual('disabled')), 1, 'the registry is read once');
+  t.match(cap.title, CAP, 'a disabled market that lists it names it as the token too');
+});
+
+/*
+ * A market's Comet is a token too, at the decimals of its base asset, which
+ * it carries, and another market may list it as a collateral. A cap of it,
+ * and an amount of it transferred or approved to a bridge, is written at
+ * that scale however the version holds the two markets, and in either order:
+ * named as the market where the version serves it, or where it holds it
+ * disabled and no market lists it, and as the token where it holds it
+ * disabled and another market lists it. A transfer of uint256's maximum,
+ * which the Comet reads as the whole balance, is shown as it was made. A
+ * price feed at the Comet's address gives way to it: a version may state the
+ * Comet by mistake as the replacement of a remap, or as a market's USD or
+ * reward feed, since a Comet has decimals too.
+ */
+t.test('an amount of a Comet is written at its base asset\'s scale, whoever lists it', async t => {
+  // digits only, so that checksumming leaves it as it is
+  const LISTED_FEED = '0x1111111111111111111111111111111111111111';
+  // the WETH market lists the USDC market's Comet, at the 6 decimals of USDC
+  const listing = (usdc: MarketV1['status'], weth: MarketV1['status'], reversed = false, lists = true) => catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: (reversed ? [ ...network.markets ].reverse() : network.markets).map(market =>
+        market.deploymentKey === 'usdc' ? { ...market, status: usdc }
+        : market.deploymentKey === 'weth' ? {
+          ...market,
+          status: weth,
+          collateralAssets: !lists ? market.collateralAssets : [ ...market.collateralAssets, {
+            assetIndex: market.collateralAssets.length,
+            token:      { address: USDC, symbol: 'COMET', name: 'Compound USDC', decimals: 6 },
+            priceFeed:  { address: LISTED_FEED, decimals: 8 },
+          } ],
+        }
+        : market),
+    }),
+  });
+  const constants    = Eth.wellKnownContractsByNetwork[MAINNET] as any;
+  const configurator = (Object.values(constants['Configurator'])[0] as { address: string }).address;
+  // the bridge an approval is to, by the chain it bridges to
+  const bridges = [
+    [ 'Polygon',  constants['PolygonErc20Predicate']['default'].address as string ],
+    [ 'Arbitrum', constants['ArbitrumERC20Gateway']['default'].address as string ],
+    [ 'Optimism', constants['OptimismL1StandardBridge']['default'].address as string ],
+    [ 'Base',     constants['BaseL1StandardBridge']['default'].address as string ],
+  ] as const;
+  const WHOLE        = (2n ** 256n - 1n).toString();
+  // a cap of 500 of the Comet, 500 of it transferred and approved to each bridge, 0.004 of it and its whole balance transferred
+  const actions = () => [
+    describedByConstants(configurator, 'updateAssetSupplyCap(address,address,uint128)',
+      defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ WETH, USDC, 500_000_000n ])),
+    describedByConstants(USDC, 'transfer(address,uint256)', amountTo(RECIPIENT, '500000000')),
+    describedByConstants(USDC, 'transfer(address,uint256)', amountTo(RECIPIENT, '4000')),
+    ...bridges.map(([ , bridge ]) => describedByConstants(USDC, 'approve(address,uint256)', amountTo(bridge, '500000000'))),
+    describedByConstants(USDC, 'transfer(address,uint256)', amountTo(RECIPIENT, WHOLE)),
+  ];
+  const titlesOf = (merged: typeof Eth.wellKnownContractsByNetwork) => actions().map(({ target, signature, data }) => describeContractCallForHumans(
+    contractForLocation({ network: MAINNET, address: target as never }, merged) as never,
+    signature, data, BigFixnum.from({ value: 0 }), merged,
+  ).title);
+  const described = async (version: Catalog) => {
+    const described = actions();
+    await readsDescribing(described, async () => version);
+    return described.map(({ title }) => title);
+  };
+  const cUSDCv3 = catalog.marketAt(MAINNET, USDC)!.comet.address;
+  const AMOUNTS = (name: string) => {
+    const link = `\\[${name}\\]\\(https://etherscan\\.io/address/${cUSDCv3}\\)`;
+    return [
+      new RegExp(`^Set supply cap for ${link} on .* to 500\\.00$`),
+      new RegExp(`^Transfer 500\\.00 ${link} to ${RECIPIENT}$`),
+      new RegExp(`^Transfer 0\\.004 ${link} to ${RECIPIENT}$`),
+      ...bridges.map(([ chain ]) => new RegExp(`^Approve 500\\.0 ${link} tokens to bridge to ${chain}$`)),
+      new RegExp(`^${link}\\.transfer\\("${RECIPIENT}", ${WHOLE}\\)$`),
+    ];
+  };
+
+  const markets = listing('enabled', 'enabled').markets();
+  t.ok(markets.findIndex(({ comet }) => comet.address.toLowerCase() === USDC)
+     < markets.findIndex(({ comet }) => comet.address.toLowerCase() === WETH), 'the version holds the USDC market first');
+  for (const [ order, merged ] of [
+    [ 'after its own market', withRegistryContracts(Eth.wellKnownContractsByNetwork, markets) ],
+    [ 'before it', withRegistryContracts(Eth.wellKnownContractsByNetwork, [ ...markets ].reverse()) ],
+  ] as const) {
+    t.ok(Comet.is((merged[MAINNET] as Record<string, unknown>)[USDC]), `listed ${order}, its address names the market`);
+    t.match(titlesOf(merged), AMOUNTS('cUSDCv3'),
+      `listed ${order}, a cap of it and an amount of it transferred or approved are written at the 6 decimals of its base asset, and a transfer of its whole balance as it was made`);
+  }
+  t.match(await described(listing('enabled', 'disabled')), AMOUNTS('cUSDCv3'), 'and so where the market that lists it is disabled');
+
+  t.match(await described(listing('disabled', 'enabled')), AMOUNTS('COMET'),
+    'a disabled market\'s Comet that a served market lists is named as the token, at its 6 decimals');
+  for (const reversed of [ false, true ]) {
+    const disabled = listing('disabled', 'disabled', reversed);
+    const order    = disabled.unservedMarkets().map(({ comet }) => comet.address.toLowerCase());
+    t.equal(order.indexOf(USDC) < order.indexOf(WETH), !reversed,
+      `the version holds the disabled USDC market ${reversed ? 'after' : 'before'} the one that lists its Comet`);
+    t.match(await described(disabled), AMOUNTS('COMET'), `and so with both disabled, held ${reversed ? 'after' : 'before'} it`);
+  }
+  t.match(await described(listing('disabled', 'enabled', false, false)), AMOUNTS('cUSDCv3'),
+    'a disabled market\'s Comet that no market lists is named as the market, at its base asset\'s 6 decimals');
+
+  /*
+   * A feed at the Comet's address, at 8 decimals: the chain would answer the
+   * Comet's 6, but a scale taken from the feed then fails too. First, a remap
+   * of the network that states it as the feed a collateral is priced by.
+   */
+  const weth = snapshot.networks.find(network => network.chainId === 1)!.markets.find(market => market.deploymentKey === 'weth')!;
+  const misremap: PriceExceptionV1 = {
+    kind:                 'deprecated_price_remap',
+    priceFeedAddress:     weth.collateralAssets[0]!.priceFeed.address,
+    replacementPriceFeed: { address: USDC, decimals: 8 },
+    provenance:           'the collateral\'s feed is deprecated',
+    expiresAt:            null,
+  };
+  // the USDC market disabled, and every other market of the network as given
+  const misremapped = (others: MarketV1['status']) => catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market => ({
+        ...market,
+        status:    market.deploymentKey === 'usdc' ? 'disabled' as const : others,
+        isDefault: false,
+      })),
+      priceExceptions: [ ...network.priceExceptions, misremap ],
+    }),
+  });
+  t.match(await described(misremapped('enabled')), AMOUNTS('cUSDCv3'),
+    'and so where a remap of its network states its address as a replacement feed, while the network serves another market');
+  t.match(await described(misremapped('disabled')), AMOUNTS('cUSDCv3'), 'and once it serves none');
+  // the USD feed of the served WETH market
+  const misquoted = catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market => (
+        market.deploymentKey === 'usdc' ? { ...market, status: 'disabled' as const, isDefault: false }
+        : market.deploymentKey === 'weth' ? { ...market, baseAsset: { ...market.baseAsset, usdPriceFeed: { address: USDC, decimals: 8 } } }
+        : market
+      )),
+    }),
+  });
+  t.match(await described(misquoted), AMOUNTS('cUSDCv3'), 'and where a served market states its address as its USD feed');
+});
+
+/*
+ * A title writes an amount of a token at two decimals, which would write one
+ * below 0.005 as 0.00: an amount that is not zero is then written in full,
+ * whether a proposal transfers it, caps a collateral at it, lists a new
+ * asset or configures a market with it as a cap, or reduces a V2 market's
+ * reserves by it, and only an amount that is zero reads 0.00.
+ */
+t.test('an amount of a token that is not zero is never written as 0.00', async t => {
+  // digits only, so that checksumming leaves it as it is
+  const ASSET        = '0x2222222222222222222222222222222222222222';
+  const merged       = withRegistryContracts(Eth.wellKnownContractsByNetwork, catalog.markets());
+  const titleOf      = (target: string, signature: string, data: string) => describeContractCallForHumans(
+    contractForLocation({ network: MAINNET, address: target as never }, merged) as never,
+    signature, data, BigFixnum.from({ value: 0 }), merged,
+  ).title;
+  const constants    = Eth.wellKnownContractsByNetwork[MAINNET] as any;
+  const configurator = (Object.values(constants['Configurator'])[0] as { address: string }).address;
+  const cUSDC        = constants['cUSDC']['default'].address as string;
+  const USDC_LINK    = '\\[USDC\\]\\(https://etherscan\\.io/address/0x[0-9a-fA-F]{40}\\)';
+  // a cap of USDC, at its 6 decimals, on the WETH market
+  const capOf        = (cap: bigint) => defaultAbiCoder.encode([ 'address', 'address', 'uint128' ], [ WETH, USDC_TOKEN, cap ]);
+  // an asset at 8 decimals with a cap of 0.004 of it, as a new asset and as the asset of a configuration
+  const assetConfig  = [ ASSET, ASSET, 8, 0, 0, 0, 400_000n ];
+  const added        = defaultAbiCoder.encode([ 'address', 'tuple(address,address,uint8,uint64,uint64,uint64,uint128)' ], [ USDC, assetConfig ]);
+  const SET_CONFIGURATION = 'setConfiguration(address,(address,address,address,address,address,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint104,uint104,uint104,(address,address,uint8,uint64,uint64,uint64,uint128)[]))';
+  const configured   = defaultAbiCoder.encode(setConfigurationFunctionArgTypes, [ USDC, [
+    TIMELOCK, TIMELOCK, USDC_TOKEN, ASSET, ASSET, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1_000_000_000_000_000n, 0, 0, 0, 0, 0, [ assetConfig ],
+  ] ]);
+
+  t.match(titleOf(USDC_TOKEN, 'transfer(address,uint256)', amountTo(RECIPIENT, '4000')),
+    new RegExp(`^Transfer 0\\.004 ${USDC_LINK} to ${RECIPIENT}$`), 'a transfer of 0.004 USDC is written in full');
+  t.match(titleOf(USDC_TOKEN, 'transfer(address,uint256)', amountTo(RECIPIENT, '0')),
+    new RegExp(`^Transfer 0\\.00 ${USDC_LINK} to ${RECIPIENT}$`), 'and a transfer of nothing as 0.00');
+  t.match(titleOf(configurator, 'updateAssetSupplyCap(address,address,uint128)', capOf(4_000n)), / to 0\.004$/, 'so is a cap of 0.004 USDC');
+  t.match(titleOf(configurator, 'updateAssetSupplyCap(address,address,uint128)', capOf(0n)), / to 0\.00$/, 'and a cap of nothing');
+  t.match(titleOf(configurator, 'addAsset(address,(address,address,uint8,uint64,uint64,uint64,uint128))', added),
+    /\*\*supplyCap\*\*: 0\.004\n/, 'a new asset\'s cap of 0.004');
+  t.match(titleOf(configurator, SET_CONFIGURATION, configured),
+    /\*\*supplyCap\*\*: 0\.004\n/, 'and the cap of 0.004 a configuration gives an asset');
+  t.equal(titleOf(cUSDC, '_reduceReserves(uint256)', defaultAbiCoder.encode([ 'uint256' ], [ 4_000n ])),
+    'Reduce reserves of cUSDC by 0.004 USDC', 'and a V2 market\'s reserves reduced by 0.004 of its underlying');
+});
+
+/*
+ * A remap of a network has a market's collateral priced by a replacement
+ * where the Comet reports a feed it deprecates (asset-price.ts), and the
+ * version states the replacement only there: governance names it as a feed
+ * all the same, and gives way to a token at its address, as it does for any
+ * feed. Once the version disables every market of the network, the network
+ * applies none of its exceptions, but its markets are still named, and the
+ * replacement with them. A remap that has expired applies to nothing, and
+ * names nothing.
+ */
+t.test('the feed a remap prices a collateral by is named as a feed', async t => {
+  // digits only, so that checksumming leaves them as they are
+  const REPLACEMENT = '0x1212121212121212121212121212121212121212';
+  const EXPIRED     = '0x3434343434343434343434343434343434343434';
+  const usdc = snapshot.networks.find(network => network.chainId === 1)!.markets.find(market => market.deploymentKey === 'usdc')!;
+  const [ collateral ] = usdc.collateralAssets;
+  const remap = (replacement: `0x${string}`, expiresAt: string | null): PriceExceptionV1 => ({
+    kind:                 'deprecated_price_remap',
+    priceFeedAddress:     collateral!.priceFeed.address,
+    replacementPriceFeed: { address: replacement, decimals: 8 },
+    provenance:           'the collateral\'s feed is deprecated',
+    expiresAt,
+  });
+  // with every market of the network disabled, where asked
+  const remapped = (exception: PriceExceptionV1, { disabled = false } = {}) => catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: disabled ? network.markets.map(market => ({ ...market, status: 'disabled' as const, isDefault: false })) : network.markets,
+      priceExceptions: [ ...network.priceExceptions, exception ],
+    }),
+  });
+  const configurator = (Object.values((Eth.wellKnownContractsByNetwork[MAINNET] as any)['Configurator'])[0] as { address: string }).address;
+  // a proposal that makes the feed the collateral's own
+  const repriced = async (version: Catalog, feed: string) => {
+    const action = describedByConstants(configurator, 'updateAssetPriceFeed(address,address,address)',
+      defaultAbiCoder.encode([ 'address', 'address', 'address' ], [ USDC, collateral!.token.address, feed ]));
+    await readsDescribing([ action ], async () => version);
+    return action.title;
+  };
+
+  t.ok((await repriced(catalog, REPLACEMENT)).endsWith(`, "${REPLACEMENT}")`), 'a feed the version does not state reads as its address');
+  t.ok((await repriced(remapped(remap(REPLACEMENT, null)), REPLACEMENT)).endsWith(`, "[PriceFeed](https://etherscan.io/address/${REPLACEMENT})")`),
+    'the replacement a remap states is named as a feed');
+  t.ok((await repriced(remapped(remap(EXPIRED, '2020-01-01T00:00:00.000Z')), EXPIRED)).endsWith(`, "${EXPIRED}")`),
+    'and one an expired remap states is not');
+  t.match(await repriced(remapped(remap(USDC_TOKEN, null)), USDC_TOKEN), /, "\[USDC\]\(https:\/\/etherscan\.io\/address\/0x[0-9a-fA-F]{40}\)"\)$/,
+    'a replacement that is a token is named as the token');
+  t.ok((await repriced(remapped(remap(REPLACEMENT, null), { disabled: true }), REPLACEMENT)).endsWith(`, "[PriceFeed](https://etherscan.io/address/${REPLACEMENT})")`),
+    'the replacement stays named once every market of its network is disabled');
+  t.ok((await repriced(remapped(remap(EXPIRED, '2020-01-01T00:00:00.000Z'), { disabled: true }), EXPIRED)).endsWith(`, "${EXPIRED}")`),
+    'and one an expired remap states is still not');
+});
+
+/*
+ * A token the constants also name — COMP, WETH, a V2 token — keeps their name
+ * and link, and takes the scale the version read from the chain: a scale the
+ * constants had wrong would write its amounts and caps wrong. None of those
+ * they keep is wrong, so the version here is.
+ */
+t.test('a token the constants also name keeps their name, at the version\'s scale', async t => {
+  // USDC as every market of the version holds it: another symbol, and 8 decimals
+  const rescale = <Token extends { address: string }>(token: Token): Token => (
+    token.address.toLowerCase() === USDC_TOKEN ? { ...token, symbol: 'XUSDC', decimals: 8 } : token
+  );
+  const rescaled = catalogOf({
+    ...snapshot,
+    networks: snapshot.networks.map(network => network.chainId !== 1 ? network : {
+      ...network,
+      markets: network.markets.map(market => ({
+        ...market,
+        baseAsset:        { ...market.baseAsset, token: rescale(market.baseAsset.token) },
+        collateralAssets: market.collateralAssets.map(asset => ({ ...asset, token: rescale(asset.token) })),
+      })),
+    }),
+  });
+  const transfer = describedByConstants(USDC_TOKEN, 'transfer(address,uint256)', amountTo(RECIPIENT, '1000000000'));
+  t.match(transfer.title, /^Transfer 1000\.00 \[USDC\]/, 'the constants write it at their 6 decimals');
+  const cUSDC    = (Eth.wellKnownContractsByNetwork[MAINNET] as any)['cUSDC']['default'].address as string;
+  const reserves = describedByConstants(cUSDC, '_reduceReserves(uint256)', defaultAbiCoder.encode([ 'uint256' ], [ 1_000_000_000n ]));
+  t.equal(reserves.title, 'Reduce reserves of cUSDC by 1000.00 USDC', 'and so a V2 market\'s reserve reduction of it');
+
+  await readsDescribing([ transfer, reserves ], async () => rescaled);
+  t.match(transfer.title, new RegExp(`^Transfer 10\\.00 \\[USDC\\]\\(https://etherscan\\.io/address/${USDC_TOKEN}\\) to `),
+    'the version\'s 8 decimals write it as ten, under the constants\' name and link');
+  t.equal(reserves.title, 'Reduce reserves of cUSDC by 10.00 USDC', 'and so does a V2 market\'s reserve reduction of it');
+  t.equal((Eth.wellKnownContractsByNetwork[MAINNET] as any)[USDC_TOKEN].decimals, 6, 'and the constants are left as they are');
+});
+
+/*
+ * The registry names the markets, their tokens and their feeds, so the
+ * mainnet constants keep, of tokens and feeds, only these: COMP on every
+ * chain that has one, which the governance routes find by name; WETH on
+ * Ethereum, Optimism and Base, where governance finds it by its alias; ETH
+ * and the other underlyings of V2's cTokens; Arbitrum's bridged USDC, which
+ * its chain calls USDC, as it does native USDC; and the tokens and the two
+ * feeds of Ethereum they write in lowercase, so that the links governance
+ * gives them keep their case.
+ */
+t.test('the mainnet constants hold no token or feed but those kept on purpose', async t => {
+  // the underlyings of V2's cTokens, COMP among them
+  const V2 = [
+    'ZRX', 'DAI', 'BAT', 'SAI', 'REP', 'UNI', 'ETH', 'YFI', 'MKR', 'FEI',
+    'COMP', 'WBTC', 'USDC', 'USDT', 'AAVE', 'LINK', 'TUSD', 'USDP', 'SUSHI',
+  ];
+  // the others of Ethereum they write in lowercase
+  const LOWERCASE = [
+    'KNC', 'cbBTC', 'stETH', 'USDe', 'tBTC', 'LBTC', 'pumpBTC', 'wstETH', 'cbETH',
+    'PriceFeed 0xd72ac1bce9177cfe7aeb5d0516a38c88a64ce0ab', 'PriceFeed 0xff30586cd0f29ed462364c7e81375fc0c71219b1',
+  ];
+  const isFeed  = (contract: any) => contract[ContractTypeTag] === PriceFeed.tag;
+  // an ERC-20, or the pseudo-token ETH, which has decimals and no type
+  const isToken = (contract: any) => ERC20.is(contract) || (!(ContractTypeTag in contract) && TokenLike.is(contract));
+
+  const kept: Record<string, any[]> = {};
+  for (const [ network, contracts ] of Object.entries(Eth.wellKnownContractsByNetwork)) {
+    if (!KnownNetwork.isNameOfTestnet(network as KnownNetwork.Name)) {
+      kept[network] = [ ...new Set(Object.values(contracts as Record<string, any>)) ]
+        .filter(contract => contract?.address !== undefined && (isFeed(contract) || isToken(contract)));
+    }
+  }
+  const named = Object.fromEntries(Object.entries(kept).map(([ network, contracts ]) => [
+    network, contracts.map(contract => isFeed(contract) ? `PriceFeed ${contract.address}` : contract.canonicalName).sort(),
+  ]));
+  t.same(named, {
+    'ethereum-mainnet': [ ...V2, 'WETH', ...LOWERCASE ].sort(),
+    'polygon-mainnet':  [ 'COMP' ],
+    'arbitrum-mainnet': [ 'COMP', 'USDC.e' ],
+    'optimism-mainnet': [ 'COMP', 'WETH' ],
+    'base-mainnet':     [ 'COMP', 'WETH' ],
+    'scroll-mainnet':   [ 'COMP' ],
+    'mantle-mainnet':   [ 'COMP' ],
+    'linea-mainnet':    [ 'COMP' ],
+    'unichain-mainnet': [ 'COMP' ],
+    'ronin-mainnet':    [],
+  }, 'on every mainnet, exactly these');
+  t.same(kept[MAINNET]!.map(contract => contract.address).filter(address => address !== address.toLowerCase()), [],
+    'and every one of Ethereum is written in lowercase, as its links always were');
+});
+
+/*
  * Governance describes a proposal against the constants, and again against
  * the registry for every action of the page it answers, wherever an action
  * names a market: as its target, in a bridge's inner actions on another
@@ -950,4 +1572,34 @@ t.test('every proposal action is described again with the version\'s markets', a
     'as an upgrade through the CometAdmin names the market it deploys');
   t.match(onCometRewards.title, /^Set reward token for market \[cMAINv3\]/,
     'and a reward token set through CometRewards the market it is set for');
+});
+
+/*
+ * The proposal list caches each description as the build that computed it
+ * gave it, and an older build wrote the cap of an asset the constants do not
+ * know at 18 decimals. Without the registry, every action is described again
+ * all the same, against the constants alone.
+ */
+t.test('without the registry, every action is described again by the constants', async t => {
+  const UNKNOWN = '0x7777777777777777777777777777777777777777';
+  const NOBODY  = '0x4444444444444444444444444444444444444444';
+
+  const configurator = (Object.values((Eth.wellKnownContractsByNetwork[MAINNET] as any)['Configurator'])[0] as { address: string }).address;
+  const addAsset     = 'addAsset(address,(address,address,uint8,uint64,uint64,uint64,uint128))';
+  const added        = defaultAbiCoder.encode(
+    [ 'address', 'tuple(address,address,uint8,uint64,uint64,uint64,uint128)' ],
+    [ USDC, [ UNKNOWN, UNKNOWN, 6, 0, 0, 0, 2_500_000_000_000n ] ],
+  );
+  const pause  = 'pause(bool,bool,bool,bool,bool)';
+  const paused = defaultAbiCoder.encode([ 'bool', 'bool', 'bool', 'bool', 'bool' ], [ true, false, false, false, false ]);
+
+  const onConfigurator = { ...describedByConstants(configurator, addAsset, added), title: 'Add new asset as an older build described it: **supplyCap**: 0.00' };
+  const onNobody       = { ...describedByConstants(NOBODY, pause, paused), title: 'as an older build described it' };
+
+  t.equal(await readsDescribing([ onConfigurator, onNobody ], async () => { throw new Error('D1 cannot be reached'); }), 1,
+    'the registry is asked once');
+  t.equal(onConfigurator.title, describedByConstants(configurator, addAsset, added).title,
+    'an action on the Configurator is described again against the constants');
+  t.match(onConfigurator.title, /\*\*supplyCap\*\*: 2500000\.00/, 'by this build, which writes the cap at the decimals its configuration states');
+  t.equal(onNobody.title, `${NOBODY}.pause(true, false, false, false, false)`, 'and so is every other action');
 });

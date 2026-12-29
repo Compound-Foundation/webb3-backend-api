@@ -42,7 +42,10 @@ class BigFixnum {
   }
 
   toString() {
-    return formatFixed(this.value, this.decimals);
+    // ethers writes at most 256 decimals, which a product can pass: a price the registry states at up to 255, converted to USD
+    return this.decimals <= 256
+      ? formatFixed(this.value, this.decimals)
+      : formatPastFixed(this.value, this.decimals);
   }
 
   scaleToDecimals(decimals: number) {
@@ -137,6 +140,14 @@ class BigFixnum {
       this.decimals = parameters.decimals;
     }
   }
+}
+
+// a value at more decimals than formatFixed takes, written as it writes one: the whole digits, a point, and the fraction without its trailing zeros, or 0
+function formatPastFixed(value: BigNumber, decimals: number): string {
+  const digits   = value.abs().toString().padStart(decimals + 1, '0');
+  const point    = digits.length - decimals;
+  const fraction = digits.slice(point).replace(/0+$/, '') || '0';
+  return `${value.isNegative() ? '-' : ''}${digits.slice(0, point)}.${fraction}`;
 }
 
 type BigFixnumJson = {

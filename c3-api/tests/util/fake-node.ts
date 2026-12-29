@@ -13,15 +13,15 @@ import type { RegistrySnapshotV1 } from '../../lib/model/comet-registry.js';
  * snapshot at one latest block. A block below it is as many seconds older as
  * its distance times the network's average block time (eth-constants.ts), so
  * a search by timestamp finds the first block of a day where the average
- * puts it. What a Comet is made of is answered as the
+ * puts it; a block above it the node does not have yet, and answers null.
+ * What a Comet is made of is answered as the
  * snapshot describes it: its collaterals, by asset index; its base asset's
  * feed; its tokens' symbols. Of its values, a market holds one unit of every
  * collateral, its totals are accrued at the latest block, and every other
  * value is 1.0 at eight decimals, a price among them, and so is what an
  * account holds and is owed, in the token the snapshot says the market pays.
  * `script` changes what one read answers — a value, a revert, an error of the
- * node, or a failure of the call — and can hold a request back, for a while
- * or for good.
+ * node, or a failure of the call — or what a block read does.
  *
  * It is the one fake node of the Comet reads, so a read the computations
  * start to make is added here once. A read it does not know fails the test,
@@ -75,9 +75,8 @@ type NodeError = { code: number, message: string, data?: string };
 type NodeScript = {
   // 'revert' and 'fail' stand for the errors of a call that reverts and of one the node could not serve
   answer?: (read: Read) => unknown[] | NodeError | 'revert' | 'fail' | undefined,
-  block?:  () => Block | 'fail',
-  // what a request waits for before it is answered; 'forever' never answers it
-  hold?:   (request: { network: string, calls: Call[] }) => Promise<unknown> | 'forever' | undefined,
+  // what a read of a block answers in place of it: another block, null, as a node answers for a block it does not have, or an error
+  block?:  (reference: number | 'latest') => Block | null | 'fail' | undefined,
 };
 
 type FakeNode = {
@@ -99,18 +98,14 @@ function fakeNode(snapshot: RegistrySnapshotV1, latest: Block, script: NodeScrip
 
   const answer = (network: string, { id, method, params }: Call) => {
     if (method === 'eth_getBlockByNumber') {
-      const head = script.block?.() ?? latest;
-      if (head === 'fail') {
-        return { jsonrpc: '2.0', id, error: { code: -32000, message: 'header not found' } };
-      }
-      const [ tag ] = params;
-      const number  = tag === 'latest' ? head.number : Number.parseInt(tag, 16);
-      if (number > head.number) {
-        return { jsonrpc: '2.0', id, result: null };
-      }
-      const age   = Math.floor((head.number - number) * Eth.estimateSecondsTakenForBlock(network as KnownNetwork.Name, head));
-      const block = { number, timestamp: head.timestamp - age };
-      return { jsonrpc: '2.0', id, result: { number: `0x${block.number.toString(16)}`, timestamp: `0x${block.timestamp.toString(16)}`, transactions: [] } };
+      const reference = params[0] === 'latest' ? 'latest' : Number.parseInt(params[0], 16);
+      const scripted  = script.block?.(reference);
+      const block     = scripted !== undefined ? scripted : blockAt(network, latest, reference === 'latest' ? latest.number : reference);
+      return block === 'fail'
+        ? { jsonrpc: '2.0', id, error: { code: -32000, message: 'header not found' } }
+        : block === null
+        ? { jsonrpc: '2.0', id, result: null }
+        : { jsonrpc: '2.0', id, result: { number: `0x${block.number.toString(16)}`, timestamp: `0x${block.timestamp.toString(16)}`, transactions: [] } };
     }
     const [ { to, data }, tag ] = params;
     const contract = to.toLowerCase();
@@ -159,15 +154,19 @@ function fakeNode(snapshot: RegistrySnapshotV1, latest: Block, script: NodeScrip
     const body = await request.json() as Call | Call[];
     const calls = body instanceof Array ? body : [ body ];
     requests.push({ network, calls });
-    const hold = script.hold?.({ network, calls });
-    if (hold === 'forever') {
-      return new Promise<Response>(() => {});
-    }
-    await hold;
     const responses = calls.map(call => answer(network, call));
     return new Response(JSON.stringify(body instanceof Array ? responses : responses[0]));
   };
   return { fetch, requests };
+}
+
+// the block of a number as the node answers it unless a test scripts it: none above the latest, and below it older by the network's average block time
+function blockAt(network: string, latest: Block, number: number): Block | null {
+  if (number > latest.number) {
+    return null;
+  }
+  const age = Math.floor((latest.number - number) * Eth.estimateSecondsTakenForBlock(network as KnownNetwork.Name, latest));
+  return { number, timestamp: latest.timestamp - age };
 }
 
 // puts `node` in place of the global fetch for the length of a test
@@ -175,14 +174,13 @@ function serve(t: Test, node: FakeNode): void {
   t.capture(globalThis, 'fetch', node.fetch);
 }
 
-const isBlockRead = (request: { calls: Call[] }) => request.calls[0]!.method === 'eth_getBlockByNumber';
-
-// what a node was asked: its latest-block reads, the batches of everything else, and the contracts it was called on
-const blockReads = (node: FakeNode) => node.requests.filter(isBlockRead);
-const batches    = (node: FakeNode) => node.requests.filter(request => !isBlockRead(request));
-const asked      = (node: FakeNode) => new Set<string>(node.requests.flatMap(request => request.calls
+// what a node was asked: the blocks it read by number, in the order it read them, and the contracts it was called on
+const headerReads = (node: FakeNode) => node.requests.flatMap(request => request.calls
+  .filter(call => call.method === 'eth_getBlockByNumber' && call.params[0] !== 'latest')
+  .map(call => Number.parseInt(call.params[0], 16)));
+const asked       = (node: FakeNode) => new Set<string>(node.requests.flatMap(request => request.calls
   .filter(call => call.method !== 'eth_getBlockByNumber')
   .map(call => call.params[0].to.toLowerCase())));
 
 export type { Block, Call, FakeNode, NodeError, NodeScript, Read };
-export { COMET, asked, batches, blockReads, fakeNode, serve };
+export { COMET, asked, fakeNode, headerReads, serve };
