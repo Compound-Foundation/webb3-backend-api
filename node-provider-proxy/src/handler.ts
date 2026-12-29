@@ -41,7 +41,12 @@ interface HandlerContext {
   allowedHosts: string[],
   // deferred asynchronous activity that we don't want to wait on
   defer: (_: Promise<any>) => void,
+  // replaces every secret in text bound for the log (Workers Logs keeps it)
+  redact: (text: string) => string,
 }
+
+// the selected endpoint, or the fallback retrying the whole request or its failed calls
+type UpstreamAttempt = 'primary' | 'fallback-retry-all' | 'fallback-retry-failed';
 
 /*
  * Validate and route EVM-compatible JSON-RPC requests to any supported
@@ -65,8 +70,7 @@ export async function handleRequest(
    * where the path must have exactly 1-2 segments, and the first segment
    * must name a network in @compound-finance/well-known-networks.
    */
-  const url = new URL(request.url);
-  const pathSegments = url.pathname.split('/').filter(s => s.length > 0);
+  const pathSegments = pathSegmentsOf(request);
   if (pathSegments.length > 2) { // 400: Bad Request
     return new Response(`unexpected request`, { status: 400 });
   }
@@ -179,6 +183,8 @@ export async function handleRequest(
    *      active-fallback: JSON filter the selected endpoint must match
    */
   const prefix = `provider:${app}:${canonicalName}`;
+  // the active-fallback key as logged: the app key is never logged
+  const logKey = `provider:${appLabel(app)}:${canonicalName}:active-fallback`;
   const activeFallback = await kv.get(`${prefix}:active-fallback`);
   // default to the top-ranked endpoint for the target chain network.
   let nodeEndpoint = availableEndpoints[0];
@@ -190,9 +196,9 @@ export async function handleRequest(
     if (selected != null) {
       nodeEndpoint = selected;
     } else { // otherwise, deactivate the invalid active-fallback
-      console.log(`performing deferred delete: ${prefix}:active-fallback`);
+      console.log(`performing deferred delete: ${logKey}`);
       context.defer(kv.delete(`${prefix}:active-fallback`).catch(error => {
-        console.error(`deferred delete failed: ${prefix}:active-fallback: ${(error as Error).message}`);
+        console.error(`deferred delete failed: ${logKey}: ${context.redact(errorText(error))}`);
       }));
     }
   }
@@ -263,6 +269,7 @@ export async function handleRequest(
   async function performRpcs_reportLatency(
     rpcs: jsonRpc.Request[],
     nodeEndpoint: ProviderEndpoint,
+    attempt: UpstreamAttempt,
   ) {
     const timeSince = (start: number) => performance.now() - start;
     const upstream_markStart = performance.now();
@@ -272,8 +279,17 @@ export async function handleRequest(
       console.log(`${nodeEndpoint.provider} responded in ${latency}ms`);
       return responses;
     } catch (error) {
-      const latency = timeSince(upstream_markStart);
-      console.log(`${nodeEndpoint.provider} failed in ${latency}ms`);
+      // one structured entry per failed call, queryable in Workers Logs
+      console.error(upstreamFailure({
+        app,
+        network:   canonicalName,
+        endpoint:  nodeEndpoint,
+        attempt,
+        calls:     rpcs.length,
+        latencyMs: Math.round(timeSince(upstream_markStart)),
+        error,
+        redact:    context.redact,
+      }));
       throw error;
     }
   }
@@ -281,16 +297,17 @@ export async function handleRequest(
   // the calls of a batch's failed pieces, when the endpoint answered the rest
   let unanswered: jsonRpc.Request[] = [];
   try {
-    responses.push(...await performRpcs_reportLatency(rpcs, nodeEndpoint));
+    responses.push(...await performRpcs_reportLatency(rpcs, nodeEndpoint, 'primary'));
   } catch (error) { // 503: Service Unavailable (please retry)
-    console.error(`upstream error: ${(error as Error).message}`);
+    // the failure itself was logged by performRpcs_reportLatency
     /*
      * It's possible a request can fail upstream, even though we validated
      * our JSON-RPC payloads. In that case:
      *
-     * 1. set the next-ranked provider endpoint as the active fallback for
-     *    the application. If there is no next-ranked provider, no-op. Set
-     *    the fallback to expire after a certain time-to-live.
+     * 1. when settings.pinActiveFallback is on, set the next-ranked provider
+     *    endpoint as the active fallback for the application. If there is
+     *    no next-ranked provider, no-op. Set the fallback to expire after a
+     *    certain time-to-live. When it is off, write nothing.
      *
      * 2. obscure the upstream error to prevent clients from depending on
      *    any particular upstream's formatting of errors.
@@ -312,8 +329,12 @@ export async function handleRequest(
       const retryAfter = settings.defaultRetryAfterUpstreamErrorSeconds;
       return retryResponse({ retryAfter });
     }
-    logFallback(nodeEndpoint, fallback, { expirationTtl });
-    activateFallback(fallback, { kv, prefix, expirationTtl, defer: context.defer });
+    // pinning stays on when the setting is omitted
+    const pinned = settings.pinActiveFallback !== false;
+    if (pinned) {
+      logFallback(nodeEndpoint, fallback, { pinnedForSeconds: expirationTtl });
+      activateFallback(fallback, { kv, prefix, logKey, expirationTtl, defer: context.defer, redact: context.redact });
+    }
     /*
      * A batch the endpoint answered in part keeps those answers, whichever
      * setting retries it. Only the calls of the failed pieces are asked of
@@ -328,10 +349,12 @@ export async function handleRequest(
       unanswered = failedCalls;
     } else if (settings.retryWithActiveFallback) {
       // retry with fallback on behalf of client
+      if (!pinned) {
+        logFallback(nodeEndpoint, fallback, { pinnedForSeconds: null });
+      }
       try {
-        responses.push(...answered, ...await performRpcs_reportLatency(failedCalls, fallback));
-      } catch (error) {
-        console.error(`fallback-retry-all error: ${(error as Error).message}`);
+        responses.push(...answered, ...await performRpcs_reportLatency(failedCalls, fallback, 'fallback-retry-all'));
+      } catch {
         // respond 503 with Retry-After to encourage clients to retry.
         // TODO: per-app-key configurable settings.
         const retryAfter = settings.defaultRetryAfterUpstreamErrorSeconds;
@@ -367,6 +390,7 @@ export async function handleRequest(
       error: response.error,
       network: canonicalName,
       endpoint: nodeEndpoint,
+      redact: context.redact,
     });
   }
 
@@ -381,12 +405,11 @@ export async function handleRequest(
     // const expirationTtl = settings.defaultFallbackExpirationTtlSeconds;
     const fallback = findNewProvider(nodeEndpoint, availableEndpoints);
     if (fallback != null) {
-      logFallback(nodeEndpoint, fallback, { expirationTtl: 0 });
-      // activateFallback(fallback, { kv, prefix, expirationTtl, defer: context.defer });
+      // never pinned: the calls that failed are asked again for this request only
+      logFallback(nodeEndpoint, fallback, { pinnedForSeconds: null });
       try {
-        retried.push(...await performRpcs_reportLatency(retrying, fallback));
+        retried.push(...await performRpcs_reportLatency(retrying, fallback, 'fallback-retry-failed'));
       } catch (error) {
-        console.error(`fallback-retry-only-failed error: ${(error as Error).message}`);
         if (error instanceof PartlyAnswered) {
           retried.push(...error.answered);
         }
@@ -418,6 +441,7 @@ export async function handleRequest(
           error: response.error,
           network: canonicalName,
           endpoint: fallback,
+          redact: context.redact,
         });
       }
     } else {
@@ -451,6 +475,20 @@ export async function handleRequest(
       ? JSON.stringify(maskedResponses)
       : JSON.stringify(maskedResponses[0])
   );
+}
+
+// the request path's segments: the network, then the app key, if any
+export function pathSegmentsOf(request: Request): string[] {
+  return new URL(request.url).pathname.split('/').filter(s => s.length > 0);
+}
+
+// the app as logged: an app key, checked by allowedAppKey or not, is never logged
+function appLabel(app: string): string {
+  return app === 'default' ? 'default' : '[app-key]';
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /*
@@ -489,26 +527,66 @@ function findNewProvider(
   }
 }
 
+// pinnedForSeconds is null when the fallback is asked within this request only
 function logFallback(
   failedEndpoint: ProviderEndpoint,
   fallback: ProviderEndpoint,
-  { expirationTtl }: { expirationTtl: number }
+  { pinnedForSeconds }: { pinnedForSeconds: number | null }
 ) {
   console.log(
     `!! ${failedEndpoint.provider} failed,`
-    + ` falling back on ${fallback.provider}`
-    + ` for ${expirationTtl}s start [${(new Date()).toISOString()}]`
+    + (pinnedForSeconds === null
+      ? ` retrying on ${fallback.provider} for this request only`
+      : ` falling back on ${fallback.provider} for ${pinnedForSeconds}s`)
+    + ` start [${(new Date()).toISOString()}]`
   );
+}
+
+/*
+ * A failed upstream call as a structured log entry. `status` and `retryAfter`
+ * are the provider's error status and Retry-After, else null. The URI, which
+ * holds the provider key, is never logged.
+ */
+function upstreamFailure({ app, network, endpoint, attempt, calls, latencyMs, error, redact }: {
+  app:       string,
+  network:   string,
+  endpoint:  ProviderEndpoint,
+  attempt:   UpstreamAttempt,
+  calls:     number,
+  latencyMs: number,
+  error:     unknown,
+  redact:    HandlerContext['redact'],
+}) {
+  const partly    = error instanceof PartlyAnswered;
+  const cause     = partly ? error.cause : error;
+  const notServed = jsonRpc.isNotServed(cause) ? cause : null;
+  const text      = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+  return {
+    message:    'upstream request failed',
+    app:        appLabel(app),
+    network,
+    provider:   endpoint.provider,
+    attempt,
+    calls,
+    // fewer than calls for a batch answered in part
+    unanswered: partly ? error.unanswered.length : calls,
+    latencyMs,
+    status:     notServed?.status ?? null,
+    retryAfter: notServed?.retryAfter ?? null,
+    error:      redact(text),
+  };
 }
 
 function activateFallback(
   fallback: ProviderEndpoint,
-  { kv, prefix, expirationTtl, ...context }: {
+  { kv, prefix, logKey, expirationTtl, ...context }: {
     prefix:        string,
+    logKey:        string,
     expirationTtl: number,
     // runtime bindings
-    kv:    HandlerContext['kv'],
-    defer: HandlerContext['defer'],
+    kv:     HandlerContext['kv'],
+    defer:  HandlerContext['defer'],
+    redact: HandlerContext['redact'],
   }
 ) {
   /*
@@ -516,13 +594,13 @@ function activateFallback(
    * write itself, so the runtime keeps the invocation alive until it settles;
    * nothing waits on its outcome, so a write that fails is logged here.
    */
-  console.log(`performing deferred write: ${prefix}:active-fallback`);
+  console.log(`performing deferred write: ${logKey}`);
   context.defer(kv.put(
     `${prefix}:active-fallback`,
     JSON.stringify(fallback),
     { expirationTtl },
   ).catch(error => {
-    console.error(`deferred write failed: ${prefix}:active-fallback: ${(error as Error).message}`);
+    console.error(`deferred write failed: ${logKey}: ${context.redact(errorText(error))}`);
   }));
 }
 
@@ -539,19 +617,20 @@ function retryResponse({
   });
 }
 
-function logRpcError({ app, rpc, error, network, endpoint }: {
+function logRpcError({ app, rpc, error, network, endpoint, redact }: {
   app:      string,
   rpc:      jsonRpc.Request,
   error:    jsonRpc.Error,
   network:  string,
   endpoint: ProviderEndpoint,
+  redact:   HandlerContext['redact'],
 }) {
     // FIXME(jordan): use a debug logger that can toggle on/off
     console.warn(`json-rpc error:`, {
-      app,
+      app:      appLabel(app),
       network,
       provider: endpoint.provider,
-      rpc:      JSON.stringify(rpc),
-      error:    JSON.stringify(error),
+      rpc:      redact(JSON.stringify(rpc)),
+      error:    redact(JSON.stringify(error)),
     });
 }
