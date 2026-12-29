@@ -20,8 +20,18 @@
 # - timestamp-estimate, which reads a dump and a live chain.
 #
 # The worker the registry suites run is bundled once here, for all of them
-# (tests/util/registry-bundle.ts). Arguments are passed on to tap.
+# (tests/util/registry-bundle.ts).
+#
+# A test file that runs the worker takes over a gigabyte, and tap starts one
+# per core by default: enough to put a laptop into swap when two checkouts
+# test at once. So half the cores are used, and at least four. TAP_JOBS, or
+# --jobs=<n> as an argument, sets another number.
+#
+# Arguments are passed on to tap.
 set -eu
+
+: "${TAP_JOBS:=$(node -p 'Math.max(4, Math.floor(os.availableParallelism() / 2))')}"
+export TAP_JOBS
 
 REGISTRY_TEST_BUNDLE="$(mktemp -d)"
 export REGISTRY_TEST_BUNDLE
