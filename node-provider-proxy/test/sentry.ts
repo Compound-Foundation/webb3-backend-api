@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert';
 
 import * as Sentry from '@sentry/cloudflare';
 
-import { rewriteBundleFrame, sentryOptions } from '../src/sentry.js';
+import { makeRedactor, rewriteBundleFrame, sentryOptions } from '../src/sentry.js';
 
 /*
  * This file runs in its own process, so the SDK client it creates (and the
@@ -28,6 +28,41 @@ test('rewriteBundleFrame names bundle frames after the uploaded map', () => {
     rewriteBundleFrame({ filename: 'node:internal/x.js' }),
     { filename: 'node:internal/x.js' },
   );
+});
+
+test('makeRedactor keeps the 8-character minimum for env bindings only', () => {
+  const { redactText } = makeRedactor([ 'short', ALCHEMY_KEY ], [ 'abc123' ]);
+  assert.equal(
+    redactText(`short key abc123 near ${ALCHEMY_KEY}`),
+    'short key [Filtered] near [Filtered]',
+  );
+  // empty request values match nothing
+  assert.equal(makeRedactor([], [ '' ]).redactText('text'), 'text');
+});
+
+test('makeRedactor neither corrupts [Filtered] nor splits a longer secret', () => {
+  // a short request secret that occurs in "[Filtered]" and in an env secret
+  const { redactText } = makeRedactor([ ALCHEMY_KEY ], [ 'e', 'y-1' ]);
+  assert.equal(
+    redactText(`KV failed near ${ALCHEMY_KEY} for e`),
+    'KV fail[Filtered]d n[Filtered]ar [Filtered] for [Filtered]',
+  );
+  // regular-expression characters in a secret are matched literally
+  assert.equal(makeRedactor([], [ 'a.b' ]).redactText('a.b axb'), '[Filtered] axb');
+});
+
+test('makeRedactor hides secrets whose matches overlap at different positions', () => {
+  // a request secret that starts earlier and runs into an env secret's prefix
+  const redacted = makeRedactor([ 'alchemy-secret-123' ], [ 'xalchemy' ])
+    .redactText('prefix xalchemy-secret-123 suffix');
+  assert.equal(redacted, 'prefix [Filtered] suffix');
+  for (const fragment of [ 'xalchemy', 'alchemy-secret-123', '-secret-123' ]) {
+    assert.ok(!redacted.includes(fragment), fragment);
+  }
+  // a secret overlapping itself
+  assert.equal(makeRedactor([], [ 'aa' ]).redactText('aaa b'), '[Filtered] b');
+  // adjacent, non-overlapping occurrences stay separate
+  assert.equal(makeRedactor([], [ 'ab', 'cd' ]).redactText('abcd'), '[Filtered][Filtered]');
 });
 
 test('a wrapped worker sends no secrets and no trace headers upstream', async () => {

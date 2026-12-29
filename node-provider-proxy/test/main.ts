@@ -119,6 +119,8 @@ function makeTestEnv({ storage }: {
       defaultRetryAfterUpstreamErrorSeconds: 10, // 10s Retry-After
       // mask upstream errors so test environment is similar to production
       maskUpstreamErrors: true,
+      // pin a fallback in KV when a provider fails, as every environment but production-v3-api does
+      pinActiveFallback: true,
       // do not retry with active fallback on behalf of the test
       retryWithActiveFallback: false,
       // do not retry only failed RPCs from a batch on behalf of the test
@@ -990,6 +992,299 @@ test('if provider fails with no fallback, Retry-After', async () => {
     `${env.settings.defaultRetryAfterUpstreamErrorSeconds}`
   );
 });
+
+/*
+ * pinActiveFallback = false (production-v3-api): a failure writes no pin, so
+ * the next request starts at the top-ranked provider. Retries still ask the
+ * fallback within the request, and an operator's pin is still read.
+ */
+const ACTIVE_FALLBACK_KEY  = `provider:default:ethereum-mainnet:active-fallback`;
+const ALCHEMY_KEY          = 'alchemy-secret-key-0123456789abcdef';
+const BLOCK_NUMBER_CALL    = { id: 0, jsonrpc: '2.0', method: 'eth_blockNumber', params: [] };
+const BLOCK_NUMBER_OK      = JSON.stringify({ id: 0, jsonrpc: '2.0', result: '0xbeef' });
+const BLOCK_NUMBER_ERROR   = JSON.stringify({ id: 0, jsonrpc: '2.0', error: { code: -32000, message: 'header not found' } });
+type Endpoint = ReturnType<typeof providers.instantiate>['ethereum-mainnet'][number];
+
+function unpinnedEnv(settings: Partial<Env['settings']> = {}): Env {
+  const env = makeTestEnv({});
+  env.settings = { ...env.settings, pinActiveFallback: false, ...settings };
+  return env;
+}
+
+// eth_blockNumber on ethereum-mainnet, with the app key in the path if given
+function blockNumberRequest(appKey = '') {
+  return jsonRpc.preparePost({
+    endpoint: `http://node-provider.test.local/ethereum-mainnet${appKey ? `/${appKey}` : ''}`,
+    call: { method: 'eth_blockNumber', params: [] },
+  });
+}
+
+function expectBlockNumber(endpoint: Endpoint, body: unknown, init?: { status?: number, headers?: Record<string, string> }) {
+  fetch.expect(endpoint.uri, { method: 'POST', body: { type: 'json', value: BLOCK_NUMBER_CALL } })
+    .returns(body as any, init);
+}
+
+// mocks every console method; logs() is all output, one line per call
+function mockConsole(t: { mock: { method: Function } }) {
+  const mocks = [ 'log', 'error', 'warn', 'debug', 'info' ].map(method => t.mock.method(console, method, () => {}));
+  const calls = () => mocks.flatMap(mocked => mocked.mock.calls.map((call: { arguments: unknown[] }) => call.arguments));
+  return {
+    entries: () => calls().map(([ first ]) => first),
+    logs:    () => calls()
+      .map((args: unknown[]) => args.map(arg => typeof arg === 'string' ? arg : JSON.stringify(arg)).join(' '))
+      .join('\n'),
+  };
+}
+
+test('unpinned: a request that fails whole is answered 503, no pin is written, and the next goes to the primary', async t => {
+  const env = unpinnedEnv();
+  const { logs } = mockConsole(t);
+  const { context, deferred } = makeTestContext();
+  const { endpoints, request } = failingMainnet(env);
+  const failed = await Api.fetch(request, env, context);
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get('retry-after'), `${env.settings.defaultRetryAfterUpstreamErrorSeconds}`);
+  assert.equal(deferred.length - SENTRY_FLUSH_TASKS, 0, 'nothing is deferred: no KV write');
+  assert.equal(await env.kv.get(ACTIVE_FALLBACK_KEY), null);
+  assert.doesNotMatch(logs(), /falling back on|performing deferred write/);
+  expectBlockNumber(endpoints['ethereum-mainnet'][0], BLOCK_NUMBER_OK);
+  const next = await Api.fetch(blockNumberRequest(), env);
+  assert.equal(next.status, 200);
+  assert.equal(await next.text(), BLOCK_NUMBER_OK);
+});
+
+// each retry asks the fallback within the request and writes no pin
+const UNPINNED_RETRIES: Array<{
+  name:     string,
+  settings: Partial<Env['settings']>,
+  // the request, and the results its calls should be answered with, in id order
+  setup:    (primary: Endpoint, fallback: Endpoint) => { request: Request, results: string[] },
+}> = [
+  {
+    name:     'a failed piece of a batch',
+    settings: { retryIndividualFailedRpcs: true },
+    setup:    (primary, fallback) => {
+      const { calls, pieces, request } = balanceBatch('ethereum-mainnet');
+      fetch.expect(primary.uri, { method: 'POST', body: { type: 'json', value: pieces[0] } })
+        .returns('bad gateway', { status: 502 });
+      for (const piece of pieces.slice(1)) {
+        fetch.expect(primary.uri, { method: 'POST', body: { type: 'json', value: piece } })
+          .returns(answersTo(piece));
+      }
+      fetch.expect(fallback.uri, { method: 'POST', body: { type: 'json', value: pieces[0] } })
+        .returns(answersTo(pieces[0]));
+      return { request, results: calls.map((_, index) => `0x${index.toString(16)}`) };
+    },
+  },
+  {
+    name:     'a call answered with an error',
+    settings: { retryIndividualFailedRpcs: true },
+    setup:    (primary, fallback) => {
+      expectBlockNumber(primary, BLOCK_NUMBER_ERROR);
+      expectBlockNumber(fallback, BLOCK_NUMBER_OK);
+      return { request: blockNumberRequest(), results: [ '0xbeef' ] };
+    },
+  },
+  {
+    name:     'a request that failed whole (retryWithActiveFallback)',
+    settings: { retryWithActiveFallback: true },
+    setup:    (primary, fallback) => {
+      expectBlockNumber(primary, null, { status: 500 });
+      expectBlockNumber(fallback, BLOCK_NUMBER_OK);
+      return { request: blockNumberRequest(), results: [ '0xbeef' ] };
+    },
+  },
+];
+
+for (const { name, settings, setup } of UNPINNED_RETRIES) {
+  test(`unpinned: ${name} is retried on the fallback, and no pin is written`, async t => {
+    const env = unpinnedEnv(settings);
+    const { logs } = mockConsole(t);
+    const { context, deferred } = makeTestContext();
+    const [ primary, fallback ] = providers.instantiate(env)['ethereum-mainnet'];
+    const { request, results } = setup(primary, fallback);
+    const response = await Api.fetch(request, env, context);
+    assert.equal(response.status, 200);
+    const answers = [ await response.json() as jsonRpc.Response | jsonRpc.Response[] ].flat();
+    assert.deepEqual(answers.sort((a, b) => Number(a.id) - Number(b.id)).map(({ result }) => result), results);
+    assert.equal(deferred.length - SENTRY_FLUSH_TASKS, 0, 'nothing is deferred: no KV write');
+    assert.equal(await env.kv.get(ACTIVE_FALLBACK_KEY), null);
+    assert.match(logs(), /Alchemy failed, retrying on Quicknode for this request only/i);
+    assert.doesNotMatch(logs(), /falling back on/);
+  });
+}
+
+// an operator's pin is used, and left as written when its provider fails
+for (const [ rank, fails ] of [ [ 1, false ], [ 0, true ], [ 1, true ] ] as const) {
+  test(`unpinned: an operator's pin to rank ${rank} is used and left as written (${fails ? 'fails' : 'answers'})`, async t => {
+    const env = unpinnedEnv();
+    mockConsole(t);
+    const { context, deferred } = makeTestContext();
+    const endpoints = providers.instantiate(env)['ethereum-mainnet'];
+    const pin = JSON.stringify({ provider: endpoints[rank].provider });
+    await env.kv.put(ACTIVE_FALLBACK_KEY, pin);
+    expectBlockNumber(endpoints[rank], fails ? 'bad gateway' : BLOCK_NUMBER_OK, fails ? { status: 502 } : undefined);
+    const response = await Api.fetch(blockNumberRequest(), env, context);
+    assert.equal(response.status, fails ? 503 : 200);
+    if (fails) {
+      assert.equal(response.headers.get('retry-after'), `${env.settings.defaultRetryAfterUpstreamErrorSeconds}`);
+    }
+    assert.equal(deferred.length - SENTRY_FLUSH_TASKS, 0, 'nothing is deferred: no KV write or delete');
+    assert.equal(await env.kv.get(ACTIVE_FALLBACK_KEY), pin);
+  });
+}
+
+for (const pinActiveFallback of [ true, undefined ]) {
+  test(`pinActiveFallback ${pinActiveFallback ?? 'omitted'}: a failure pins the fallback, as before`, async t => {
+    const env = makeTestEnv({});
+    const { pinActiveFallback: _, ...settings } = env.settings;
+    env.settings = pinActiveFallback === undefined ? settings : { ...settings, pinActiveFallback };
+    const { logs } = mockConsole(t);
+    const { context, deferred } = makeTestContext();
+    const { endpoints, request } = failingMainnet(env);
+    const response = await Api.fetch(request, env, context);
+    assert.equal(response.status, 503);
+    assert.ok(await settles(deferred));
+    const fallback = endpoints['ethereum-mainnet'][1];
+    assert.deepEqual(JSON.parse((await env.kv.get(ACTIVE_FALLBACK_KEY))!), fallback);
+    assert.match(logs(), new RegExp(`falling back on ${fallback.provider} for ${env.settings.defaultFallbackExpirationTtlSeconds}s`));
+  });
+}
+
+test('an upstream failure is logged as one structured entry', async t => {
+  const env = unpinnedEnv();
+  const { entries } = mockConsole(t);
+  const [ primary ] = providers.instantiate(env)['ethereum-mainnet'];
+  expectBlockNumber(primary, 'rate limited', { status: 429, headers: { 'retry-after': '3' } });
+  const response = await Api.fetch(blockNumberRequest(), env);
+  assert.equal(response.status, 503);
+  const entry = entries().find(entry => (entry as { message?: string })?.message === 'upstream request failed');
+  assert.ok(entry, 'an upstream failure is logged');
+  const { latencyMs, error, ...fields } = entry as Record<string, unknown>;
+  assert.deepEqual(fields, {
+    message: 'upstream request failed', app: 'default', network: 'ethereum-mainnet',
+    provider: primary.provider, attempt: 'primary', calls: 1, unanswered: 1, status: 429, retryAfter: 3,
+  });
+  assert.equal(typeof latencyMs, 'number');
+  assert.match(String(error), /HTTP 429/);
+});
+
+test('an upstream error holding the endpoint URI is logged redacted', async t => {
+  const env = unpinnedEnv();
+  const appKey = 'proxy-app-key-0123456789abcdef';
+  env.alchemyEthMainnet = ALCHEMY_KEY;
+  env.allowedAppKey     = appKey;
+  const { logs } = mockConsole(t);
+  const [ primary ] = providers.instantiate(env)['ethereum-mainnet'];
+  assert.ok(primary.uri.includes(ALCHEMY_KEY), 'the endpoint URI holds the key');
+  expectBlockNumber(primary, () => { throw new TypeError(`Fetch API cannot load: ${primary.uri}`); });
+  const response = await Api.fetch(blockNumberRequest(appKey), env);
+  assert.equal(response.status, 503);
+  assert.match(logs(), /upstream request failed.*Fetch API cannot load: .*\[Filtered\]/);
+  assert.doesNotMatch(logs(), new RegExp(`${ALCHEMY_KEY}|${appKey}`));
+});
+
+/*
+ * Without allowedAppKey, a path's app key is whatever the caller sent, at any
+ * length. It is logged as '[app-key]' where the app is named and redacted from
+ * other text (KV errors), as env secrets are. 'default' and no key stay readable.
+ */
+const PATH_KEY_SCENARIOS: Array<{
+  name:   string,
+  status: number,
+  setup:  (env: Env, primary: Endpoint, fallback: Endpoint, app: string) => Promise<void> | void,
+  // the logs to expect, given the app's label and the app key as it appears in error text
+  logged: (label: string, filtered: string) => RegExp[],
+  after?: (env: Env, app: string, fallback: Endpoint) => Promise<void>,
+}> = [
+  {
+    name:   'an upstream failure and its deferred write',
+    status: 503,
+    setup:  (_, primary) => expectBlockNumber(primary, 'bad gateway', { status: 502 }),
+    logged: label => [
+      new RegExp(`"app":"${label}"`),
+      new RegExp(`performing deferred write: provider:${label}:ethereum-mainnet:active-fallback`),
+    ],
+    // the pin is still written under the caller's key
+    after:  async (env, app, fallback) => assert.deepEqual(
+      JSON.parse((await env.kv.get(`provider:${app}:ethereum-mainnet:active-fallback`))!), fallback,
+    ),
+  },
+  {
+    name:   'an rpc error',
+    status: 200,
+    setup:  (env, primary, fallback) => {
+      env.settings = { ...env.settings, pinActiveFallback: false, retryIndividualFailedRpcs: true };
+      expectBlockNumber(primary, BLOCK_NUMBER_ERROR);
+      expectBlockNumber(fallback, BLOCK_NUMBER_ERROR);
+    },
+    logged: label => [ new RegExp(`json-rpc error:.*"app":"${label}"`) ],
+  },
+  {
+    name:   'an unexpected error',
+    status: 500,
+    setup:  env => {
+      env.kv.get = async (key: unknown) => { throw new Error(`KV GET failed for ${key} near ${ALCHEMY_KEY}`); };
+    },
+    logged: (_, filtered) => [
+      new RegExp(`unexpected error: Error: KV GET failed for provider:${filtered}:ethereum-mainnet:active-fallback near \\[Filtered\\]`),
+    ],
+  },
+  {
+    name:   'a failed deferred write',
+    status: 503,
+    setup:  (env, primary) => {
+      env.kv.put = async (key: string) => { throw new Error(`KV PUT failed for ${key} near ${ALCHEMY_KEY}`); };
+      expectBlockNumber(primary, 'bad gateway', { status: 502 });
+    },
+    logged: (label, filtered) => [
+      new RegExp(`deferred write failed: provider:${label}:ethereum-mainnet:active-fallback: `
+        + `KV PUT failed for provider:${filtered}:ethereum-mainnet:active-fallback near \\[Filtered\\]`),
+    ],
+  },
+  {
+    name:   'a failed deferred delete',
+    status: 200,
+    setup:  async (env, primary, _, app) => {
+      await env.kv.put(`provider:${app}:ethereum-mainnet:active-fallback`, JSON.stringify({ provider: 'RetiredProvider' }));
+      env.kv.delete = async (key: string) => { throw new Error(`KV DELETE failed for ${key} near ${ALCHEMY_KEY}`); };
+      expectBlockNumber(primary, BLOCK_NUMBER_OK);
+    },
+    logged: (label, filtered) => [
+      new RegExp(`performing deferred delete: provider:${label}:ethereum-mainnet:active-fallback`),
+      new RegExp(`deferred delete failed: provider:${label}:ethereum-mainnet:active-fallback: `
+        + `KV DELETE failed for provider:${filtered}:ethereum-mainnet:active-fallback near \\[Filtered\\]`),
+    ],
+  },
+];
+
+for (const pathKey of [ 'super-secret-path-key', 'abc123', 'default', '' ]) {
+  const app      = pathKey || 'default';
+  const isKey    = app !== 'default';
+  const label    = isKey ? '\\[app-key\\]' : 'default';
+  const filtered = isKey ? '\\[Filtered\\]' : 'default';
+  for (const { name, status, setup, logged, after } of PATH_KEY_SCENARIOS) {
+    test(`path key '${pathKey}': ${name} is logged ${isKey ? 'without the key' : 'as default'} or env secrets`, async t => {
+      const env = makeTestEnv({});
+      env.alchemyEthMainnet = ALCHEMY_KEY;
+      const { logs } = mockConsole(t);
+      const { context, deferred } = makeTestContext();
+      const [ primary, fallback ] = providers.instantiate(env)['ethereum-mainnet'];
+      await setup(env, primary, fallback, app);
+      const response = await Api.fetch(blockNumberRequest(pathKey), env, context);
+      assert.equal(response.status, status);
+      assert.ok(await settles(deferred));
+      await after?.(env, app, fallback);
+      for (const pattern of logged(label, filtered)) {
+        assert.match(logs(), pattern);
+      }
+      assert.doesNotMatch(logs(), new RegExp(ALCHEMY_KEY));
+      if (isKey) {
+        assert.doesNotMatch(logs(), new RegExp(pathKey));
+      }
+    });
+  }
+}
 
 // every well-known network is reachable through the provider proxy
 test('every well-known network is supported', async t => {

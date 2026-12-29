@@ -15,14 +15,35 @@ const FILTERED = '[Filtered]';
 // Shorter values (empty strings, placeholders) would match ordinary text.
 const MIN_SECRET_LENGTH = 8;
 
+/*
+ * Finds every occurrence of every secret in the original text, merges
+ * overlapping spans, and replaces each merged span with one "[Filtered]".
+ */
 function redactString(text: string, secrets: string[]): string {
-  let redacted = text;
+  const spans: Array<[number, number]> = [];
   for (const secret of secrets) {
-    if (redacted.includes(secret)) {
-      redacted = redacted.split(secret).join(FILTERED);
+    // Advance by one so overlapping occurrences ("aa" in "aaa") are all found.
+    for (let start = text.indexOf(secret); start !== -1; start = text.indexOf(secret, start + 1)) {
+      spans.push([ start, start + secret.length ]);
     }
   }
-  return redacted;
+  if (spans.length === 0) {
+    return text;
+  }
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  let result = '';
+  let position = 0;
+  let [ spanStart, spanEnd ] = spans[0];
+  for (const [ start, end ] of spans) {
+    if (start < spanEnd) {
+      spanEnd = Math.max(spanEnd, end);
+      continue;
+    }
+    result += text.slice(position, spanStart) + FILTERED;
+    position = spanEnd;
+    [ spanStart, spanEnd ] = [ start, end ];
+  }
+  return result + text.slice(position, spanStart) + FILTERED + text.slice(spanEnd);
 }
 
 function redactValue(
@@ -75,13 +96,19 @@ function redactValue(
   return copy;
 }
 
-function makeRedactor(secretValues: unknown[]) {
-  const secrets = secretValues.filter(
-    (value): value is string =>
-      typeof value === 'string' && value.length >= MIN_SECRET_LENGTH,
-  );
+/*
+ * secretValues (env bindings) are redacted from MIN_SECRET_LENGTH up;
+ * requestSecrets (caller-supplied, such as a path app key) at any non-zero length.
+ */
+function makeRedactor(secretValues: unknown[], requestSecrets: unknown[] = []) {
+  const isString = (value: unknown): value is string => typeof value === 'string';
+  const secretList = [
+    ...secretValues.filter(isString).filter(value => value.length >= MIN_SECRET_LENGTH),
+    ...requestSecrets.filter(isString).filter(value => value.length > 0),
+  ];
+  const secrets = secretList.length === 0 ? null : [ ...new Set(secretList) ];
   const redact = <T>(payload: T): T =>
-    secrets.length === 0
+    secrets === null
       ? payload
       : redactValue(payload, secrets, new Map()) as T;
   /*
@@ -103,7 +130,19 @@ function makeRedactor(secretValues: unknown[]) {
     }
     return redacted;
   };
-  return { redact, redactEvent };
+  const redactText = (text: string): string =>
+    secrets === null ? text : redactString(text, secrets);
+  return { redact, redactEvent, redactText };
+}
+
+/*
+ * Every string binding other than SENTRY_* is the app key or a provider
+ * secret, so new providers are redacted without changes here.
+ */
+function secretsOf(env: object): unknown[] {
+  return Object.entries(env)
+    .filter(([name]) => !name.startsWith('SENTRY_'))
+    .map(([, value]) => value);
 }
 
 /*
@@ -133,19 +172,11 @@ interface SentryEnv {
  * Sentry options for the node-provider-proxy worker. Without SENTRY_DSN (as in
  * the test suite) the SDK stays disabled. The release is SENTRY_RELEASE, which
  * scripts/deploy-with-sentry.sh sets to the git commit, or else the
- * CF_VERSION_METADATA binding.
- *
- * Every string binding other than SENTRY_* is the app key or a provider
- * secret, so all of them are redacted; new providers are covered without
- * changes here.
+ * CF_VERSION_METADATA binding. Secrets are redacted as secretsOf names them.
  */
 function sentryOptions(env: SentryEnv): CloudflareOptions {
   const environment = env.SENTRY_ENVIRONMENT ?? 'local';
-  const { redact, redactEvent } = makeRedactor(
-    Object.entries(env)
-      .filter(([name]) => !name.startsWith('SENTRY_'))
-      .map(([, value]) => value),
-  );
+  const { redact, redactEvent } = makeRedactor(secretsOf(env));
   return {
     dsn: env.SENTRY_DSN,
     environment,
@@ -188,4 +219,4 @@ function sentryOptions(env: SentryEnv): CloudflareOptions {
   };
 }
 
-export { sentryOptions, makeRedactor, rewriteBundleFrame };
+export { sentryOptions, makeRedactor, secretsOf, rewriteBundleFrame };
