@@ -29,8 +29,7 @@ import type * as Type from './type-utilities.js';
 import { HexAddress } from './evm/address.js';
 
 // Explicit annotation: the inferred `as const` type of the 17-network merge is
-// too large for TS5 to serialize (TS7056). This is the same type lookupInWellKnown
-// already accepts this object as.
+// too large for TS5 to serialize (TS7056).
 import type { WellKnownContractsByNetworkAddress } from './well-known/contracts/utils.js';
 
 /*
@@ -39,9 +38,9 @@ import type { WellKnownContractsByNetworkAddress } from './well-known/contracts/
  *
  * No market of a mainnet is among them. Markets, their tokens, and their
  * feeds are resolved from the activated registry version through the request
- * catalog, and governance names markets from it too; what remains here names
- * the rest of a governance action. The testnet files keep their Comets until
- * the files themselves go, and nothing resolves a market through them.
+ * catalog. The governors and bridges stay listed although no route reads
+ * them. The testnet files keep their Comets until the files themselves go,
+ * and nothing resolves a market through them.
  */
 
 const wellKnownContractsByNetwork: WellKnownContractsByNetworkAddress = {
@@ -100,7 +99,6 @@ function nodeEndpoint(nodeHost:string, nodeKey:string, network: KnownNetwork.Nam
 }
 
 const mainnetGasPriceEndpoint = `https://api.blocknative.com/gasprices/blockprices`;
-const governanceTallyQueryEndpoint = `https://api.tally.xyz/query`;
 
 /*
  * cf. https://ethereum.org/en/history/
@@ -471,7 +469,6 @@ export {
   estimateBlockTimestamp,
   estimateSecondsTakenForBlock,
   estimateBlockTimestampRelative,
-  governanceTallyQueryEndpoint,
 };
 
 /*

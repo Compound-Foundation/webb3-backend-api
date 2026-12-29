@@ -64,25 +64,6 @@ type HasKey<Key extends keyof any> = {
 };
 
 /*
- * Optional<T, K> returns T modified so that fields [k in K] are optional.
- */
-type Optional<
-  T,
-  Keys extends keyof T,
-  /* NOTE(jordan): by evaluating O and X (`optionals` and `excludes`) up
-   * front as generics, rather then evaluating the `Extract` and `Exclude`
-   * in the body of the rewrite rule, we are able to preserve the existing
-   * optionality and readonly-ness of fields of T, without accidentally
-   * losing or overriding. (Type system hack. Not semantically meaningful)
-   */
-  O extends keyof T = Extract<keyof T, Keys>,
-  X extends keyof T = Exclude<keyof T, Keys>,
-> = Merge<(
-  & { [K in O]?: T[K] | undefined }
-  & { [K in X]:  T[K] }
-)>;
-
-/*
  * Required<T, K> returns T modified so that fields [k in K] are required.
  */
 type Required<
@@ -207,7 +188,6 @@ export type {
   HasKey,
   String,
   Struct,
-  Optional,
   Required,
   Aggregate,
   OrDefault,

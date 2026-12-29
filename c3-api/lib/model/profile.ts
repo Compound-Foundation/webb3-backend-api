@@ -1,4 +1,4 @@
-import * as Eth from '../../eth-constants.js';
+import * as Eth from '../eth-constants.js';
 
 type Profile = {
   address:      Eth.Address,
@@ -6,8 +6,9 @@ type Profile = {
   display_name: null | string,
 };
 
-const defaultProfile = (proposer: Eth.Address) => ({
-  address:      proposer,
+// the profile of an address nothing names
+const defaultProfile = (address: Eth.Address) => ({
+  address,
   image_url:    null,
   display_name: null,
 });

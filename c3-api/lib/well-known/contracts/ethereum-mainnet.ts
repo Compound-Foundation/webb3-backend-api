@@ -1739,8 +1739,7 @@ const BaseL1StandardBridge = UntypedContract("BaseL1StandardBridge", {
 });
 
 /*
- * Optimism bridge contracts. Governance decodes the actions a proposal
- * bridges to Optimism against these, exactly as it does for Base.
+ * Optimism bridge contracts.
  */
 const OptimismL1CrossDomainMessenger = UntypedContract(
   "OptimismL1CrossDomainMessenger",

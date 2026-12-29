@@ -14,7 +14,7 @@ import '../../shim/node-self.js';
  * request id the log has: a path no route matches, and an upstream API that
  * fails, which is never echoed back. A malformed parameter is the exception,
  * answered as these routes always have, with a 400 and a line of plain text,
- * and so is a path the market and governance routes take as theirs.
+ * and so is a path the market routes take as theirs.
  */
 const testEnv: Env = makeTestEnv({ MEMORY_CACHE_SEED: 'error-answers' });
 
@@ -48,11 +48,11 @@ t.test('a path no route matches is a 404 in the envelope', async t => {
 });
 
 /*
- * A path of four segments or more is taken by the pattern of the market and
- * governance routes, /{resource}/{network}/{contract}/{endpoint}, whatever
- * its first segment, and one they do not serve is answered as a malformed
- * parameter of theirs is, as it always has been (API.md, "Errors"). A market
- * endpoint that does not exist is that before it is a testnet.
+ * A path of four segments or more is taken by the pattern of the market
+ * routes, /{resource}/{network}/{contract}/{endpoint}, whatever its first
+ * segment, and one they do not serve is answered as a malformed parameter of
+ * theirs is, as it always has been (API.md, "Errors"). A market endpoint that
+ * does not exist is that before it is a testnet.
  */
 t.test('a path of four segments no route matches is a 400 in plain text', async t => {
   for (const [ path, message ] of [
@@ -61,6 +61,8 @@ t.test('a path of four segments no route matches is a 400 in plain text', async 
     [ '/market/mainnet/all/nothing', 'Error: Not a valid market API endpoint' ],
     [ '/market/sepolia/all/nothing', 'Error: Not a valid market API endpoint' ],
     [ '/market/all-networks/all-contracts/nothing?testnets=include', 'Error: Not a valid market API endpoint' ],
+    [ '/market/mainnet/comp/summary', 'Error: Bad contract address: comp' ],
+    [ '/nothing/mainnet/not-an-address/summary', 'Error: Not a valid resource API' ],
     [ `/account/${ADDRESS}/rewards/more`, `Error: Bad network ${ADDRESS}` ],
   ] as const) {
     const response = await get(path);
@@ -71,35 +73,58 @@ t.test('a path of four segments no route matches is a 400 in plain text', async 
   t.equal((await get(`/account/${ADDRESS}/nothing`)).status, 404, 'and neither is an account path no route takes');
 });
 
-t.test('a malformed parameter of the governance accounts is a 400', async t => {
-  for (const query of [ 'page_size=50', 'page_number=2', 'addresses=not-an-address' ]) {
-    const response = await get(`/governance/mainnet/comp/accounts?${query}`);
-    t.equal(response.status, 400, `${query} is refused, not answered as a success`);
-    t.match(await response.text(), /^Error: /, 'with a line of plain text');
+/*
+ * The API serves no governance: a path that used to be a governance route is
+ * a resource it does not know, refused before anything upstream is asked.
+ */
+t.test('a former governance route is a 400 that reaches nothing upstream', async t => {
+  const fetchBefore = globalThis.fetch;
+  const upstream: string[] = [];
+  globalThis.fetch = (async (input: string | Request) => {
+    upstream.push(input instanceof Request ? input.url : String(input));
+    throw new TypeError('no upstream is reachable from this test');
+  }) as unknown as typeof globalThis.fetch;
+  t.teardown(() => { globalThis.fetch = fetchBefore; });
+
+  for (const path of [
+    '/governance/mainnet/all/proposals',
+    '/governance/mainnet/all/proposal_vote_receipts?proposal_id=147',
+    '/governance/mainnet/comp/accounts',
+    `/governance/mainnet/comp/accounts?addresses=${ADDRESS}`,
+    '/governance/mainnet/comp/history',
+    '/governance/mainnet/comp/distribution',
+    '/governance/ethereum-mainnet/all/proposals',
+  ]) {
+    const response = await get(path);
+    t.equal(response.status, 400, `${path} is refused`);
+    t.equal(await response.text(), 'Error: Not a valid resource API', 'as a resource the API does not know');
   }
+  t.same(upstream, [], 'and nothing upstream is asked');
 });
 
 /*
- * Tally answers a failure with a body of its own, which may say anything. The
- * client is told the request id and nothing else; the log has what Tally said.
+ * An upstream API that fails may say anything about it. The client is told
+ * the request id and nothing else; the log has what the upstream said.
  */
-t.test('a Tally API that fails is a 500 that says nothing of what Tally answered', async t => {
+t.test('an upstream API that fails is a 500 that says nothing of what it answered', async t => {
   const logs = captureLogs(t);
   const fetchBefore = globalThis.fetch;
-  const tally = async () => new Response(
-    JSON.stringify({ errors: [ { message: 'what Tally said about it' } ] }),
-    { status: 502, statusText: 'Bad Gateway' },
-  );
-  globalThis.fetch = tally as unknown as typeof globalThis.fetch;
   t.teardown(() => { globalThis.fetch = fetchBefore; });
 
-  for (const query of [ '', `?addresses=${ADDRESS}` ]) {
-    const response = await get(`/governance/mainnet/comp/accounts${query}`);
-    t.equal(response.status, 500, `the accounts${query === '' ? '' : ' of an address'} fail`);
+  // what each failure leaves in the log: the whole error, or the start of a page JSON.parse refused
+  for (const [ how, upstream, logged ] of [
+    [ 'cannot be reached', async () => { throw new TypeError('what Blocknative said about it'); }, 'what Blocknative said about it' ],
+    [ 'answers a page of its own', async () => new Response('<html>what Blocknative said about it</html>', { status: 502 }), '<html>' ],
+  ] as const) {
+    logs.length = 0;
+    globalThis.fetch = upstream as unknown as typeof globalThis.fetch;
+
+    const response = await get('/legacy/mainnet/gas-price');
+    t.equal(response.status, 500, `the gas price fails when Blocknative ${how}`);
     const body = await response.json() as Envelope;
     t.equal(body.error.code, 'INTERNAL', 'in the envelope');
-    t.notMatch(JSON.stringify(body), /Tally|what Tally said/, 'without what Tally answered');
+    t.notMatch(JSON.stringify(body), /Blocknative|<html>/, 'without what the upstream answered');
     t.ok(logs.some(line => line.includes(body.error.requestId)), 'which the log has under the request id');
+    t.ok(logs.some(line => line.includes(logged)), 'with what the upstream answered');
   }
-  t.ok(logs.some(line => line.includes('what Tally said about it')), 'with what Tally answered');
 });

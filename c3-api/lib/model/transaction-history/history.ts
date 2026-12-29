@@ -1,4 +1,4 @@
-import * as governanceModel from '../governance.js';
+import * as profileModel from '../profile.js';
 import {
   TransactionHistoryItem,
   FormattedTransactionHistoryItem,
@@ -24,7 +24,7 @@ type FormattedTransactionHistoryResponse = {
 
 function formatTransactionHistoryResponse(response: TransactionHistoryResponse,
   profilesAcrossNetworks: {
-    [key: string]: governanceModel.Profile;
+    [key: string]: profileModel.Profile;
   }): FormattedTransactionHistoryResponse {
   return {
     done: response.done,

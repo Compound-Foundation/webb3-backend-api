@@ -36,12 +36,6 @@ account/0xD36Daf280D5F3a972AE77adB451aEBdC87189f67/transaction_history
 # Compound V3 Position Migrator
 account/0xa5e6b86b278ae2511518e0837047ae9595777434/transaction_history
 
-# first 100 proposals
-governance/mainnet/all/proposals?page_size=100
-
-# first 100 vote receipts for proposal 130
-governance/mainnet/all/proposal_vote_receipts?proposal_id=130&page_size=100
-
 # ctokens
 legacy/mainnet/ctokens
 
@@ -98,15 +92,3 @@ market/base-mainnet/0x9c4ec768c28520B50860ea7a15bd7213a9fF58bf/rewards/summary
 market/base-mainnet/0x46e6b214b524310239732D51387075E0e70970bf/summary
 market/base-mainnet/0x46e6b214b524310239732D51387075E0e70970bf/historical/summary
 market/base-mainnet/0x46e6b214b524310239732D51387075E0e70970bf/rewards/summary
-
-# mainnet and goerli comp accounts
-# NOTE: after proxying to Tally, we lost support for goerli here.
-# governance/goerli/comp/accounts?page_size=100
-governance/mainnet/comp/accounts?page_size=100
-
-# mainnet and goerli comp history
-governance/goerli/comp/history
-governance/mainnet/comp/history
-
-# mainnet comp distribution
-governance/mainnet/comp/distribution

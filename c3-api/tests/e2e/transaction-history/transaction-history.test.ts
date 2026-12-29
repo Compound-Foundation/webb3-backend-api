@@ -14,11 +14,6 @@ import { FormattedTransactionHistoryResponse } from '../../../lib/model/transact
 
 import * as KnownNetwork from '../../../lib/well-known/networks/network.js';
 
-/* FIXME: temporarily disabled due to Tally rate limiting. Should
- * re-enable once we've put Tally requests behind the cache.
- */
-// import * as TallyApi from '../../../lib/model/governance/tally.js';
-
 import C3Api, { Env } from '../../../entrypoint.js';
 
 import * as mock     from '../../util/mock/mock.js';
@@ -198,16 +193,13 @@ t.test(`transaction history`, async t => {
   };
 
   /*
-   * TallyApi.Profiles and 'latest' block requests should be mocked; all
-   * other I/O  should be served out of cache.
+   * 'latest' block requests should be mocked; all other I/O should be
+   * served out of cache.
    *
    * All mocked fetch expectations must be satisfied after each test.
    */
   t.afterEach((t) => fetch.satisfy(t));
   t.beforeEach(async () => {
-    /*
-     * Mock Tally API governance profiles response from a dump file.
-     */
     /*
      * Mock 1 'latest' block request per supported mainnet.
      */

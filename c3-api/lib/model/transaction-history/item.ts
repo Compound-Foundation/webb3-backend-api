@@ -3,7 +3,7 @@ import * as Fallible from '../../fallible/fallible.js';
 
 import * as KnownNetwork from '../../well-known/networks/network.js';
 
-import * as governanceModel from '../governance.js';
+import * as profileModel from '../profile.js';
 
 import { formatTransactionHistoryAction } from './action.js';
 import {
@@ -51,13 +51,13 @@ type FormattedTransactionHistoryItem = {
     chain_id: number,
     alias: string,
   },
-  initiated_by: governanceModel.Profile,
+  initiated_by: profileModel.Profile,
 };
 
 function formatTransactionHistoryItem(
   item: TransactionHistoryItem,
   profilesAcrossNetworks: {
-    [key: string]: governanceModel.Profile;
+    [key: string]: profileModel.Profile;
   },
 ): FormattedTransactionHistoryItem {
   const lookupKey = item.initiatedBy.address.toLowerCase();
@@ -68,7 +68,7 @@ function formatTransactionHistoryItem(
       chain_id: Fallible.must(KnownNetwork.lookup({ name: item.network })).chainId,
       alias: item.network,
     },
-    initiated_by: profilesAcrossNetworks[lookupKey] ?? governanceModel.defaultProfile(item.initiatedBy.address),
+    initiated_by: profilesAcrossNetworks[lookupKey] ?? profileModel.defaultProfile(item.initiatedBy.address),
     item_type: item.itemType,
     actions: item.actions.map((a: TransactionHistoryAction) => formatTransactionHistoryAction(a, profilesAcrossNetworks)),
   };

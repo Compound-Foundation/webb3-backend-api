@@ -24,7 +24,6 @@ import * as market       from './lib/computations/market.js';
 import * as rewards      from './lib/computations/rewards.js';
 import * as account      from './lib/computations/account.js';
 import * as defisaver    from './lib/computations/defisaver.js';
-import * as governance   from './lib/computations/governance.js';
 import * as cometRewards from './lib/computations/comet-rewards.js';
 import * as sleuthQuery  from './lib/computations/sleuth/sleuth-query.js';
 
@@ -62,7 +61,6 @@ interface Env extends Flags.Env, ServiceBindings {
    * memory caches for each test suite
    */
   MEMORY_CACHE_SEED: string,
-  TALLY_API_KEY: string,
   BLOCK_NATIVE_API_KEY?: string,
   V3_API_HOST: string,
   NODE_PROXY_HOST: string,
@@ -181,7 +179,6 @@ function prepare(env: Env) {
       ...account,
       ...rewards,
       ...defisaver,
-      ...governance,
       ...cometRewards,
       ...sleuthQuery,
     },

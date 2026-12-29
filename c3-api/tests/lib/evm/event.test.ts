@@ -2,7 +2,6 @@ import t from 'tap';
 
 import * as Event from '../../../lib/evm/event.js';
 import * as comet from '../../../lib/model/comet.js';
-import * as governance from '../../../lib/model/governance.js';
 
 t.test(`parseSignature`, async t => {
   type Case = [ Event.Signature, Event.Descriptor ];
@@ -251,9 +250,27 @@ t.test(`coders.topics`, async t => {
       t.equal(computedTopic, ethersTopic, `topic should match what ethers would compute`);
     }
   });
+  /*
+   * A Governor's ProposalCreated: arrays of addresses, numbers, strings and
+   * bytes. Its `values` argument is renamed, since `values` is a keyword of
+   * the coder.
+   */
   await t.test(`governor`, async t => {
-    const ethersInterface = new Interface([ governance.proposal.events.ProposalCreated ]);
-    const coder = Event.Coder.fromSignatures([ governance.proposal.events.ProposalCreated ]);
+    const ProposalCreated = (
+      `event ProposalCreated(
+        uint      id,
+        address   proposer,
+        address[] targets,
+        uint[]    values_,
+        string[]  signatures,
+        bytes[]   calldatas,
+        uint      startBlock,
+        uint      endBlock,
+        string    description
+      )`
+    ) as const;
+    const ethersInterface = new Interface([ ProposalCreated ]);
+    const coder = Event.Coder.fromSignatures([ ProposalCreated ]);
     const ethersTopic = Interface.getEventTopic(ethersInterface.getEvent('ProposalCreated'));
     const computedTopic = coder.topics.ProposalCreated;
     t.equal(computedTopic, ethersTopic, `topic should match what ethers would compute`);
